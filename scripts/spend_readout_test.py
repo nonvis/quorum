@@ -393,6 +393,29 @@ class SpendReadoutCase(unittest.TestCase):
         rows = {m["model"]: m for m in json.loads(p.stdout)["models"]}
         self.assertEqual(rows["claude-haiku-5-5"]["rate_source"], "exact")
 
+    def test_fable_5_2_and_mythos_5_2_price_at_their_own_tier(self):
+        """$8/$40 — the 2.1.322 model table tags both
+        `tier_8_40_cache_read_0_20`; without rows they had no exact rate."""
+        for mid in ("claude-fable-5-2", "claude-mythos-5-2"):
+            with self.subTest(mid):
+                self.assertAlmostEqual(
+                    self.price_of(mid, input_tokens=1000, output_tokens=1000),
+                    0.048, places=6)
+
+    def test_fable_5_2_and_mythos_5_2_cache_read_is_flat(self):
+        """$0.20/MTok flat, not 0.1x$8=$0.80."""
+        for mid in ("claude-fable-5-2", "claude-mythos-5-2"):
+            with self.subTest(mid):
+                self.assertAlmostEqual(
+                    self.price_of(mid, cache_read_input_tokens=1_000_000),
+                    0.20, places=6)
+
+    def test_fable_5_2_is_an_exact_row_not_a_family_guess(self):
+        self.seed_one("claude-fable-5-2", input_tokens=1000)
+        p = self.run_readout(iso(self.now - timedelta(hours=1)), ["--json"])
+        rows = {m["model"]: m for m in json.loads(p.stdout)["models"]}
+        self.assertEqual(rows["claude-fable-5-2"]["rate_source"], "exact")
+
     def test_a_longer_unseen_id_is_not_its_prefix_model(self):
         """claude-opus-5-7 is an unseen model, not claude-opus-5: it must be
         flagged as a family-rate guess, never silently priced as Opus 5."""

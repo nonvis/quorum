@@ -104,6 +104,9 @@ from pathlib import Path
 # Haiku 5.5's `haiku_55` tier bills $0.50/$2.50 above a 100k-token prompt and
 # $0.10/$0.50 below; tokens are summed per model, so the row takes the upper
 # tier and can only overstate.
+# Fable 5.2 and Mythos 5.2 added 2026-11-11 from the 2.1.322 table, both
+# `tier_8_40_cache_read_0_20` ($8/$40, flat $0.20 cache read); before the rows
+# Fable 5.2 took the flagged fable family guess and Mythos 5.2 priced n/a.
 #
 # EXACT ids: an id matches a row when it IS that id, or that id plus a context
 # suffix ("claude-fable-5-1[1m]") or a dated snapshot ("claude-opus-5-20260514")
@@ -113,6 +116,8 @@ from pathlib import Path
 # previous table keyed by family SUBSTRING, which mispriced Sonnet 5 ($2/$10) at
 # the Sonnet 4.6 rate ($3/$15) — hence exact ids.
 MODEL_RATES = {
+    "claude-fable-5-2":  {"in": 8.0,  "out": 40.0},
+    "claude-mythos-5-2": {"in": 8.0,  "out": 40.0},
     "claude-fable-5-1":  {"in": 10.0, "out": 50.0},
     "claude-mythos-5-1": {"in": 10.0, "out": 50.0},
     "claude-opus-5-5":   {"in": 4.0,  "out": 20.0},
@@ -152,6 +157,9 @@ CACHE_CREATE_1H_MULT = 2.00
 # regardless of their input price.
 CACHE_READ_MULT = 0.10
 FLAT_CACHE_READ_USD = {
+    # 2.1.322: both `tier_8_40_cache_read_0_20`.
+    "claude-fable-5-2": 0.20,
+    "claude-mythos-5-2": 0.20,
     "claude-fable-5-1": 0.25,
     "claude-opus-5-5":  0.20,
     # Same tier tag as Fable 5.1 in the 2.1.292 bundle (its in/out row above).
