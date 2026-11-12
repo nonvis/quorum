@@ -291,6 +291,24 @@ class LintCase(unittest.TestCase):
         refs, _ = self.doc_case("CFG.md", "# C\n\nThe vault path defaults to `~/nonvis/second-brain`.\n")
         self.assertNotIn("docs/CFG.md", refs)
 
+    def test_json_arrays_in_a_table_are_not_wikilinks(self):
+        """Obsidian forbids `"` in a note name, so `[["…` opens a JSON array, never a link."""
+        refs, _ = self.doc_case("J.md", '# J\n\n| item | was | now |\n|---|---|---|\n'
+                                '| venue | [["Harbor Hall"], ["12 Dec"]] | [["Harbor Hall"]] |\n')
+        self.assertNotIn("docs/J.md", refs)
+
+    def test_vault_naming_a_path_in_the_repo_is_not_a_vault_ref(self):
+        """A product's own vault (a sample folder the repo tracks) is not the design vault."""
+        repo = self.home / "nonvis" / "alpha"
+        write(repo / "samples" / "sandbox-kim" / "Note.md", "# N\n")
+        git(repo, "add", "samples")
+        refs, _ = self.doc_case("V.md", "# V\n\nThe cast: `kimbot` (vault `samples/sandbox-kim`) "
+                                "and its note (vault `samples/sandbox-kim/Note.md`).\n")
+        self.assertNotIn("docs/V.md", refs)
+        refs, _ = self.doc_case("V2.md", "# V\n\nThe cast (vault `samples/sandbox-kim`), "
+                                "per vault `Sidebar/Design`.\n")
+        self.assertIn("docs/V2.md", refs)
+
     def test_retired_files_runtime_outputs_and_relative_paths_are_not_dead(self):
         _, dead = self.doc_case("D.md", "# D\n\n`old.sh` was retired. Writes `report.json`. "
                                 "See `../src/run.py`.\n")

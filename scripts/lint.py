@@ -47,7 +47,8 @@ NON_MD = re.compile(r"\.(png|jpe?g|gif|svg|pdf|canvas|base|webp|mp4|mov|csv|xlsx
                     re.I)
 # Checked on prose (code fences and inline code removed): wikilinks that are not
 # C++-attribute-shaped, the vault's name, its top-level folders, note-ish phrases.
-VAULT_PROSE = re.compile(r"\[\[(?![a-z_]+(?:\([^)]*\))?\]\])[^\]\n]+\]\]|second-brain|"
+# Obsidian forbids `"` in a note name, so `[["…` opens a JSON array, never a link.
+VAULT_PROSE = re.compile(r"\[\[(?!\"|[a-z_]+(?:\([^)]*\))?\]\])[^\]\n]+\]\]|second-brain|"
                          r"\b0[1-6]_(?:Projects|Areas|Resources|Archive|Attachments|Metadata)/|"
                          r"\bvault notes?\b", re.I)
 # Checked with inline code kept (cites are often backticked): shorthand note cites
@@ -57,6 +58,8 @@ VAULT_CITE = re.compile(r"MVP \(Sui\)/\d|\bOps/\d{2,3}\b|\bRaft/0\d|\bPitch/(?:\
                         r"\b(?:MVP|QA|Permafrost|Sidebar|Loqua|Meridian|Crucible|Quorum|AQ|DTK|PB|Broker|"
                         r"Leadsman|Operations|Pitch|A Day With)/\d+\b|"
                         r"\bvault [A-Z][\w ]*/")
+# "vault `samples/x`" naming a path the repo tracks = the product's own vault.
+VAULT_CODE = re.compile(r"\bvault `([^`\n]+)`")
 MD_LINK = re.compile(r"\]\(([^)#\s:]+\.md)(?:#[^)]*)?\)")
 PLACEHOLDER = re.compile(r"YYYY|<[^>]*>|\bpath/to\b|\bpath/file\b|\.\.\.")
 FENCE = re.compile(r"```.*?```", re.S)
@@ -243,6 +246,10 @@ def run(idx, fix_safe=False):
 
         def in_repo(m):
             return "" if m.group(1).strip().lower() in own else m.group(0)
+
+        def repo_path(m):
+            p = m.group(1).strip().rstrip("/")
+            return "" if any(f == p or f.startswith(p + "/") for f in rindex[name][1]) else m.group(0)
         # Every tracked, non-vendored markdown file — not only docs/ and the root
         # guides: a nested README or a TASKS.md pointing into the vault breaks
         # the same rule.
@@ -250,7 +257,8 @@ def run(idx, fix_safe=False):
             nofence = FENCE.sub("", r["body"])
             prose = WIKI.sub(in_repo, INLINE.sub("", nofence))
             if ((name, r["path"]) not in frozen
-                    and (VAULT_PROSE.search(prose) or VAULT_CITE.search(nofence))):
+                    and (VAULT_PROSE.search(prose)
+                         or VAULT_CITE.search(VAULT_CODE.sub(repo_path, nofence)))):
                 vault_refs.append({"repo": name, "doc": r["path"]})
             files = rindex[name][1]
             tops = {x.split("/", 1)[0] for x in files if "/" in x}
