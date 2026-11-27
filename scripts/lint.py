@@ -19,7 +19,10 @@ Checks (each a list in the JSON `checks` object):
   memory_index_broken  MEMORY*.md rows linking to a missing file
   docs_vault_refs      repo markdown (any tracked, non-vendored .md) that points
                        into the vault (the vault links to docs, never back); paths
-                       on the vault's 06_Metadata/quorum-lint-frozen.txt are skipped
+                       on the vault's 06_Metadata/quorum-lint-frozen.txt are skipped;
+                       a sample vault the repo tracks (a folder with its own 0N_
+                       folders) links inside itself, and `Folder/NN` naming a note
+                       the repo tracks under the same top folder is the repo's own
   docs_dead_refs       repo markdown naming a repo file that is not at HEAD
   frontmatter_unquoted_colon  vault notes whose frontmatter has an unquoted value
                        holding ": " (strict YAML, and Obsidian, reject the whole block)
@@ -60,6 +63,12 @@ VAULT_CITE = re.compile(r"MVP \(Sui\)/\d|\bOps/\d{2,3}\b|\bRaft/0\d|\bPitch/(?:\
                         r"\bvault [A-Z][\w ]*/")
 # "vault `samples/x`" naming a path the repo tracks = the product's own vault.
 VAULT_CODE = re.compile(r"\bvault `([^`\n]+)`")
+# A tracked folder that holds its own PARA folders is a sample vault the product ships.
+PARA = re.compile(r"\b0[1-6]_(?:Projects|Areas|Resources|Archive|Attachments|Metadata)/")
+SAMPLE_VAULT = re.compile(r"^(.+?)/0[1-6]_(?:Projects|Areas|Resources|Archive|Attachments|Metadata)/")
+# The folder and number a shorthand cite names (`Ops/02`, `Action Queue/10`).
+CITE_NOTE = re.compile(r"([A-Za-z][\w ()]*?)/(\d+)")
+NOTE_NN = re.compile(r"^(\d+) - ")
 MD_LINK = re.compile(r"\]\(([^)#\s:]+\.md)(?:#[^)]*)?\)")
 PLACEHOLDER = re.compile(r"YYYY|<[^>]*>|\bpath/to\b|\bpath/file\b|\.\.\.")
 FENCE = re.compile(r"```.*?```", re.S)
@@ -250,15 +259,34 @@ def run(idx, fix_safe=False):
         def repo_path(m):
             p = m.group(1).strip().rstrip("/")
             return "" if any(f == p or f.startswith(p + "/") for f in rindex[name][1]) else m.group(0)
+        samples = {m.group(1) for m in map(SAMPLE_VAULT.match, rindex[name][1]) if m}
+        # (top folder, "Folder/NN") for every tracked note `…/Folder/NN - *.md`;
+        # top "" = the whole repo, for a doc at the root.
+        notes = set()
+        for f in rindex[name][1]:
+            parts = f.split("/")
+            if f.endswith(".md") and len(parts) > 1 and NOTE_NN.match(parts[-1]):
+                key = "%s/%s" % (parts[-2], NOTE_NN.match(parts[-1]).group(1))
+                notes.update({("", key), (parts[0], key)})
+
+        def foreign_cite(text, top):
+            for m in VAULT_CITE.finditer(text):
+                c = CITE_NOTE.match(text, m.start())
+                if not (c and (top, "%s/%s" % (c.group(1), c.group(2))) in notes):
+                    return True
+            return False
         # Every tracked, non-vendored markdown file — not only docs/ and the root
         # guides: a nested README or a TASKS.md pointing into the vault breaks
         # the same rule.
         for r in ri.db.execute("SELECT path, body FROM docs ORDER BY path"):
             nofence = FENCE.sub("", r["body"])
             prose = WIKI.sub(in_repo, INLINE.sub("", nofence))
+            if any(r["path"].startswith(s + "/") for s in samples):
+                prose = PARA.sub("", WIKI.sub("", prose))
+            top = r["path"].split("/", 1)[0] if "/" in r["path"] else ""
             if ((name, r["path"]) not in frozen
                     and (VAULT_PROSE.search(prose)
-                         or VAULT_CITE.search(VAULT_CODE.sub(repo_path, nofence)))):
+                         or foreign_cite(VAULT_CODE.sub(repo_path, nofence), top))):
                 vault_refs.append({"repo": name, "doc": r["path"]})
             files = rindex[name][1]
             tops = {x.split("/", 1)[0] for x in files if "/" in x}

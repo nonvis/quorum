@@ -309,6 +309,43 @@ class LintCase(unittest.TestCase):
                                 "per vault `Sidebar/Design`.\n")
         self.assertIn("docs/V2.md", refs)
 
+    def commit_files(self, files):
+        repo = self.home / "nonvis" / "alpha"
+        for rel, body in files.items():
+            write(repo / rel, body)
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "files")
+        return [x["doc"] for x in self.lint()["docs_vault_refs"]]
+
+    def test_a_sample_vault_the_repo_tracks_links_inside_itself(self):
+        """A tracked folder holding its own 0N_Projects/-style folders is a sample vault:
+        its wikilinks (resolved, planted-dangling or embeds) and PARA paths are its own."""
+        demo = "samples/demo/01_Projects/Book/"
+        refs = self.commit_files({
+            demo + "00 - Overview.md": "# O\n\n- [[01_Projects/Book/01 - Plan]]\n"
+                                       "- [[Lighthouse Photos]] ![[dummy.png]]\n"
+                                       "Kept in 01_Projects/Book/.\n",
+            demo + "01 - Plan.md": "# P\n\nSee [[04_Archive/Zine/00 - Overview|the zine]].\n",
+            demo + "02 - Leak.md": "# L\n\nFrom the design vault second-brain.\n",
+            "docs/OUT.md": "# O\n\nSee [[Lighthouse Photos]].\n"})
+        self.assertNotIn(demo + "00 - Overview.md", refs)
+        self.assertNotIn(demo + "01 - Plan.md", refs)
+        self.assertIn(demo + "02 - Leak.md", refs)      # other checks still hold inside it
+        self.assertIn("docs/OUT.md", refs)              # outside the sample vault
+
+    def test_a_folder_nn_cite_naming_a_note_the_repo_tracks_is_its_own(self):
+        """`Ops/02` naming a tracked `…/Ops/02 - *.md` under the citing doc's top folder."""
+        refs = self.commit_files({
+            "samples/lib/u/Ops/02 - Paperwork.md": "# P\n",
+            "samples/lib/u/Ops/01 - Week Log.md": "# W\n\n- toured two offices. Ops/02.\n",
+            "samples/DOUBTS.md": "# D\n\nThe draft says \"See Ops/02\" for the office.\n",
+            "samples/MISS.md": "# M\n\nSee Ops/135 G10.\n",
+            "docs/R.md": "# R\n\nSee Ops/02.\n"})
+        self.assertNotIn("samples/lib/u/Ops/01 - Week Log.md", refs)
+        self.assertNotIn("samples/DOUBTS.md", refs)
+        self.assertIn("samples/MISS.md", refs)          # no such note
+        self.assertIn("docs/R.md", refs)                # the note is under samples/, not docs/
+
     def test_retired_files_runtime_outputs_and_relative_paths_are_not_dead(self):
         _, dead = self.doc_case("D.md", "# D\n\n`old.sh` was retired. Writes `report.json`. "
                                 "See `../src/run.py`.\n")
