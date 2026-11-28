@@ -165,24 +165,24 @@ class IndexCase(unittest.TestCase):
                          ["vault:01_Projects/SampleTool/15 - Briefing.md"])
 
     def test_a_shared_name_resolves_to_the_note_beside_the_linker(self):
-        note(self.vault / "01_Projects" / "Crucible" / "06 - Decision Log.md", "Crucible's log.")
+        note(self.vault / "01_Projects" / "SampleOld" / "06 - Decision Log.md", "SampleOld's log.")
         self.idx.refresh()
         out = self.idx.links("vault:01_Projects/SampleTool/15 - Briefing.md")["outgoing"]
         self.assertIn(("06 - Decision Log", "vault:01_Projects/SampleTool/06 - Decision Log.md"),
                       [(o["target"], o["path"]) for o in out])
-        back = self.idx.links("vault:01_Projects/Crucible/06 - Decision Log.md")["backlinks"]
+        back = self.idx.links("vault:01_Projects/SampleOld/06 - Decision Log.md")["backlinks"]
         self.assertEqual(back, [])
 
     def test_a_shared_name_prefers_the_nearest_folder_then_a_path_in_the_link(self):
-        note(self.vault / "01_Projects" / "Crucible" / "02 - Decisions.md", "c")
+        note(self.vault / "01_Projects" / "SampleOld" / "02 - Decisions.md", "c")
         note(self.vault / "01_Projects" / "SampleTwo" / "02 - Decisions.md", "p")
         note(self.vault / "01_Projects" / "SampleTwo" / "MVP" / "40 - Run.md",
-             "See [[02 - Decisions]] and [[Crucible/02 - Decisions|theirs]].")
+             "See [[02 - Decisions]] and [[SampleOld/02 - Decisions|theirs]].")
         self.idx.refresh()
         out = self.idx.links("40 - Run")["outgoing"]
         self.assertEqual([o["path"] for o in out],
                          ["vault:01_Projects/SampleTwo/02 - Decisions.md",
-                          "vault:01_Projects/Crucible/02 - Decisions.md"])
+                          "vault:01_Projects/SampleOld/02 - Decisions.md"])
 
     def test_a_note_in_the_linkers_folder_beats_one_in_a_subfolder(self):
         for d in ("Bots", "Bots/MM"):
