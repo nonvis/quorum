@@ -35,6 +35,18 @@ export interface Source {
   subject?: string;
 }
 
+/** What a line of a one-call script covers (#137): a session (S), a decision (D), a thing that came out (O), an open item (W). */
+export interface LineSource {
+  id: string;
+  kind: 'session' | 'decision' | 'output' | 'open';
+  text: string;
+}
+
+/**
+ * A recap line. A one-call script (#137): `kind` is its section (open, thread, decision, calls, came_out,
+ * waiting, signoff), with `refs`, `sources` and `appended`. An older panel episode: ask, answer, pass, withdraw,
+ * repeat, followup, confirm, correct, open, signoff, with one `source`, a `label`, a `verdict`.
+ */
 export interface Line {
   i: number;
   speaker: string;
@@ -48,6 +60,11 @@ export interface Line {
   withdrawn?: boolean;
   verdict?: string;
   evidence?: { cmd: string; ok: boolean; chars: number }[];
+  /** The ids of what the line covers (a one-call script only). */
+  refs?: string[];
+  sources?: LineSource[];
+  /** Appended by the program: the script left out a decision of yours or an open item (or gave no open, thread or sign-off). */
+  appended?: boolean;
 }
 
 export interface AudioTiming {
@@ -57,11 +74,15 @@ export interface AudioTiming {
 
 export interface Script {
   kind?: Kind;
+  /** "script": one call wrote it (#137); absent on an older panel episode. */
+  format?: 'script';
   lines: Line[];
   threads?: string[];
   log?: string[];
   audio?: AudioTiming | null;
-  calls?: { total: number; cap: number };
+  calls?: { total: number; cap?: number };
+  /** The ids the script left out and the program appended, verbatim. */
+  appended?: { decisions: string[]; open: string[] };
 }
 
 export interface Project {
@@ -121,10 +142,9 @@ export type JobEvent =
   | { event: 'error'; message: string; id?: string; status?: string }
   | { event: 'exit'; code: number };
 
-/** A recap of today (#136): no kind, no range; Operator joins only when invited. */
+/** A recap of today (#136): a project, nothing else (the Operator's invite went with #137). */
 export interface GenerateRequest {
   project: string;
-  with?: string[];
 }
 
 export interface Candidate {

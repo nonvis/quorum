@@ -142,7 +142,7 @@ export function EpisodeDetail({ id }: { id: string }) {
             {busy && (
               <div className="mt-2 flex items-center gap-2 text-sm text-accent">
                 <OnAir live />{' '}
-                {meta.status === 'voicing' ? 'Voicing the script…' : 'On air: the desks are talking…'}
+                {meta.status === 'voicing' ? 'Voicing the script…' : 'Writing the script…'}
               </div>
             )}
             {meta.status === 'unvoiced' && (
@@ -238,7 +238,7 @@ export function EpisodeDetail({ id }: { id: string }) {
           <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-fg">Program log</h2>
           <div className="space-y-0.5 font-mono text-[11px] leading-relaxed text-muted-fg">
             {meta.model && <div>model: {meta.model}</div>}
-            {meta.calls !== undefined && <div>calls: {meta.calls} of {meta.cap}</div>}
+            {meta.calls !== undefined && <div>calls: {meta.calls}{meta.cap ? ` of ${meta.cap}` : ''}</div>}
             {meta.spend && <div>{meta.spend}</div>}
             {meta.timings && (
               <div>

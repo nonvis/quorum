@@ -23,7 +23,7 @@ export function money(n: number): string {
   return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 }
 
-/** This month against the cap: "$0.42 of $5". */
+/** This month against the cap: "$0.42 of $20". */
 export function spendText(s: Pick<Spend, 'usd' | 'cap_usd'>): string {
   return `${usd(s.usd)} of ${money(s.cap_usd)}`;
 }

@@ -14,8 +14,8 @@ describe('money', () => {
     expect(usd(1.2)).toBe('$1.20');
     expect(money(5)).toBe('$5');
     expect(money(0.8)).toBe('$0.80');
-    expect(spendText({ usd: 0.42, cap_usd: 5 })).toBe('$0.42 of $5');
-    expect(spendText({ usd: 0, cap_usd: 5 })).toBe('$0.00 of $5');
+    expect(spendText({ usd: 0.42, cap_usd: 20 })).toBe('$0.42 of $20');     // the cap is $20 a month (#138)
+    expect(spendText({ usd: 0, cap_usd: 20 })).toBe('$0.00 of $20');
   });
 
   it('prices a model per million tokens', () => {
