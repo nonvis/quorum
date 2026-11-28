@@ -24,9 +24,9 @@ describe('route', () => {
 describe('the recap draft', () => {
   it('keeps only the project from an older stored draft (the Operator invite went with #137)', () => {
     expect(fromStored({
-      kind: 'recap', project: 'quorum', range: 'week', date: '2026-11-01', invite: ['product', 'operator', 3],
+      kind: 'recap', project: 'sampletool', range: 'week', date: '2026-11-01', invite: ['product', 'operator', 3],
       question: 'q', specialties: ['builder'], context: ['e1'],
-    })).toEqual({ project: 'quorum' });
+    })).toEqual({ project: 'sampletool' });
     expect(fromStored(null)).toEqual({});
     expect(fromStored('x')).toEqual({});
     expect(fromStored({ project: 7 })).toEqual({});

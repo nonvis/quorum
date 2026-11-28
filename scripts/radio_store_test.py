@@ -23,15 +23,15 @@ class StoreCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def new(self, kind="recap", project="sidebar", when=NOW, **meta):
-        return self.s.new(kind, project, when, dict({"title": "Sidebar (2026-10-17)"}, **meta))
+    def new(self, kind="recap", project="sampleapp", when=NOW, **meta):
+        return self.s.new(kind, project, when, dict({"title": "SampleApp (2026-10-17)"}, **meta))
 
     def test_an_episode_is_a_folder_named_by_time_kind_and_project(self):
         i = self.new()
-        self.assertEqual(i, "20261017-140000-recap-sidebar")   # KST in the id
+        self.assertEqual(i, "20261017-140000-recap-sampleapp")   # KST in the id
         m = self.s.meta(i)
         self.assertEqual(m["kind"], "recap")
-        self.assertEqual(m["project"], "sidebar")
+        self.assertEqual(m["project"], "sampleapp")
         self.assertEqual(m["status"], "generating")
         self.assertFalse(m["kept"])
         self.assertEqual(m["created"], "2026-10-17T05:00:00Z")
@@ -49,15 +49,15 @@ class StoreCase(unittest.TestCase):
             self.new(project="../etc")
 
     def test_ids_that_are_not_ids_are_refused(self):
-        for bad in ("../x", "20261017-140000-recap-sidebar/../../x", "", "x"):
+        for bad in ("../x", "20261017-140000-recap-sampleapp/../../x", "", "x"):
             with self.assertRaises(KeyError):
                 self.s.meta(bad)
 
     def test_the_script_is_written_as_json_and_markdown(self):
         i = self.new()
-        self.s.write_script(i, {"lines": [{"i": 0, "text": "hi"}]}, "# Sidebar\n")
+        self.s.write_script(i, {"lines": [{"i": 0, "text": "hi"}]}, "# SampleApp\n")
         self.assertEqual(self.s.script(i)["lines"][0]["text"], "hi")
-        self.assertEqual(self.s.script_md(i), "# Sidebar\n")
+        self.assertEqual(self.s.script_md(i), "# SampleApp\n")
 
     def test_update_merges_fields(self):
         i = self.new()
@@ -76,7 +76,7 @@ class StoreCase(unittest.TestCase):
 
     def test_an_unkept_episode_is_swept_after_seven_days_a_kept_one_stays(self):
         old = self.new(when=NOW - timedelta(days=7, seconds=1))
-        kept = self.new(when=NOW - timedelta(days=30), project="meridian")
+        kept = self.new(when=NOW - timedelta(days=30), project="samplethird")
         self.s.keep(kept, True)
         fresh = self.new(when=NOW - timedelta(days=6))
         got = [m["id"] for m in self.s.list(NOW)]
