@@ -659,6 +659,19 @@ class SubagentCase(Base):
             self.assertNotIn(secret, rec.prompts[0])
         self.assertEqual(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
 
+    def test_a_cd_before_git_names_the_repo_a_commit_is_in(self):
+        """A subagent works in a repo (or its worktree) by `cd <dir> && git commit`: the commit is that repo's."""
+        wt = self.fx.home / "nonvis" / "sidebar-wt"
+        git(self.fx.repo, "worktree", "add", "-q", "--detach", str(wt))
+        acts = story.git_actions('cd ~/nonvis/sidebar-wt && pwd && git add a.txt && git commit -q -m "In the worktree"',
+                                 str(self.fx.vault))
+        self.assertEqual([(a["git"], story._repo_name(a["dir"])) for a in acts], [("add", "sidebar"), ("commit", "sidebar")])
+        self.assertEqual(acts[1]["subject"], "In the worktree")
+        acts = story.git_actions("cd %s && git -C ../../vault push -q" % self.fx.repo, "/")
+        self.assertEqual(story._repo_name(acts[0]["dir"]), "vault")
+        acts = story.git_actions('grep cd x; git commit -m "Here"', str(self.fx.vault))     # `cd` as an argument is not a cd
+        self.assertEqual(story._repo_name(acts[0]["dir"]), "vault")
+
     def test_a_working_subagent_keeps_a_quiet_parent_live(self):
         t, sub = self.parent_and_sub()
         os.utime(t.path, (NOW.timestamp() - 1800,) * 2)                       # the parent quiet for 30 minutes

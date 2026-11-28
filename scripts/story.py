@@ -416,16 +416,27 @@ def _result_text(b):
     return ""
 
 
+SHELL_SEP = (";", "&&", "||", "|", "&")
+
+
 def _git_invocations(cmd):
-    """[(dir or None, subcommand, [args])] for each `git …` in a shell command; None when it cannot be split."""
+    """[(dir or None, subcommand, [args])] for each `git …` in a shell command; None when it cannot be split. The
+    dir is `-C <dir>`, taken after any `cd <dir>` earlier in the command (a subagent's `cd <repo> && git commit`)."""
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:
         return None
-    out, i = [], 0
+    out, i, cd = [], 0, None
     while i < len(toks):
+        if toks[i] == "cd" and (i == 0 or toks[i - 1] in SHELL_SEP):
+            nxt = toks[i + 1] if i + 1 < len(toks) and toks[i + 1] not in SHELL_SEP else "~"
+            if nxt != "-":
+                cd = os.path.join(cd or "", os.path.expanduser(nxt)) if cd and not os.path.isabs(os.path.expanduser(nxt)) \
+                    else os.path.expanduser(nxt)
+            i += 1
+            continue
         if toks[i] != "git":
             i += 1
             continue
@@ -442,9 +453,11 @@ def _git_invocations(cmd):
             break
         sub, i = toks[i], i + 1
         args = []
-        while i < len(toks) and toks[i] not in (";", "&&", "||", "|", "&", "git"):
+        while i < len(toks) and toks[i] not in SHELL_SEP + ("git",):
             args.append(toks[i])
             i += 1
+        if cd:
+            d = os.path.join(cd, os.path.expanduser(d)) if d else cd
         out.append((d, sub, args))
     return out
 
