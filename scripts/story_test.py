@@ -301,7 +301,8 @@ class SpanCase(Base):
         self.assertIn(("commit", "Heredoc subject line", "9f9f9f9"), got)
         self.assertIn(("push", "pushed vault", "origin/main"), got)
         self.assertIn(("server", "started quorum web start", "http://127.0.0.1:4747"), got)
-        self.assertIn(("note", "the briefing, gate first", "01_Projects/Sidebar/13 - Briefing (rolling).md"), got)
+        # The briefing existed before the session: with no line from the model it reads "Updated", never its summary.
+        self.assertIn(("note", "Updated: 13 - Briefing (rolling)", "01_Projects/Sidebar/13 - Briefing (rolling).md"), got)
         self.assertEqual(len(got), 5, got)
         self.assertEqual(set(out[0]), {"kind", "text", "ref", "at", "new"})
 
@@ -442,11 +443,94 @@ class CheckCase(Base):
     def test_the_cap_stops_a_check_before_anything_is_sent(self):
         self.fx.a_day()
         m = model_api.month_of(NOW)
-        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 4.999, "calls": 1}}}))
+        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 1}}}))
         r = self.fx.refresh("sidebar", never)
         self.assertEqual(len(r["errors"]), 1)
         self.assertIn("cap", r["errors"][0])
         self.assertIsNone(self.fx.view("sidebar")["sessions"][0]["story"])   # nothing landed; the next check starts over
+
+    def test_an_edited_note_never_shows_its_old_summary(self):
+        """11-28: "00 - Concept" read its old summary ("empty at creation") after an edit. An edited note says what
+        changed (the model is asked for a line for every note) or only "Updated: <title>"; only a note the session
+        made may be told by its summary."""
+        fx = self.fx
+        fx.note("01_Projects/Sidebar/00 - Concept.md", "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\n")
+        fx.commit("2026-10-16T11:00:00Z")
+        t = fx.session(fx.vault)
+        t.prompt("rewrite the concept for the specialist", ts(1))
+        p = fx.note("01_Projects/Sidebar/00 - Concept.md",
+                    "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\n")
+        t.tool("Edit", {"file_path": str(p)}, ts(1, 1))
+        n = fx.note("01_Projects/Sidebar/62 - Fresh Design.md", "---\nsummary: \"FRESH-SUMMARY the new design\"\n---\n# F\n")
+        t.tool("Write", {"file_path": str(n)}, ts(1, 2))
+        rec = Recording({"big_picture": "bp"})
+        fx.refresh("sidebar", rec)
+        prompt = rec.prompts[0]
+        self.assertIn("output_lines entry for each", prompt)
+        self.assertIn("<<<note ref 01_Projects/Sidebar/00 - Concept.md", prompt)
+        self.assertIn("edited today", prompt)
+        self.assertIn("new today", prompt)
+        self.assertIn("EVERY vault note", story.SYSTEM)
+        notes = {o["ref"]: o["text"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"}
+        self.assertEqual(notes["01_Projects/Sidebar/00 - Concept.md"], "Updated: 00 - Concept")
+        self.assertEqual(notes["01_Projects/Sidebar/62 - Fresh Design.md"], "FRESH-SUMMARY the new design")
+        self.assertNotIn("OLD-SUMMARY", json.dumps(fx.view("sidebar")))
+        # The model's line wins; a later check shows it as the line so far and may replace it.
+        t.prompt("and a second pass", ts(2))
+        fx.note("01_Projects/Sidebar/00 - Concept.md",
+                "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\nDesk first.\n")
+        t.tool("Edit", {"file_path": str(p)}, ts(2, 1))
+        rec = Recording({"big_picture": "bp", "output_lines": [{"ref": "00 - Concept", "text": "Now leads with the specialist."}]})
+        fx.refresh("sidebar", rec)
+        notes = {o["ref"]: o["text"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"}
+        self.assertEqual(notes["01_Projects/Sidebar/00 - Concept.md"], "Now leads with the specialist.")
+        t.prompt("a third pass", ts(3))
+        fx.note("01_Projects/Sidebar/00 - Concept.md",
+                "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\nDesk first.\nZ.\n")
+        t.tool("Edit", {"file_path": str(p)}, ts(3, 1))
+        rec = Recording({"big_picture": "bp"})
+        fx.refresh("sidebar", rec)
+        self.assertIn("line so far: Now leads with the specialist.", rec.prompts[0])
+
+    def test_housekeeping_notes_never_come_out_and_are_never_sent(self):
+        """A note map, the repo catalog and any "Auto-generated" note are housekeeping, not what came out."""
+        fx = self.fx
+        t = fx.session(fx.vault)
+        t.prompt("write the design and file it", ts(1))
+        for rel, text in (("01_Projects/Sidebar/201 - Note Map.md", "---\nsummary: \"An index\"\n---\nMAP-ROW\n"),
+                          ("03_Resources/Dev Environment/07 - Repo Catalog — Checkouts (rolling).md",
+                           "---\nsummary: \"The repos\"\n---\nCATALOG-ROW\n"),
+                          ("01_Projects/Sidebar/202 - Index.md", "---\nsummary: \"Auto-generated index of notes\"\n---\nINDEX-ROW\n"),
+                          ("01_Projects/Sidebar/63 - Real Design.md", "---\nsummary: \"the real design\"\n---\nREAL-ROW\n")):
+            t.tool("Write", {"file_path": str(fx.note(rel, text))}, ts(1, 1))
+        rec = Recording({"big_picture": "bp"})
+        fx.refresh("sidebar", rec)
+        sent = rec.prompts[0].split(">>>", 1)[1]           # past the transcript (its TOOL lines name every path)
+        for gone in ("MAP-ROW", "CATALOG-ROW", "INDEX-ROW", "201 - Note Map", "Repo Catalog", "202 - Index"):
+            self.assertNotIn(gone, sent)
+        self.assertIn("REAL-ROW", sent)
+        refs = [o["ref"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"]
+        self.assertEqual(refs, ["01_Projects/Sidebar/63 - Real Design.md"])
+        self.assertTrue(story.housekeeping("x/201 - Note Map.md"))
+        self.assertTrue(story.housekeeping("x/a.md", "Auto-generated index"))
+        self.assertFalse(story.housekeeping("x/13 - Briefing (rolling).md", "Sidebar's rolling briefing"))
+
+    def test_a_story_kept_before_the_fix_is_read_by_the_rule(self):
+        """A state written before 11-28's fix (no `created`, the summary as the line, a note map listed) reads by the
+        new rule: the edited note as "Updated", the note map gone."""
+        self.fx.a_day()
+        self.fx.refresh("sidebar", Recording({"big_picture": "bp"}))
+        sp = self.fx.store_root / "stories" / "5e551000-aaaa-bbbb-cccc-000000000001.json"
+        st = json.loads(sp.read_text())
+        for o in st["story"]["outputs"]:
+            if o["kind"] == "note":
+                o.pop("created", None)
+                o["text"] = "STALE-SUMMARY of the briefing"
+        st["story"]["outputs"].append({"kind": "note", "text": "Auto-generated index of Sidebar notes", "key": "01_Projects/Sidebar/201 - Note Map.md",
+                                       "ref": "01_Projects/Sidebar/201 - Note Map.md", "at": ts(1, 4), "auto": True, "check": 1})
+        sp.write_text(json.dumps(st))
+        out = self.fx.view("sidebar")["sessions"][0]["story"]["outputs"]
+        self.assertEqual([o["text"] for o in out if o["kind"] == "note"], ["Updated: 13 - Briefing (rolling)"])
 
     def test_the_view_shape_is_the_contract(self):
         self.fx.a_day()
