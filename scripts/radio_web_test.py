@@ -88,7 +88,7 @@ class WebCase(unittest.TestCase):
         self.assertTrue(o["fake"])
         self.assertFalse(o["voice"])
         self.assertEqual(o["agent"], {"present": True})
-        self.assertNotIn("claude", o)
+        self.assertNotIn('claude', o)          # health has no claude check (#131)
 
     def test_the_built_app_is_served_with_a_spa_fallback(self):
         s, h, b = self.req("GET", "/")
