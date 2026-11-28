@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-"""Tests for radio_web.py — the Radio Studio API (QR-22, QR-25): a real server on
-an ephemeral port over a fixture vault and store, the radio run in its fake mode."""
+"""Tests for radio_web.py — the Radio Studio API (QR-22, QR-25, #131–#136): a real server on
+an ephemeral port over a fixture vault, store, HOME (today's sessions) and config dir (the key),
+the recap and the story refresh run in their fake mode; no network, never the real key."""
 import json
 import shutil
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
-from datetime import timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import radio_web  # noqa: E402
 from radio_test import CAST, LOCK, NOW, Fixture, git  # noqa: E402
+
+KEY_TAIL = "…abcd"        # the fixture's key ends in abcd
 
 
 class WebCase(unittest.TestCase):
@@ -47,6 +48,7 @@ class WebCase(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.fx.restore()
         cls.tmp.cleanup()
 
     def req(self, method, path, body=None, headers=None):
@@ -71,8 +73,8 @@ class WebCase(unittest.TestCase):
         self.assertIn("text/event-stream", h.get("Content-Type", ""))
         return [json.loads(x[6:]) for x in b.decode().split("\n") if x.startswith("data: ")]
 
-    def generate(self, body):
-        s, o = self.j("POST", "/api/generate", body)
+    def generate(self, body, path="/api/generate"):
+        s, o = self.j("POST", path, body)
         self.assertEqual(s, 202, o)
         ev = self.events(o["job"])
         return o["job"], ev
@@ -85,6 +87,8 @@ class WebCase(unittest.TestCase):
         self.assertTrue(o["ok"])
         self.assertTrue(o["fake"])
         self.assertFalse(o["voice"])
+        self.assertEqual(o["agent"], {"present": True})
+        self.assertNotIn('claude', o)          # health has no claude check (#131)
 
     def test_the_built_app_is_served_with_a_spa_fallback(self):
         s, h, b = self.req("GET", "/")
@@ -153,32 +157,111 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 400)
         self.assertTrue(o["errors"])
 
-    # ── the cast ───────────────────────────────────────────────────────────
+    # ── stories (#133, #134) ───────────────────────────────────────────────
 
-    def test_cast_lists_specialties_and_free_voices(self):
-        s, o = self.j("GET", "/api/cast")
+    def test_stories_read_then_refresh_as_a_job(self):
+        for f in (self.fx.store_root / "stories").glob("*.json"):
+            f.unlink()
+        s, v = self.j("GET", "/api/stories?project=sidebar")
+        self.assertEqual(s, 200, v)
+        self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
+        self.assertEqual((v["project"], v["name"], v["day"]), ("sidebar", "Sidebar", "2026-10-17"))
+        self.assertEqual(set(v["spend"]), {"month", "usd", "cap_usd"})
+        self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (5.0, {"present": True}))
+        [sess] = v["sessions"]
+        self.assertEqual(set(sess), {"id", "short", "started", "last", "live", "first_prompt", "cwd", "checked_at",
+                                     "last_check_usd", "pending", "story"})
+        self.assertEqual((sess["short"], sess["story"], sess["checked_at"], sess["last_check_usd"]),
+                         ("5e551000", None, None, None))
+        self.assertTrue(sess["first_prompt"].startswith("put the safety check first"))
+        self.assertGreater(sess["pending"], 0)
+        job, ev = self.generate({"project": "sidebar"}, "/api/stories/refresh")
+        kinds = [e["event"] for e in ev]
+        self.assertEqual((kinds[0], kinds[-2], kinds[-1]), ("started", "done", "exit"))
+        self.assertEqual((ev[0]["kind"], ev[0]["project"], ev[-1]["code"]), ("story", "sidebar", 0))
+        [se] = [e for e in ev if e["event"] == "session"]
+        self.assertEqual((se["id"], se["changed"], se["cost_usd"]), (sess["id"], True, 0.0))
+        self.assertEqual(set(se["added"]), {"decisions", "outputs"})
+        self.assertIn("story", [j["kind"] for j in self.j("GET", "/api/jobs")[1]["jobs"]])
+        [sess] = self.j("GET", "/api/stories?project=sidebar")[1]["sessions"]
+        st = sess["story"]
+        self.assertEqual(set(st), {"big_picture", "now", "decisions", "outputs", "open"})
+        self.assertEqual(sess["pending"], 0)
+        self.assertEqual(sess["last_check_usd"], 0.0)
+        self.assertTrue(all(set(o) == {"kind", "text", "ref", "at", "new"} for o in st["outputs"]))
+        self.assertTrue(all(set(d) == {"text", "by", "quote", "at", "new"} for d in st["decisions"]))
+        job, ev = self.generate({"project": "sidebar", "session": sess["id"]}, "/api/stories/refresh")
+        self.assertEqual([e for e in ev if e["event"] == "session"][0]["changed"], False)   # nothing new: no call
+
+    def test_stories_refusals(self):
+        for q in ("", "?project=nope", "?project=bastion-x"):
+            s, o = self.j("GET", "/api/stories" + q)
+            self.assertEqual((s, set(o)), (400, {"error"}), q)
+        self.j("PATCH", "/api/projects/meridian", {"active": False})
+        try:
+            self.assertEqual(self.j("GET", "/api/stories?project=meridian")[0], 400)          # inactive
+            self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "meridian"})[0], 400)
+        finally:
+            self.j("PATCH", "/api/projects/meridian", {"active": True})
+        self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "nope"})[0], 400)
+        self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "sidebar", "session": "../x"})[0], 400)
+
+    def test_one_job_at_a_time_for_recaps_and_stories(self):
+        job = self.app._start("story", "sidebar", [sys.executable, "-c", "import time; time.sleep(20)"])
+        try:
+            for path, body in (("/api/generate", {"project": "sidebar"}), ("/api/stories/refresh", {"project": "sidebar"})):
+                s, o = self.j("POST", path, body)
+                self.assertEqual((s, set(o)), (409, {"error"}), path)
+            running = self.j("GET", "/api/health")[1]["running"]
+            self.assertEqual([(r["kind"], r["project"], r["done"]) for r in running], [("story", "sidebar", False)])
+            self.assertTrue({"id", "kind", "project", "started", "done"} <= set(running[0]))
+        finally:
+            self.j("POST", "/api/jobs/%s/cancel" % job.id)
+
+    # ── the agent (#135): the key is never returned ────────────────────────
+
+    def test_the_agent_key_model_and_spend(self):
+        key = "sk-ant-api03-RADIOTEST-000000000000-abcd"
+        s, h, b = self.req("GET", "/api/agent")
         self.assertEqual(s, 200)
-        ids = {d["id"]: d for d in o["cast"]}
-        self.assertEqual(ids["builder"]["angle"], "What would it take to build, and what already exists?")
-        self.assertNotIn("af_heart", o["free_voices"])
-        self.assertIn("centre", o["pans"])
-
-    def test_adding_a_specialty(self):
-        s, o = self.j("POST", "/api/cast", {"id": "skeptic2", "name": "Contrarian", "voice": "bm_lewis", "pan": "far left",
-                                            "angle": "What is the strongest case against it?"})
-        self.assertEqual(s, 200, o)
-        self.assertIn("skeptic2", [d["id"] for d in self.j("GET", "/api/cast")[1]["cast"]])
-        s, o = self.j("POST", "/api/cast", {"id": "other", "name": "O", "voice": "bm_lewis", "pan": "left",
-                                            "angle": "Why?"})
-        self.assertEqual(s, 400)
+        self.assertNotIn(key.encode(), b)
+        o = json.loads(b)
+        self.assertEqual(set(o), {"key", "model", "models", "spend", "sent_line"})
+        self.assertEqual(o["key"], {"present": True, "tail": KEY_TAIL, "mode_ok": True})
+        self.assertEqual(o["model"], "claude-sonnet-5-5")
+        self.assertEqual(o["models"], [{"id": "claude-sonnet-5-5", "name": "claude-sonnet-5-5", "in": 2.0, "out": 10.0}])
+        self.assertEqual(set(o["spend"]), {"month", "usd", "calls", "cap_usd"})
+        self.assertIn("Anthropic", o["sent_line"])
+        s, c = self.j("POST", "/api/agent/check", {})                  # the key on file
+        self.assertEqual((s, c["ok"]), (200, True))
+        self.assertEqual(set(c["models"][0]), {"id", "name", "in", "out"})
+        self.assertIn("claude-haiku-5-5", [m["id"] for m in self.j("GET", "/api/agent")[1]["models"]])
+        self.assertEqual(self.j("POST", "/api/agent/check", {"key": "not-a-key"})[0], 400)
+        s, o = self.j("PUT", "/api/agent", {"model": "claude-haiku-5-5"})
+        self.assertEqual((s, o["model"], o["key"]["present"]), (200, "claude-haiku-5-5", True))
+        self.assertEqual(self.j("PUT", "/api/agent", {"model": "gpt-9"})[0], 400)
+        self.assertEqual(self.j("PUT", "/api/agent", {"key": "sk-nope"})[0], 400)
+        self.assertEqual(self.j("PUT", "/api/agent", {})[0], 400)
+        other = "sk-ant-api03-ANOTHERKEY-11111111111-wxyz"
+        s, h, b = self.req("PUT", "/api/agent", {"key": other, "model": "claude-sonnet-5-5"})
+        self.assertEqual(s, 200)
+        self.assertNotIn(other.encode(), b)
+        self.assertEqual(json.loads(b)["key"]["tail"], "…wxyz")
+        s, o = self.j("DELETE", "/api/agent/key")
+        self.assertEqual((s, o["key"]), (200, {"present": False, "tail": None, "mode_ok": None}))
+        s, o = self.j("POST", "/api/agent/check", {})
+        self.assertEqual((s, set(o)), (400, {"error"}))
+        self.j("PUT", "/api/agent", {"key": key})
+        self.assertEqual(self.j("GET", "/api/agent")[1]["key"]["tail"], KEY_TAIL)
 
     # ── episodes ───────────────────────────────────────────────────────────
 
     def test_generate_a_recap_then_play_keep_export_and_delete(self):
-        job, ev = self.generate({"kind": "recap", "project": "sidebar", "range": "today"})
+        job, ev = self.generate({"project": "sidebar"})
         kinds = [e["event"] for e in ev]
-        self.assertEqual(kinds[0], "started")
+        self.assertEqual((kinds[0], ev[0]["kind"]), ("started", "recap"))
         self.assertIn("line", kinds)
+        self.assertNotIn("room", kinds)
         self.assertEqual(kinds[-1], "exit")
         self.assertEqual(ev[-1]["code"], 0)
         eid = ev[0]["id"]
@@ -191,62 +274,33 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertIn("attachment", h["Content-Disposition"])
         self.assertIn(b"## Script", b)
+        self.assertEqual(self.req("GET", "/api/episodes/%s/room.md" % eid)[0], 404)        # the room went with Brainstorm
         s, o = self.j("POST", "/api/episodes/%s/keep" % eid, {"kept": True})
         self.assertTrue(o["kept"])
         s, o = self.j("DELETE", "/api/episodes/%s" % eid)
         self.assertEqual(s, 200)
         self.assertEqual(self.j("GET", "/api/episodes/%s" % eid)[0], 404)
 
-    def test_generate_a_brainstorm_with_context(self):
-        first = [m for m in self.j("GET", "/api/episodes")[1]["episodes"] if m["title"] == "Sidebar (2026-10-15)"][0]["id"]
-        job, ev = self.generate({"kind": "brainstorm", "project": "sidebar", "question": "Should the gate run first?",
-                                 "specialties": ["builder", "product"], "context": [first]})
-        self.assertEqual(ev[-1]["code"], 0, ev)
-        m = self.j("GET", "/api/episodes/%s" % ev[0]["id"])[1]["meta"]
-        self.assertEqual((m["kind"], m["context"]), ("brainstorm", [first]))
-        self.assertTrue([e for e in ev if e["event"] == "room"])                       # the room's turns stream (QR-34)
-        self.assertIn("editing", [e.get("status") for e in ev if e["event"] == "status"])
-        s, h, b = self.req("GET", "/api/episodes/%s/room.md?download=1" % ev[0]["id"])
-        self.assertEqual(s, 200)
-        self.assertIn(b"# Room: Should the gate run first?", b)
-        self.assertIn("-room.md", h["Content-Disposition"])
-
-    def brainstorm(self):
-        job, ev = self.generate({"kind": "brainstorm", "project": "sidebar", "question": "Gate first?",
-                                 "specialties": ["builder", "product"]})
-        return ev[0]["id"]
-
-    def test_feedback_roles_and_replay(self):
-        """The tuning loop: vote on a room turn, read it on the specialty's role page, edit the role, replay the turn."""
-        eid = self.brainstorm()
+    def test_feedback_and_roles(self):
+        """The tuning loop: vote on a recap line, read it on the specialty's role page, edit the role."""
+        job, ev = self.generate({"project": "sidebar", "with": ["operator"]})
+        eid = ev[0]["id"]
         sc = self.j("GET", "/api/episodes/%s" % eid)[1]["script"]
-        turn = next(t for t in sc["room"]["turns"] if t["speaker"] == "builder" and t["kind"] == "answer")
-        s, f = self.j("POST", "/api/episodes/%s/feedback" % eid,
-                      {"target": "turn", "n": turn["n"], "vote": "down", "note": "didn't read the code"})
-        self.assertEqual((s, f["speaker"]), (200, "builder"))                           # the speaker comes from the episode
-        line = next(l for l in sc["lines"] if l["speaker"] == "product")
-        self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": line["i"], "vote": "up"})[0], 200)
-        self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "turn", "n": 999, "vote": "up"})[0], 400)
-        self.assertEqual(len(self.j("GET", "/api/episodes/%s/feedback" % eid)[1]["feedback"]), 2)
-
+        line = next(l for l in sc["lines"] if l["speaker"] == "builder")
+        s, f = self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": line["i"], "vote": "down",
+                                                                  "note": "say the repo"})
+        self.assertEqual((s, f["speaker"]), (200, "builder"))
+        self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "turn", "n": 0, "vote": "up"})[0], 400)
+        self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": 999, "vote": "up"})[0], 400)
         s, roles = self.j("GET", "/api/roles")
         b = next(r for r in roles["roles"] if r["id"] == "builder")
         self.assertGreaterEqual(b["down"], 1)
+        self.assertNotIn("angle", b)
         s, role = self.j("GET", "/api/roles/builder")
         self.assertIn("## Method", role["text"])
+        self.assertNotIn("## Room", role["text"])
         fb = next(x for x in role["feedback"] if x["episode"] == eid)
-        self.assertEqual((fb["note"], fb["excerpt"][:20]), ("didn't read the code", turn["text"][:20]))
-
-        s, r = self.j("POST", "/api/roles/builder/replay", {"episode": eid, "turn": turn["n"], "text": "Read first, always."})
-        self.assertEqual(s, 200, r)
-        self.assertEqual(r["old"], turn["text"])
-        self.assertTrue(r["new"])
-        self.assertEqual(self.j("POST", "/api/roles/product/replay", {"episode": eid, "turn": turn["n"], "text": "x"})[0], 400)
-        # A room kept before its dirs were recorded reads the project's dirs from the vault (real replay 10-17).
-        self.assertEqual(self.app.project_dirs("sidebar"),
-                         [str(self.fx.home / "nonvis" / "sidebar"), str(self.fx.home / "nonvis" / "sidebar-screen"),
-                          str(self.fx.vault / "01_Projects/Sidebar")])
-
+        self.assertEqual((fb["note"], fb["excerpt"]), ("say the repo", line["text"]))
         s, r = self.j("PUT", "/api/roles/builder", {"text": "# Builder\n\nRead first, always.\n"})
         self.assertEqual(s, 200, r)
         self.assertEqual((self.roles / "builder.md").read_text(), "# Builder\n\nRead first, always.\n")
@@ -256,12 +310,18 @@ class WebCase(unittest.TestCase):
         self.assertEqual(self.j("DELETE", "/api/episodes/%s/feedback/%s" % (eid, fid))[0], 200)
 
     def test_generate_refusals(self):
-        self.assertEqual(self.j("POST", "/api/generate", {"kind": "recap", "project": "nope"})[0], 400)
-        self.assertEqual(self.j("POST", "/api/generate", {"kind": "brainstorm", "project": "sidebar", "question": ""})[0], 400)
-        self.assertEqual(self.j("POST", "/api/generate", {"kind": "podcast", "project": "sidebar"})[0], 400)
+        for body in ({"project": "nope"}, {"kind": "brainstorm", "project": "sidebar", "question": "Gate first?"},
+                     {"project": "sidebar", "range": "week"}, {"project": "sidebar", "with": ["builder"]},
+                     {"project": "sidebar", "question": "why?"}):
+            s, o = self.j("POST", "/api/generate", body)
+            self.assertEqual((s, set(o)), (400, {"error"}), body)
+
+    def test_the_brainstorm_routes_are_gone(self):
+        for m, p in (("GET", "/api/cast"), ("POST", "/api/cast"), ("POST", "/api/roles/builder/replay")):
+            self.assertEqual(self.j(m, p, {} if m == "POST" else None)[0], 404, p)
 
     def test_a_refused_recap_ends_its_job_with_the_reason(self):
-        job, ev = self.generate({"kind": "recap", "project": "meridian", "range": "today"})
+        job, ev = self.generate({"project": "meridian"})
         self.assertEqual(ev[-1]["event"], "exit")
         self.assertNotEqual(ev[-1]["code"], 0)
         self.assertTrue(any(e["event"] == "error" and "nothing on meridian" in e["message"] for e in ev))

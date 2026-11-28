@@ -5,9 +5,12 @@ and the built React app (radio-web/dist).
   python3 scripts/radio_web.py [--port 4747] [--fake]
 
 Episodes come from the per-host store (radio_store), projects from the vault
-(radio_projects), the cast from radio/cast.json. A generation runs `radio.py …
---events` as a child process and its JSON lines are relayed over SSE. Started and
-stopped by `quorum web start|stop` (scripts/web_ctl.py); never a login item.
+(radio_projects), stories from scripts/story.py (#133), the key, model and spend
+from scripts/model_api.py (#131, #135; the key is never returned). A recap runs
+`radio.py <project> --events` and a story refresh `story.py refresh <project>
+--events` as a child process, one job at a time; their JSON lines are relayed
+over SSE. Started and stopped by `quorum web start|stop` (scripts/web_ctl.py);
+never a login item.
 """
 import argparse
 import json
@@ -29,17 +32,20 @@ from urllib.parse import parse_qs, unquote, urlparse
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
+import model_api  # noqa: E402
 import radio  # noqa: E402
 import radio_projects  # noqa: E402
-import radio_room  # noqa: E402
 import radio_store  # noqa: E402
+import story  # noqa: E402
 
 DIST = REPO / "radio-web" / "dist"
 DEFAULT_PORT = 4747
 DEV_PORT = 5173
-RANGES = ("today", "yesterday", "week")
-RANGE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(\.\.\d{4}-\d{2}-\d{2})?$")
 JOB_KEEP = 50
+# What leaves the Mac (#135): the condensed transcript (story.py's limits) and the added lines of the vault notes.
+SENT_LINE = ("Story and Recap send Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
+             "used with their short arguments and the first 200 characters of each tool's output, subagents' reports, "
+             "and the lines added to the vault notes a session wrote. Source code and whole files are not sent.")
 
 
 class HttpError(Exception):
@@ -111,6 +117,7 @@ class Job:
 class App:
     def __init__(self, vault, store_root=None, roots=None, fake=False, voice=None, env=None, dist=DIST,
                  cast_path=radio.CAST_FILE, lock_path=radio.LOCK_FILE, commit_cast=True, roles_dir=None):
+        """env: what the child jobs run with (and HOME / QUORUM_RADIO_NOW for the in-process story read)."""
         self.vault = Path(vault)
         self.env = dict(os.environ, **(env or {}))
         # the sweep runs on the same clock the episodes are made with
@@ -129,31 +136,7 @@ class App:
     def projects(self):
         return [dict(cfg, id=pid) for pid, cfg in radio_projects.load(self.vault).items()]
 
-    # ── cast ────────────────────────────────────────────────────────────────
-    def cast(self):
-        cast = radio.load_cast(self.cast_path, self.lock_path)
-        return {"cast": [{"id": d["id"], "name": d["name"], "voice": d["voice"], "pan": d["pan"], "recap": d["recap"],
-                          "question": d["reads"].get("question") or None,
-                          "angle": (d.get("brainstorm") or {}).get("angle"),
-                          "default": d["id"] in ("builder", "verifier", "architect", "product")}
-                         for d in cast],
-                "free_voices": radio.free_voices(self.cast_path, self.lock_path), "pans": list(radio.PANS)}
-
-    def add_specialty(self, spec):
-        try:
-            radio.add_specialty(spec, self.cast_path, self.lock_path, roles_dir=self.roles_dir)
-        except radio.CastError as e:
-            raise HttpError(400, str(e), errors=[str(e)])
-        if self.commit_cast:
-            rels = [str(p.relative_to(REPO)) for p in (self.cast_path, self.lock_path,
-                                                         self.roles_dir / ("%s.md" % spec.get("id")))]
-            subprocess.run(["git", "-C", str(REPO), "add", "--"] + rels, capture_output=True)
-            subprocess.run(["git", "-C", str(REPO), "commit", "-q", "-m",
-                            "radio: add specialty %s (%s, QR-27)" % (spec.get("id"), spec.get("voice")), "--"] + rels,
-                           capture_output=True)
-        return self.cast()
-
-    # ── the tuning loop: feedback, roles, replay ────────────────────────────
+    # ── roles and feedback (the tuning loop) ────────────────────────────────
     def _speaker_of(self, eid, target, n):
         sc = self.store.script(eid) or {}
         rows = (sc.get("room") or {}).get("turns", []) if target == "turn" else sc.get("lines", [])
@@ -163,13 +146,15 @@ class App:
         return row["speaker"], row["text"]
 
     def add_feedback(self, eid, body):
+        if body.get("target") != "line":
+            raise HttpError(400, "feedback is on a recap line (target: line); room turns went with Brainstorm (#132)")
         try:
             n = int(body.get("n"))
         except (TypeError, ValueError):
-            raise HttpError(400, "n must be a turn or line number")
-        speaker, _ = self._speaker_of(eid, body.get("target"), n)
+            raise HttpError(400, "n must be a line number")
+        speaker, _ = self._speaker_of(eid, "line", n)
         if not speaker:
-            raise HttpError(400, "no such %s %s in this episode" % (body.get("target"), body.get("n")))
+            raise HttpError(400, "no such line %s in this episode" % body.get("n"))
         try:
             return self.store.add_feedback(eid, dict(body, n=n, speaker=speaker))
         except ValueError as e:
@@ -181,7 +166,7 @@ class App:
             for f in self.store.feedback(m["id"]):
                 c = counts.setdefault(f["speaker"], {"up": 0, "down": 0})
                 c[f["vote"]] += 1
-        return [{"id": d["id"], "name": d["name"], "voice": d["voice"], "angle": (d.get("brainstorm") or {}).get("angle"),
+        return [{"id": d["id"], "name": d["name"], "voice": d["voice"], "recap": d["recap"],
                  "question": d["reads"].get("question") or None, "has_role": (self.roles_dir / ("%s.md" % d["id"])).exists(),
                  **counts.get(d["id"], {"up": 0, "down": 0})}
                 for d in radio.load_cast(self.cast_path, self.lock_path)]
@@ -194,14 +179,8 @@ class App:
         for m in self.store.list():
             for f in self.store.feedback(m["id"]):
                 if f["speaker"] == sid:
-                    _, text = self._speaker_of(m["id"], f["target"], f["n"])
-                    turn = f["n"] if f["target"] == "turn" else None
-                    if f["target"] == "line":   # a broadcast line replays through the room turn it came from
-                        line = next((l for l in (self.store.script(m["id"]) or {}).get("lines", []) if l["i"] == f["n"]), {})
-                        mm = re.match(r"room turn (\d+)$", ((line.get("source") or {}).get("ref") or ""))
-                        turn = int(mm.group(1)) if mm else None
-                    fb.append(dict(f, episode=m["id"], title=m.get("title"), kind=m["kind"], excerpt=(text or "")[:600],
-                                   replay_turn=turn))
+                    _, text = self._speaker_of(m["id"], f["target"], f["n"])   # old room-turn votes stay readable
+                    fb.append(dict(f, episode=m["id"], title=m.get("title"), kind=m["kind"], excerpt=(text or "")[:600]))
         fb.sort(key=lambda x: x["at"], reverse=True)
         return {"id": sid, "text": p.read_text() if p.exists() else "", "path": str(p), "feedback": fb}
 
@@ -224,81 +203,115 @@ class App:
                                            capture_output=True, text=True).stdout.strip()
         return dict(self.role(sid), committed=committed)
 
-    def project_dirs(self, pid):
-        """A project's readable dirs: its repos (by path) and its vault folders."""
-        cfg = radio_projects.load(self.vault).get(pid)
-        if not cfg:
-            return []
-        repos = [str(Path(r) / n) for n in cfg.get("repos", []) for r in self.roots if (Path(r) / n / ".git").exists()]
-        return repos + [str(self.vault / f) for f in cfg.get("folders", [])]
+    # ── stories (#133) ──────────────────────────────────────────────────────
+    def now(self):
+        v = self.env.get("QUORUM_RADIO_NOW")
+        return radio.parse_when(v) if v else datetime.now(timezone.utc)
 
-    def replay(self, sid, body):
-        eid = body.get("episode")
-        try:
-            sc = self.store.script(eid)
-        except KeyError:
-            raise HttpError(404, "no episode %s" % eid)
-        room = (sc or {}).get("room")
-        if not room:
-            raise HttpError(400, "only a brainstorm's room turns replay")
-        try:
-            n = int(body.get("turn"))
-        except (TypeError, ValueError):
-            raise HttpError(400, "turn must be a number")
-        if not (0 <= n < len(room["turns"])) or room["turns"][n]["speaker"] != sid or room["turns"][n]["kind"] != "answer":
-            raise HttpError(400, "turn %s is not %s's answer" % (n, sid))
-        dirs = room.get("dirs") or self.project_dirs(room.get("project"))   # rooms made before 10-17 19:00 kept none
-        model = radio_room.FakeRoomModel() if self.fake else radio_room.RoomModel(
-            Path(os.path.expanduser("~/.cache/quorum/radio/session")), dirs)
-        cast = radio.load_cast(self.cast_path, self.lock_path)
-        text = body.get("text")
-        if text is None:
-            text = radio.role_text(sid, "room", self.roles_dir)
-        try:
-            r = radio_room.replay_turn(room, cast, n, radio.role_text_from(text, "room"), model)
-        except radio.ModelError as e:
-            raise HttpError(502, "replay failed: %s" % e)
-        return dict(r, cost=getattr(model, "cost", 0.0))
-
-    # ── generation ──────────────────────────────────────────────────────────
-    def generate(self, body):
-        kind, pid = body.get("kind"), body.get("project")
+    def _active(self, pid):
         projects = radio_projects.load(self.vault)
-        if kind not in radio_store.KINDS:
-            raise HttpError(400, "kind must be recap or brainstorm")
         if pid not in projects:
             raise HttpError(400, "unknown project %r" % pid)
         if not projects[pid]["active"]:
             raise HttpError(400, "%s is inactive" % pid)
-        argv = [sys.executable, str(HERE / "radio.py")]
-        if kind == "recap":
-            rng = str(body.get("range") or "today")
-            if rng not in RANGES and not RANGE_RE.match(rng):
-                raise HttpError(400, "range: today | yesterday | week | YYYY-MM-DD | A..B")
-            invite = [x for x in (body.get("with") or []) if isinstance(x, str)]
-            if body.get("with_operator") and "operator" not in invite:
-                invite.append("operator")
-            if any(x not in radio.RECAP_OPT_IN for x in invite):
-                raise HttpError(400, "with: %s only" % ", ".join(radio.RECAP_OPT_IN))
-            argv += [pid, rng] + (["--with", ",".join(invite)] if invite else [])
-        else:
-            q = re.sub(r"\s+", " ", str(body.get("question") or "")).strip()
-            if not q:
-                raise HttpError(400, "a brainstorm takes one question")
-            argv += ["brainstorm", pid, q]
-            if body.get("specialties"):
-                argv += ["--with", ",".join(str(x) for x in body["specialties"])]
-            if body.get("context"):
-                argv += ["--context", ",".join(str(x) for x in body["context"])]
-        argv += ["--events"] + (["--fake"] if self.fake else []) + ([] if self.voice else ["--no-voice"])
+        return projects
+
+    def stories(self, pid):
+        projects = self._active(pid)
+        v = story.project_story(pid, projects, self.vault, store_root=self.store.root, now=self.now(),
+                                roots=self.roots, home=self.env.get("HOME"))
+        sp = model_api.spend_month(self.now())
+        v["spend"] = {"month": sp["month"], "usd": sp["usd"], "cap_usd": sp["cap_usd"]}
+        v["agent"] = {"present": model_api.key_status()["present"]}
+        return v
+
+    def refresh(self, body):
+        pid = body.get("project")
+        self._active(pid)
+        argv = [sys.executable, str(HERE / "story.py"), "refresh", pid]
+        sid = body.get("session")
+        if sid is not None:
+            if not isinstance(sid, str) or not story.SESSION_ID.match(sid):
+                raise HttpError(400, "not a session id: %r" % sid)
+            argv += ["--session", sid]
+        return self._start("story", pid, argv + ["--events"] + (["--fake"] if self.fake else []))
+
+    # ── the agent (#135): key, model, spend; the key never leaves ─────────────
+    def _transport(self):
+        return model_api.fake_transport if self.fake else None
+
+    def agent(self):
+        k = model_api.key_status()
+        model = model_api.get_model()
+        models = [m for m in model_api.cached_models() if isinstance(m, dict) and m.get("id")]
+        if model not in [m["id"] for m in models]:
+            p = model_api.price(model)
+            models.append({"id": model, "name": model, "in": p["in"] if p else None, "out": p["out"] if p else None})
+        return {"key": {"present": k["present"], "tail": k["tail"], "mode_ok": k["mode_ok"]}, "model": model,
+                "models": models, "spend": model_api.spend_month(self.now()), "sent_line": SENT_LINE}
+
+    def agent_check(self, body):
+        key = body.get("key")
+        if key is not None and not model_api.KEY_RE.match(str(key).strip()):
+            raise HttpError(400, "that is not an Anthropic API key (it starts with sk-ant-, no spaces)")
+        if key is None and not model_api.key_status()["present"]:
+            raise HttpError(400, "no key on file: paste one first")
+        try:
+            models = model_api.list_models(str(key).strip() if key else None, transport=self._transport())
+        except model_api.ModelError as e:
+            raise HttpError(400, model_api._scrub(e, key))
+        return {"ok": True, "models": models}
+
+    def agent_put(self, body):
+        key, model = body.get("key"), body.get("model")
+        if key is None and model is None:
+            raise HttpError(400, "send a key, a model, or both")
+        if key is not None and not model_api.KEY_RE.match(str(key).strip()):
+            raise HttpError(400, "that is not an Anthropic API key (it starts with sk-ant-, no spaces)")
+        if model is not None:
+            m = str(model).strip()
+            known = [x.get("id") for x in model_api.cached_models() if isinstance(x, dict)]
+            if not model_api.MODEL_RE.match(m) or model_api.price(m) is None or (known and m not in known
+                                                                                and m != model_api.get_model()):
+                raise HttpError(400, "unknown model %r" % m)
+        try:
+            if key is not None:
+                model_api.save_key(key)
+            if model is not None:
+                model_api.set_model(model)
+        except ValueError as e:
+            raise HttpError(400, str(e))
+        return self.agent()
+
+    def agent_remove_key(self):
+        model_api.remove_key()
+        return self.agent()
+
+    # ── jobs: a recap or a story refresh, one at a time ─────────────────────
+    def _start(self, kind, pid, argv):
         with self.lock:
             if any(not j.done for j in self.jobs.values()):
-                raise HttpError(409, "a generation is already running; wait for it or cancel it")
+                raise HttpError(409, "a job is already running (a recap or a story refresh); wait for it or cancel it")
             job = Job(kind, pid, argv, self.env)
             self.jobs[job.id] = job
             for old in sorted(self.jobs.values(), key=lambda j: j.started)[:-JOB_KEEP]:
                 self.jobs.pop(old.id, None)
         return job
+
+    def generate(self, body):
+        """A recap of today (#136): {project} or {project, with: ["operator"]}."""
+        if body.get("kind") not in (None, "recap"):
+            raise HttpError(400, "only a recap is made here (Brainstorm was removed, #132)")
+        if body.get("range") not in (None, "today") or body.get("question") is not None:
+            raise HttpError(400, "Today only: a recap covers today (ranges, dates and questions were removed, #136)")
+        pid = body.get("project")
+        self._active(pid)
+        invite = body.get("with") or []
+        if not isinstance(invite, list) or any(x not in radio.RECAP_OPT_IN for x in invite):
+            raise HttpError(400, "with: %s only" % ", ".join(radio.RECAP_OPT_IN))
+        argv = [sys.executable, str(HERE / "radio.py"), pid] + (["--with", ",".join(invite)] if invite else [])
+        argv += ["--events"] + (["--fake"] if self.fake else []) + ([] if self.voice else ["--no-voice"])
+        return self._start("recap", pid, argv)
 
     def job(self, jid):
         j = self.jobs.get(jid)
@@ -410,16 +423,24 @@ class Handler(BaseHTTPRequestHandler):
         m, a = self.command, self.app
         q = parse_qs(u.query)
         if parts == ["health"] and m == "GET":
-            return self._send(200, {"ok": True, "fake": a.fake, "voice": a.voice, "claude": bool(shutil.which("claude")),
+            return self._send(200, {"ok": True, "fake": a.fake, "voice": a.voice,
+                                    "agent": {"present": model_api.key_status()["present"]},
                                     "vault": str(a.vault), "store": str(a.store.root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})
         if parts[:1] == ["projects"]:
             return self._projects(parts[1:], m)
-        if parts == ["cast"]:
-            if m == "GET":
-                return self._send(200, a.cast())
-            if m == "POST":
-                return self._send(200, a.add_specialty(self._json_body()))
+        if parts == ["stories"] and m == "GET":
+            return self._send(200, a.stories((q.get("project") or [None])[0]))
+        if parts == ["stories", "refresh"] and m == "POST":
+            return self._send(202, {"job": a.refresh(self._json_body()).id})
+        if parts == ["agent"] and m == "GET":
+            return self._send(200, a.agent())
+        if parts == ["agent"] and m == "PUT":
+            return self._send(200, a.agent_put(self._json_body()))
+        if parts == ["agent", "check"] and m == "POST":
+            return self._send(200, a.agent_check(self._json_body()))
+        if parts == ["agent", "key"] and m == "DELETE":
+            return self._send(200, a.agent_remove_key())
         if parts[:1] == ["episodes"] and len(parts) >= 3 and parts[2] == "feedback":
             if len(parts) == 3 and m == "GET":
                 try:
@@ -446,9 +467,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, a.role(parts[1]))
             if m == "PUT":
                 return self._send(200, a.save_role(parts[1], self._json_body().get("text")))
-        if len(parts) == 3 and parts[0] == "roles" and parts[2] == "replay" and m == "POST":
-            a.role(parts[1])
-            return self._send(200, a.replay(parts[1], self._json_body()))
         if parts == ["generate"] and m == "POST":
             job = a.generate(self._json_body())
             return self._send(202, {"job": job.id})
@@ -530,12 +548,6 @@ class Handler(BaseHTTPRequestHandler):
                 if md is None:
                     raise HttpError(404, "no script yet")
                 h = {"Content-Disposition": 'attachment; filename="%s.md"' % rest[0]} if q.get("download") else {}
-                return self._send(200, md, "text/markdown; charset=utf-8", h)
-            if rest[1:] == ["room.md"] and m == "GET":
-                md = st.text(rest[0], "room.md")
-                if md is None:
-                    raise HttpError(404, "no room for this episode (a recap has none)")
-                h = {"Content-Disposition": 'attachment; filename="%s-room.md"' % rest[0]} if q.get("download") else {}
                 return self._send(200, md, "text/markdown; charset=utf-8", h)
             if rest[1:] == ["audio"] and m in ("GET", "HEAD"):
                 return self._audio(st, rest[0])

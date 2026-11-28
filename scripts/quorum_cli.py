@@ -46,9 +46,12 @@ tooling that spends no model tokens:
       disables it. Each call appends a line to <vault>/.quorum/hook.log (session,
       anchor count, hit paths — never the prompt). `hook --replay` scores the
       matcher on past sessions (scripts/hook_replay.py).
-  quorum radio <project> | brainstorm <project> "<question>" | inputs <project> …
-      One project's day on air, or one question put to the room (scripts/radio.py,
-      run as a subprocess): the one verb that calls a model. See scripts/radio.py.
+  quorum radio <project> | inputs <project>
+      One project's today on air, told from the day's stories (scripts/radio.py, run as
+      a subprocess). See scripts/radio.py.
+  quorum story <project> [--refresh]
+      Today's work on a project, told from its Claude Code sessions (scripts/story.py).
+      Radio and Story call the Anthropic API on Quorum's own key (scripts/model_api.py).
   quorum web start|stop|status|logs|dev
       Radio Studio, the React front over a 127.0.0.1 API (scripts/web_ctl.py).
   quorum overnight <project> | list | score [project]
@@ -68,6 +71,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SPEND_SCRIPT = REPO / "scripts" / "spend_readout.py"
 RADIO_SCRIPT = REPO / "scripts" / "radio.py"
+STORY_SCRIPT = REPO / "scripts" / "story.py"
 
 RETIRED = {"ask", "converse", "knower", "init", "search", "agent", "vault",
            "brainstorm", "autopilot", "run", "status"}
@@ -114,17 +118,20 @@ USAGE = """usage: quorum <command> [options]
   hook --replay [--sessions N] [--show N] [--json]
                   the newest N (40) vault sessions' prompts through today's
                   matcher, scored by the notes each turn then Read ($0)
-  radio <project> [today|yesterday|week|YYYY-MM-DD|A..B] [--with operator] [--fake] [--no-voice]
-                  the one model-calling verb: one project's day or range (KST)
-                  as a spoken recap — a script + an MP3 in bound voices, in the
-                  per-host store (.quorum/radio/; unkept ones go after 7 days)
-  radio brainstorm <project> "<question>" [--with id,…] [--context <episode id>,…]
-                  one question put to the room; the host drives; a script
+  radio <project> [--with operator] [--fake] [--no-voice]
+                  one project's today (KST) as a spoken recap, told from the day's
+                  stories (checked first) — a script + an MP3 in bound voices, in
+                  the per-host store (.quorum/radio/; unkept ones go after 7 days)
+  story <project> [--refresh] [--session <id>] [--fake] [--json]
+                  today's work on a project, told from its Claude Code sessions:
+                  big picture, decisions (who decided), what came out; --refresh
+                  checks each session first, sending only what is new since the
+                  last check (nothing new = no call)
   web start [--fake] | stop | status | logs [-f] | dev | build
-                  Radio Studio on http://127.0.0.1:4747: generate, play, keep,
-                  delete, export; manage projects and specialties
-  radio inputs <project> [range] [--since …] [--until …]
-                  the day's inputs per specialty slice (JSON, $0)
+                  Radio Studio on http://127.0.0.1:4747: Story, Recap, Projects,
+                  Roles, Agent (the key, the model, this month's spend)
+  radio inputs <project>
+                  today's inputs from the stories, per specialty slice (JSON, $0)
   overnight <project> [--dry-run] [--events] | overnight list | overnight score [project]
                   tonight's night of vault work for one project, started by you on
                   the evening of a day spent on it: one Opus session from the vault
@@ -908,6 +915,11 @@ def cmd_radio(args):
     return subprocess.call([sys.executable, str(RADIO_SCRIPT)] + list(args))
 
 
+def cmd_story(args):
+    """Story runs in its own process like radio: the core never imports it."""
+    return subprocess.call([sys.executable, str(STORY_SCRIPT)] + list(args))
+
+
 def cmd_web(args):
     """Radio Studio's start/stop (QR-23), in its own process like radio."""
     return subprocess.call([sys.executable, str(REPO / "scripts" / "web_ctl.py")] + list(args))
@@ -960,6 +972,8 @@ def main(argv):
         return cmd_curate(rest)
     if sub == "radio":
         return cmd_radio(rest)
+    if sub == "story":
+        return cmd_story(rest)
     if sub == "web":
         return cmd_web(rest)
     if sub == "study":

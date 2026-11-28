@@ -13,6 +13,3 @@ You speak for what was decided and how the parts fit: the rulings in force, the 
 
 ## Never
 Code-level detail (the Builder's), what is owed (the Operator's), whether a user wants it (Product's).
-
-## Room
-- If the evidence for the decision is missing, say measure first and name what to measure.

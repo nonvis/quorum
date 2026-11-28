@@ -1,6 +1,6 @@
 {
-  "v": 4,
-  "note": "Radio's cast: specialties that each answer ONE question the owner asks at the end of a day, from a source no other specialty reads, with a never-says list, so two of them can't say the same thing. The same cast for every project (one project per episode). Each is bound to one Kokoro voice and one stereo position for its lifetime; radio/voices.lock records every voice ever held. Brainstorm (QR-26): each specialty also has a brainstorm angle (the one question it answers about the owner's question) and its own source kinds; a specialty added from the web (QR-27) is brainstorm-only (`recap: false`) and reads the question's general hits. QR-39 (10-17): the old daemon's knower lenses return as brainstorm-only specialties — Cartographer (where things are; `layout`), Historian (what was decided over time, pivots and reversals; `history`), Chronicler (what happened lately and where Sang left off; `timeline`). QR-40 (10-17): the Chronicler and the Historian join recaps by default (the Chronicler first); Product joins recaps only when invited, like the Operator.",
+  "v": 5,
+  "note": "Radio's cast: specialties that each answer ONE question the owner asks at the end of a day, from a source no other specialty reads, with a never-says list, so two of them can't say the same thing. The same cast for every project (one project per episode). Each is bound to one Kokoro voice and one stereo position for its lifetime; radio/voices.lock records every voice ever held. QR-40 (10-17): the Chronicler opens recaps; Product and the Operator join only when invited (the Operator also on a break). #136 (11-28): a recap is told from the day's stories (scripts/story.py): what came out → Builder (`commit`), decisions → Architect (`decision`), each session's big picture → Chronicler (`timeline`), open items → Operator (`owed`), memory rules → Verifier (`rule`). Product (`surface`) and the Historian (`history`) have no story slice and stay quiet; the Cartographer was brainstorm-only and Brainstorm was removed (#132), so it keeps its voice and sits out.",
   "cast": [
     {
       "id": "host",
@@ -24,14 +24,8 @@
         "sources": [
           "commit"
         ],
-        "speaks_when": "there are commits",
+        "speaks_when": "something came out today: notes written, commits, pushes, servers (the stories' outputs)",
         "never": "whether it's proven, why it was decided, what's next"
-      },
-      "brainstorm": {
-        "angle": "What would it take to build, and what already exists?",
-        "sources": [
-          "code"
-        ]
       }
     },
     {
@@ -42,17 +36,10 @@
       "reads": {
         "question": "Is that actually proven?",
         "sources": [
-          "evidence-note",
           "rule"
         ],
         "speaks_when": "a claim on air has evidence to read",
         "never": "what changed (it cites the Builder's line number); never an open doubt: 'proven by X' or 'not proven yet, the one check is Y'"
-      },
-      "brainstorm": {
-        "angle": "What is true today, and what would prove the idea works?",
-        "sources": [
-          "evidence"
-        ]
       }
     },
     {
@@ -65,14 +52,8 @@
         "sources": [
           "decision"
         ],
-        "speaks_when": "a ruling was taken or a design note changed",
+        "speaks_when": "a session took a decision today (Sang's, quoted, or Claude's own)",
         "never": "code detail, what's owed"
-      },
-      "brainstorm": {
-        "angle": "Does it fit what we decided, or break it?",
-        "sources": [
-          "decision"
-        ]
       }
     },
     {
@@ -85,14 +66,8 @@
         "sources": [
           "surface"
         ],
-        "speaks_when": "something user-visible changed, or the product's story moved",
+        "speaks_when": "invited, and something user-visible is in its slice (no story slice today)",
         "never": "internals, proof, next steps"
-      },
-      "brainstorm": {
-        "angle": "Would a user want it, and what would they notice?",
-        "sources": [
-          "surface"
-        ]
       }
     },
     {
@@ -105,14 +80,8 @@
         "sources": [
           "owed"
         ],
-        "speaks_when": "invited (--with operator), or something broke in the window",
+        "speaks_when": "invited (--with operator), or something broke today",
         "never": "anything already done; on a break, anything but the break and the one act that fixes it"
-      },
-      "brainstorm": {
-        "angle": "What would it cost to run, and what would wait on Sang?",
-        "sources": [
-          "owed"
-        ]
       }
     },
     {
@@ -124,14 +93,8 @@
       "reads": {
         "question": "",
         "sources": [],
-        "speaks_when": "brainstorm only (opt-in)",
+        "speaks_when": "never in a recap (it was brainstorm-only; Brainstorm was removed, #132)",
         "never": "how parts connect, whether it works, what to build"
-      },
-      "brainstorm": {
-        "angle": "Where in the project does this live, and what would it touch?",
-        "sources": [
-          "layout"
-        ]
       }
     },
     {
@@ -145,14 +108,8 @@
         "sources": [
           "history"
         ],
-        "speaks_when": "a line in the window supersedes, amends or reverses an earlier record, or a note was archived",
+        "speaks_when": "an earlier record is revisited (no story slice today)",
         "never": "today's decision itself (the Architect's), what the code does"
-      },
-      "brainstorm": {
-        "angle": "Have we been here before, and what happened?",
-        "sources": [
-          "history"
-        ]
       }
     },
     {
@@ -166,14 +123,8 @@
         "sources": [
           "timeline"
         ],
-        "speaks_when": "always first in a recap: the state of the repos, the notes no one else reads, the last close",
-        "never": "the commits themselves (the Builder's), why it was decided, whether it is proven"
-      },
-      "brainstorm": {
-        "angle": "What happened lately that bears on this, and where did Sang leave off?",
-        "sources": [
-          "timeline"
-        ]
+        "speaks_when": "always first in a recap: each session's big picture and what it is doing now",
+        "never": "what came out (the Builder's), why it was decided, whether it is proven"
       }
     }
   ]

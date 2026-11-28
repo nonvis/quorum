@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
 """quorum radio — one project's day on air, for its owner (Python stdlib; the voice is a Node sidecar).
 
-  quorum radio <project> [--since <ISO8601>] [--until <ISO8601>] [--with operator] [--fake] [--no-voice]
-      One episode about one project (radio/projects.json), started by the owner.
-      The window defaults to today in KST (midnight → now); with nothing in it
-      (no commits in the project's repos, no vault note changed in its folders)
-      it refuses at $0: "nothing on <project> today". Otherwise: a host and the
-      specialties (radio/cast.json), each answering ONE question from a slice of
-      the inputs no other specialty reads — what changed (Builder) → is it real
-      (Verifier, which reads the evidence itself first) → what was decided
-      (Architect) → does a user notice (Product) → what's waiting on the owner
-      (Operator: only with --with operator, or when something broke). Written as
-      a vault note under the radio folder, then voiced (one MP3) unless --no-voice.
-  quorum radio inputs <project> [--since …] [--until …]
-      The day's inputs as JSON ($0).
+  quorum radio <project> [--with operator] [--fake] [--no-voice] [--events]
+      One episode about one project's today (KST midnight → now), started by the owner (#136). It is
+      told from the day's stories (scripts/story.py): the project's sessions are checked first
+      (incremental, cheap; a story is made where there is none), then a host and the specialties
+      (radio/cast.json) each answer ONE question from a slice of the stories no other specialty reads
+      — where things stand (Chronicler: each session's big picture) → what came out (Builder: the
+      outputs) → is it real (Verifier, which reads the evidence itself first) → what was decided
+      (Architect: the decisions) → what's waiting on the owner (Operator: the open items; only with
+      --with operator, or when something broke). No Claude Code session touched the project today
+      → it refuses at $0: "nothing on <project> today". The script goes to the per-host store, then
+      is voiced (one MP3) unless --no-voice.
+  quorum radio inputs <project>
+      Today's inputs from the stories as they stand, as JSON ($0, no check).
 
-Each specialty is bound to one Kokoro voice and one stereo position for life
-(radio/voices.lock). This module is the only Quorum code that calls a model;
-the stdlib core never imports it (the CLI runs it as a subprocess).
+Today only: a range, a date or --since/--until is refused. No git log and no note diff is an input:
+the stories are. Each specialty is bound to one Kokoro voice and one stereo position for life
+(radio/voices.lock). The model is the Anthropic Messages API on Quorum's own key
+(scripts/model_api.py, #131); the stdlib core never imports this module (the CLI runs it as a
+subprocess).
 """
-import fnmatch
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import model_api  # noqa: E402
 import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
 REPO = HERE.parent
@@ -41,9 +42,6 @@ CAST_FILE = REPO / "radio" / "cast.json"
 LOCK_FILE = REPO / "radio" / "voices.lock"
 SIDECAR = REPO / "radio-voice" / "render.mjs"
 ROLES_DIR = REPO / "radio" / "roles"
-ALLOWLIST = "06_Metadata/quorum-repos.txt"
-RADIO_DIR = "01_Projects/Quorum/Radio"
-MODEL = "claude-sonnet-5-5"
 NIGHT_CALL_CAP = 14
 
 # Kokoro-82M v1.0's English presets (American a*, British b*).
@@ -59,12 +57,7 @@ PANS = {"far left": -0.9, "left": -0.6, "centre-left": -0.3, "centre": 0.0,
         "centre-right": 0.3, "right": 0.6, "far right": 0.9}
 HOST = "host"
 ALWAYS = ("skeptic", "accountant")
-CAST_FIELDS = {"id", "name", "voice", "pan", "reads", "brainstorm", "recap"}
-# A brainstorm's source kinds (QR-26): each built-in specialty reads its own; a
-# specialty added from the web reads the question's general hits.
-BRAIN_KINDS = {"code", "decision", "surface", "evidence", "owed", "hits", "layout", "history", "timeline"}
-BRAIN_CALL_CAP = 20
-BRAIN_ASK_CHARS = 280   # a broadcast host bridge (a recap's host question is ASK_CHARS)
+CAST_FIELDS = {"id", "name", "voice", "pan", "reads", "recap"}
 
 # Pauses (seconds) from the script's structure, never from the model; the night
 # edition stretches every gap and slows the speech.
@@ -78,9 +71,8 @@ class CastError(Exception):
     pass
 
 
-class ModelError(Exception):
-    pass
-
+ModelError = model_api.ModelError      # a model call that gave no usable reply
+CapReached = model_api.CapReached      # the month's cap: refused before the request left
 
 # ── the cast ────────────────────────────────────────────────────────────────
 
@@ -122,13 +114,8 @@ def load_cast(cast_path=CAST_FILE, lock_path=LOCK_FILE, record=False):
     for d in cast:
         keys = set(d)
         if not {"id", "name", "voice", "pan", "reads"} <= keys <= CAST_FIELDS:
-            raise CastError("cast entry %r: fields must be id, name, voice, pan, reads (+ brainstorm, recap) (got %s)"
+            raise CastError("cast entry %r: fields must be id, name, voice, pan, reads (+ recap) (got %s)"
                             % (d.get("id"), ", ".join(sorted(keys))))
-        b = d.get("brainstorm")
-        if b is not None and not (isinstance(b, dict) and str(b.get("angle", "")).strip().endswith("?")
-                                  and b.get("sources") and set(b["sources"]) <= BRAIN_KINDS):
-            raise CastError("%s: brainstorm needs an angle that is a question and sources among %s"
-                            % (d.get("id"), ", ".join(sorted(BRAIN_KINDS))))
         i, v = d["id"], d["voice"]
         if i in ids:
             raise CastError("duplicate specialty id %r" % i)
@@ -157,57 +144,6 @@ def load_cast(cast_path=CAST_FILE, lock_path=LOCK_FILE, record=False):
     return out
 
 
-def free_voices(cast_path=CAST_FILE, lock_path=LOCK_FILE):
-    """The presets no specialty holds or ever held (QR-6): what a new specialty may take."""
-    cast = json.loads(Path(cast_path).read_text()).get("cast") or []
-    lp = Path(lock_path)
-    lock = json.loads(lp.read_text()) if lp.exists() else {"voices": {}}
-    taken = {d["voice"] for d in cast} | reserved_voices(lock) | set(effective_voices(lock).values())
-    return [v for v in KOKORO_ENGLISH if v not in taken]
-
-
-def add_specialty(spec, cast_path=CAST_FILE, lock_path=LOCK_FILE, roles_dir=None):
-    """QR-27: a specialty brought in from the web is brainstorm-only, reads the
-    question's general hits, and takes an unused voice for life (the lock records it)."""
-    sid = str(spec.get("id") or "").strip()
-    name = str(spec.get("name") or "").strip()
-    angle = re.sub(r"\s+", " ", str(spec.get("angle") or "")).strip()
-    if not re.match(r"^[a-z][a-z0-9-]{1,23}$", sid):
-        raise CastError("id %r: lower-case letters, digits and dashes" % sid)
-    if not name or len(name) > 30:
-        raise CastError("a name of at most 30 characters is needed")
-    if not angle.endswith("?") or len(angle) > 160:
-        raise CastError("the angle is the one question it answers (ends with '?', at most 160 characters)")
-    if spec.get("pan") not in PANS:
-        raise CastError("pan %r is not one of %s" % (spec.get("pan"), ", ".join(PANS)))
-    data = json.loads(Path(cast_path).read_text())
-    if any(d["id"] == sid for d in data["cast"]) or sid in json.loads(Path(lock_path).read_text()).get("voices", {}):
-        raise CastError("%s exists or once existed: an id is never reused" % sid)
-    if spec.get("voice") not in free_voices(cast_path, lock_path):
-        raise CastError("%s is held or reserved: a voice once held is never reassigned (QR-6)" % spec.get("voice"))
-    data["cast"].append({"id": sid, "name": name, "voice": spec["voice"], "pan": spec["pan"], "recap": False,
-                         "reads": {"question": "", "sources": [], "speaks_when": "brainstorm only",
-                                   "never": "a claim it cannot source, unless it says it is a guess"},
-                         "brainstorm": {"angle": angle, "sources": ["hits"]}})
-    tmp = Path(str(cast_path) + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    try:
-        load_cast(tmp, lock_path)
-    except CastError:
-        tmp.unlink()
-        raise
-    os.replace(tmp, cast_path)
-    rd = Path(roles_dir or ROLES_DIR)
-    rd.mkdir(parents=True, exist_ok=True)
-    if not (rd / ("%s.md" % sid)).exists():
-        (rd / ("%s.md" % sid)).write_text(
-            "# %s\n\nYou answer one question about Sang's question: %s\n\n## Method\n"
-            "1. Read what bears on it in the project before you speak; cite what you read.\n"
-            "2. Say plainly when something is a guess.\n\n## A good answer\nOne point from your angle, with its evidence.\n\n"
-            "## Never\nAnother specialty's job.\n\n## Room\n- Build on or push back on what the room said, by name.\n" % (name, angle))
-    return load_cast(cast_path, lock_path, record=True)
-
-
 def voice_of(cast, desk_id):
     return next(d["voice"] for d in cast if d["id"] == desk_id)
 
@@ -221,10 +157,7 @@ def spoken_name(desk_id, cast=None):
     return "the " + name if desk_id in ALWAYS else name
 
 
-# ── inputs ($0) ─────────────────────────────────────────────────────────────
-
-ISO_RE = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2})?Z")
-
+# ── inputs ($0): the day's stories ──────────────────────────────────────────
 
 def parse_when(s):
     s = s.strip()
@@ -234,93 +167,8 @@ def parse_when(s):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
-def spend_window_end(line):
-    """The end of a `spend:` line's `window A → B` (B may be a bare HH:MMZ)."""
-    m = re.search(r"window\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)\s*→\s*"
-                  r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z|\d{2}:\d{2}Z)", line)
-    if not m:
-        return None
-    start = parse_when(m.group(1))
-    end = m.group(2)
-    if "T" in end:
-        return parse_when(end)
-    hh, mm = int(end[:2]), int(end[3:5])
-    e = start.replace(hour=hh, minute=mm, second=0)
-    return e + timedelta(days=1) if e < start else e
-
-
-def _body(text):
-    if text.startswith("---"):
-        end = text.find("\n---", 3)
-        if end != -1:
-            return text[end + 4:]
-    return text
-
-
-def sections(text):
-    """(heading, body) for each ##/### section of a note."""
-    out, cur, buf = [], None, []
-    for line in _body(text).splitlines():
-        if re.match(r"#{2,3} ", line):
-            if cur is not None:
-                out.append((cur, "\n".join(buf).strip()))
-            cur, buf = line.lstrip("#").strip(), []
-        elif cur is not None:
-            buf.append(line)
-    if cur is not None:
-        out.append((cur, "\n".join(buf).strip()))
-    return out
-
-
-def _rows(body, limit=12, width=220):
-    rows = []
-    for line in body.splitlines():
-        t = line.strip()
-        if re.match(r"(- |\* |\d+\. |\|)", t) and not re.match(r"\|[\s:|-]+\|?$", t):
-            rows.append(t[:width])
-    return rows[:limit]
-
-
-def _allowlist(vault):
-    p = Path(vault) / ALLOWLIST
-    if not p.exists():
-        return set()
-    return {l.strip() for l in p.read_text().splitlines() if l.strip() and not l.startswith("#")}
-
-
-def _find_repo(name, roots):
-    for r in roots:
-        p = Path(r) / name
-        if (p / ".git").exists():
-            return p
-    return None
-
-
-def _commits(repo, since, until):
-    p = subprocess.run(["git", "-C", str(repo), "log", "--branches",
-                        "--since=" + since.isoformat(), "--until=" + until.isoformat(),
-                        "--format=%h%x09%cI%x09%p%x09%s"], capture_output=True, text=True)
-    out = []
-    for line in p.stdout.splitlines():
-        parts = line.split("\t", 3)
-        if len(parts) == 4:
-            out.append({"repo": repo.name, "sha": parts[0], "date": parts[1], "parents": len(parts[2].split()),
-                        "subject": parts[3]})
-    return out
-
-
 def _md_links(s):
     return re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
-
-
-def _vgit(vault, *args):
-    p = subprocess.run(["git", "-C", str(vault), "-c", "core.quotepath=false"] + list(args),
-                       capture_output=True, text=True)
-    return p.stdout if p.returncode == 0 else ""
-
-
-MONEY_RE = re.compile(r"\$|\b(SUI|USDC|USDT|ETH)\b|balance|floor|fund|top.?up|faucet|\bgas\b|budget|"
-                      r"\bcost|\bpay|invoice|treasur|wallet|refill|drain", re.I)
 
 
 KST = timezone(timedelta(hours=9))
@@ -331,24 +179,25 @@ MAX_READS = 4        # the Verifier's evidence reads per turn (QR-10)
 READ_CHARS = 3000    # the output kept per read
 
 
-def role_text(sid, mode, roles_dir=None):
-    """A specialty's tuned role (radio/roles/<id>.md): the body before the first `## ` section, plus the
-    section named for the mode (`## Room` for a brainstorm, `## Recap` for a recap); "" without a file."""
+def role_text(sid, mode="recap", roles_dir=None):
+    """A specialty's tuned role (radio/roles/<id>.md): the body before the first `## ` mode section, plus its
+    `## Recap` section; "" without a file."""
     p = Path(roles_dir or ROLES_DIR) / ("%s.md" % sid)
     if not p.exists():
         return ""
     return role_text_from(p.read_text(), mode)
 
 
-def role_text_from(text, mode):
-    """role_text over a draft (unsaved) role: the body plus the mode's section."""
+def role_text_from(text, mode="recap"):
+    """role_text over a draft (unsaved) role: the body plus its `## Recap` section. A `## Room` section
+    left from the brainstorm (removed 2026-11-28, #132) is not read."""
     parts = re.split(r"(?m)^## (Room|Recap)\s*$", text or "")
-    body, sections = parts[0], dict(zip(parts[1::2], parts[2::2]))
-    want = sections.get({"room": "Room", "recap": "Recap"}[mode], "")
+    body, secs = parts[0], dict(zip(parts[1::2], parts[2::2]))
+    want = secs.get("Recap", "")
     return (re.sub(r"(?m)^# .*\n", "", body).strip() + ("\n\n" + want.strip() if want.strip() else "")).strip()
 
 
-def with_role(system, sid, mode, roles_dir=None):
+def with_role(system, sid, mode="recap", roles_dir=None):
     r = role_text(sid, mode, roles_dir)
     return system + ("\n\nYour role, as Sang tuned it:\n" + r if r else "")
 
@@ -386,12 +235,6 @@ def _frontmatter_summary(text):
     return m.group(1).strip() if m else ""
 
 
-EVIDENCE_NOTE = re.compile(r"Build Log|\bWalk\b|\bGate\b|\bTests?\b|Results?\b|Census|Probe|Measure|Benchmark|Audit|Verification", re.I)
-DECISION_NOTE = re.compile(r"Design|Decision|Ruling|\bSpec\b|Architecture|\bPlan\b", re.I)
-SURFACE_NOTE = re.compile(r"Pitch|Concept|Story|Deck|Product|Guide|Runbook|\bUX\b|Onboarding|README", re.I)
-SURFACE_PATH = re.compile(r"(^|/)(docs?|ui|web|app|frontend|components|pages|public|cli)/|(^|/)README|"
-                          r"\.(tsx|jsx|css|html|svelte|vue)$", re.I)
-
 # QR-14/QR-15 R5: what counts as "something broke", read from the lines added in
 # the window. Case-insensitive keywords are the net; a `BROKEN:` marker on a
 # note line is the reliable path.
@@ -428,12 +271,12 @@ def _marked(line):
     return False
 
 
-def find_breaks(texts, is_range=False):
-    """[{signal, text, where}] for each added line that reads as a break. A range
-    counts only BROKEN: markers and red gate/walk records (R5); the keyword net
-    is for single days, and "down" counts only with a failure signal. Words in
-    code or quotes are examples, not reports, and a line naming two or more break
-    kinds describes the rule (real recap 10-17)."""
+def find_breaks(texts):
+    """[{signal, text, where}] for each line that reads as a break (QR-14/R5): a BROKEN: marker, a red
+    gate or walk, a service down (only with a failure signal), a deploy rolled back, a balance below its
+    FAIL floor. Words in code or quotes are examples, not reports, and a line naming two or more break
+    kinds describes the rule (real recap 10-17). A recap reads it over what the stories say is happening
+    now and is still open."""
     out, seen = [], set()
     for where, text in texts:
         for raw in [x for x in text.split("\n") if x.strip() and not x.lstrip().startswith("#")]:   # a heading names a topic
@@ -453,382 +296,104 @@ def find_breaks(texts, is_range=False):
                     sigs.append("balance below its FAIL floor")
                 if len(set(sigs)) >= 2:
                     continue   # a list of break kinds: the rule, not a report
-                for h in [x for x in sigs if not is_range or x == "a red gate or walk"]:
+                for h in sigs:
                     if (h, line) not in seen:
                         seen.add((h, line))
                         out.append({"signal": h, "text": line[:300], "where": where})
     return out
 
 
-STOP = {"the", "a", "an", "and", "of", "to", "in", "on", "for", "with", "is", "at", "by", "from", "now", "merge", "branch"}
+def _story():
+    import story  # story imports this module; imported here, not at the top
+    return story
 
 
-def theme_of(subject):
-    """A commit's theme, mechanically: the first meaningful word of its subject's
-    head (before ':' when that comes early), branch names folded into words."""
-    s = re.sub(r"^Merge\s+(branch\s+)?['\"]?", "", subject.strip(), flags=re.I)
-    head = s.split(":", 1)[0] if ":" in s[:50] else s
-    words = [w for w in re.split(r"[\s_/().,;'\"-]+", head.lower()) if w and not re.search(r"\d", w) and w not in STOP]
-    return words[0] if words else "misc"
+def _hm(ts):
+    try:
+        return parse_when(ts).astimezone(KST).strftime("%H:%M")
+    except (TypeError, ValueError, AttributeError):
+        return "--:--"
 
 
-def themes(commits):
-    by = {}
-    for c in commits:
-        by.setdefault(theme_of(c["subject"]), []).append(c)
-    return [{"theme": k, "count": len(v), "subjects": [c["subject"][:140] for c in v[:8]],
-             "repos": sorted({c["repo"] for c in v})}
-            for k, v in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
-
-
-def parse_range(arg, now):
-    """QR-17: today | yesterday | week | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD, in KST.
-    Returns (since, until, label); until never passes `now`."""
-    today = today_kst(now)
-    def day(s):
-        try:
-            d = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=KST).astimezone(timezone.utc)
-        except ValueError:
-            raise ValueError("not a date: %r" % s)
-        if d > now:
-            raise ValueError("%s is in the future" % s)
-        return d
-    lab = lambda d: d.astimezone(KST).date().isoformat()
-    a = (arg or "today").strip()
-    if a == "today":
-        return today, now, lab(today)
-    if a == "yesterday":
-        return today - timedelta(days=1), today, lab(today - timedelta(days=1))
-    if a == "week":
-        s = today - timedelta(days=6)
-        return s, now, "%s..%s" % (lab(s), lab(today))
-    if ".." in a:
-        x, y = a.split("..", 1)
-        s, e = day(x), day(y)
-        if e < s:
-            raise ValueError("%s ends before it starts" % a)
-        return s, min(e + timedelta(days=1), now), "%s..%s" % (x, y)
-    s = day(a)
-    return s, min(s + timedelta(days=1), now), a
-
-
-def _frontmatter_field(text, key):
-    if not text.startswith("---"):
-        return ""
-    end = text.find("\n---", 3)
-    m = re.search(r'(?m)^%s:\s*"?(.*?)"?\s*$' % re.escape(key), text[:end if end > 0 else 0])
-    return m.group(1).strip() if m else ""
-
-
-def gather_project(pid, projects, vault, memory, since, until, repo_roots, as_of=False, label=None, store=None):
-    """One project's inputs for [since, until] (QR-8, QR-13, QR-15, QR-17), all $0, cut
-    into the specialties' exclusive slices: commits with their code files for the
-    Builder (a range: at most 3 themes + commits per day); evidence notes for the
-    Verifier; decision notes' lines added in the window, cross-project decision
-    notes naming the project, and the briefing's §Rulings when it changed for the
-    Architect; the diffs of user-facing files, surface notes and the concept note
-    for Product; the briefing's Owed + Next rows, Action Queue items naming the
-    project and the window's spend lines for the Operator. Also the breaks
-    (QR-14/R5), the day's themes (the host's shape) and, for a range, the daily
-    episodes recorded in it. as_of=True reads the vault as its git held it at `until`."""
+def gather_stories(pid, projects, vault, memory, repo_roots, now=None, store_root=None, home=None, view=None):
+    """One project's inputs for today (#136), all $0, from the day's stories as they stand (check them
+    first): each session's outputs, decisions, big picture and open items, and the Verifier's rules.
+    No git log and no note diff is read: the stories are the input. The repos are resolved only for the
+    Verifier's own evidence reads."""
+    now = now or datetime.now(timezone.utc)
     cfg = projects[pid]
-    vault = Path(vault)
-    is_git = (vault / ".git").exists()
-    rev = _vgit(vault, "rev-list", "-1", "--before=" + until.isoformat(), "HEAD").strip() if (as_of and is_git) else ""
-    if as_of and not rev:
-        raise SystemExit("ERROR: --until needs the vault's git history at that time (no commit before %s)" % until.isoformat())
-    head = _vgit(vault, "rev-parse", "HEAD").strip() if is_git else ""
-    label = label or since.astimezone(KST).date().isoformat()
-    is_range = ".." in label
-    cache = {}
-
-    def read(rel):
-        if rel not in cache:
-            if rev:
-                cache[rel] = _vgit(vault, "show", "%s:%s" % (rev, rel))
-            else:
-                p = vault / rel
-                cache[rel] = p.read_text(errors="replace") if p.exists() else ""
-        return cache[rel]
-
-    def added_by_day(rel):
-        """{KST date: [lines gained that day]} in the window."""
-        out = _vgit(vault, "log", "--since=" + (since - timedelta(days=30)).isoformat(), "-p",
-                    "--format=@@@%cI", "--", rel)
-        days, day = {}, None
-        for l in out.splitlines():
-            if l.startswith("@@@"):
-                w = parse_when(l[3:])
-                day = w.astimezone(KST).date().isoformat() if since <= w <= until else None
-            elif day and l.startswith("+") and not l.startswith("+++") and l[1:].strip() not in ("", "---"):
-                days.setdefault(day, []).append(l[1:].strip())
-        return days
-
-    def added(rel, limit=2000):
-        """The lines this note gained in the window (its diff, not its text)."""
-        out = _vgit(vault, "log", "--since=" + (since - timedelta(days=30)).isoformat(), "-p",
-                    "--format=@@@%cI", "--", rel)
-        lines, keep = [], False
-        for l in out.splitlines():
-            if l.startswith("@@@"):
-                keep = since <= parse_when(l[3:]) <= until
-            elif keep and l.startswith("+") and not l.startswith("+++"):
-                lines.append(l[1:].strip())
-        return [l for l in lines if l and l != "---"][:200], "\n".join(l for l in lines if l)[:limit]
-
-    if rev:
-        all_md = sorted(x for x in _vgit(vault, "ls-tree", "-r", "--name-only", rev).splitlines() if x.endswith(".md"))
-    else:
-        all_md = sorted(str(q.relative_to(vault)) for q in vault.rglob("*.md")
-                        if ".quorum" not in q.parts and ".git" not in q.parts)
-    present = set(all_md)
-
-    def glob(pats):
-        return [rel for pat in pats for rel in all_md if fnmatch.fnmatchcase(rel, pat) and rel.count("/") == pat.count("/")]
-
-    brief_paths = glob(cfg["notes"])
-    concept_paths = [p for p in glob(cfg.get("concept", [])) if p not in brief_paths]
-    touched = {}
-    if is_git:
-        cur = None
-        for line in _vgit(vault, "log", "--since=" + (since - timedelta(days=30)).isoformat(),
-                          "--name-only", "--format=@%h\t%cI").splitlines():
-            if line.startswith("@"):
-                sha, when = line[1:].split("\t")
-                cur = sha if since <= parse_when(when) <= until else None
-            elif line.strip() and cur:
-                touched.setdefault(line.strip(), []).append(cur)
-    folders = [f.rstrip("/") + "/" for f in cfg["folders"]]
-    briefing = []
-    for rel in brief_paths:
-        secs = sections(read(rel))
-        briefing.append({"path": rel, "in_window": rel in touched,
-                         "state": "\n\n".join("## %s\n%s" % (h, b) for h, b in secs if re.search(r"state|status", h, re.I))[:2500],
-                         "rulings": "\n\n".join("## %s\n%s" % (h, b) for h, b in secs if re.search(r"ruling", h, re.I))[:2500]})
-    changed, cross = [], []
-    name_rx = re.compile(r"\b%s\b" % re.escape(cfg["name"]), re.I)
-    for rel, shas in touched.items():
-        if not (rel.endswith(".md") and rel in present) or rel in brief_paths or rel in concept_paths \
-                or rel.startswith(RADIO_DIR + "/"):
-            continue
-        title = rel.rsplit("/", 1)[-1][:-3]
-        if any(rel.startswith(f) for f in folders):
-            text = read(rel)
-            cls = (None if re.search(r"Run Prompt|Run Brief", title, re.I)  # a plan, not evidence
-                   else "evidence" if EVIDENCE_NOTE.search(title) else "decision" if DECISION_NOTE.search(title)
-                   else "surface" if SURFACE_NOTE.search(title) else None)
-            n = {"path": rel, "title": title, "commits": shas, "class": cls, "summary": _frontmatter_summary(text),
-                 "excerpt": "" if is_range else _body(text).strip()[:1200]}
-            if cls == "decision":
-                n["added"] = added(rel)[1]
-                n["by_day"] = {d: "\n".join(v)[:1500] for d, v in added_by_day(rel).items()}
-            changed.append(n)
-        elif rel.startswith("01_Projects/") and DECISION_NOTE.search(title) \
-                and not re.search(r"Run Prompt|Run Brief", title, re.I):
-            # R1: a decision note from another project that names this one counts as its decision.
-            lines, _ = added(rel)
-            mine = [l for l in lines if name_rx.search(l)]
-            if mine and len(cross) < 8:
-                now_text = read(rel)  # R3: the note's state at the window's end, not only its morning lines
-                state = "; ".join(x for x in (_frontmatter_summary(now_text),
-                                              ("status: " + _frontmatter_field(now_text, "status"))
-                                              if _frontmatter_field(now_text, "status") else "") if x)
-                by_day = {d: "\n".join(l for l in v if name_rx.search(l))[:1500]
-                          for d, v in added_by_day(rel).items() if any(name_rx.search(l) for l in v)}
-                cross.append({"path": rel, "title": title, "lines": "\n".join(mine)[:2000], "now": state[:600],
-                              "by_day": by_day})
-    changed.sort(key=lambda n: n["title"], reverse=True)
-    changed = changed[:40 if is_range else 16]
-    concept = [{"path": p, "summary": _frontmatter_summary(read(p)), "excerpt": _body(read(p)).strip()[:1200]}
-               for p in concept_paths[:1]]
-    repos, commits, surface = [], [], []
+    v = view or _story().project_story(pid, projects, vault, store_root=store_root, now=now, roots=repo_roots,
+                                       home=home, detail=True)
+    since = today_kst(now)
+    repos = []
     for name in cfg["repos"]:
         for root in repo_roots:
             p = Path(root) / name
             if (p / ".git").exists():
                 repos.append({"name": name, "path": str(p), "shown": "~/%s/%s" % (Path(root).name, name)})
-                cs = _commits(p, since, until)
-                for c in cs[:15]:
-                    ns = subprocess.run(["git", "-C", str(p), "show", "--numstat", "--format=", c["sha"]],
-                                        capture_output=True, text=True).stdout.splitlines()
-                    files = [x.split("\t")[2] for x in ns if x.count("\t") >= 2]
-                    code = [f for f in files if not SURFACE_PATH.search(f)]
-                    c["code"] = code[:8] + (["+%d more" % (len(code) - 8)] if len(code) > 8 else [])
-                commits += cs
-                lg = subprocess.run(["git", "-C", str(p), "log", "--branches", "--since=" + since.isoformat(),
-                                     "--until=" + until.isoformat(), "--name-only", "--format="],
-                                    capture_output=True, text=True).stdout.splitlines()
-                paths = sorted({x.strip() for x in lg if x.strip() and SURFACE_PATH.search(x.strip())})
-                if paths:
-                    diff = subprocess.run(["git", "-C", str(p), "log", "--branches", "--since=" + since.isoformat(),
-                                           "--until=" + until.isoformat(), "-p", "--format=== %h %s", "--"]
-                                          + paths[:25], capture_output=True, text=True).stdout
-                    surface.append({"repo": name, "paths": paths[:25], "more": max(0, len(paths) - 25),
-                                    "diff": diff[:2500]})
                 break
-    per_day = {}
-    for c in commits:
-        d = parse_when(c["date"]).astimezone(KST).date().isoformat()
-        per_day[d] = per_day.get(d, 0) + 1
-    per_day = dict(sorted(per_day.items()))
-    episodes = []
-    if is_range and store is not None:
-        # QR-17 via the store (QR-19): the daily recaps of this project recorded in the range.
-        for m in sorted(store.list(sweep=False), key=lambda m: m.get("label") or ""):
-            lab = m.get("label") or ""
-            if m.get("kind") != "recap" or m.get("project") != pid or not re.match(r"^\d{4}-\d{2}-\d{2}$", lab):
-                continue
-            if since <= datetime.strptime(lab, "%Y-%m-%d").replace(tzinfo=KST).astimezone(timezone.utc) < until:
-                sc = store.script(m["id"]) or {}
-                said = ["%s: %s" % (l.get("name") or l["speaker"].capitalize(), l["text"])
-                        for l in sc.get("lines", []) if l.get("on_air", True)]
-                episodes.append({"id": m["id"], "title": m.get("title") or lab, "transcript": "\n".join(said)[:1500]})
-    spend = []
-    for rel in brief_paths:
-        for line in read(rel).splitlines():
-            k = line.find("spend:")
-            t = line[k:].strip() if k >= 0 else ""
-            end = spend_window_end(t) if t.startswith("spend:") else None
-            if end and since <= end <= until:
-                spend.append({"note": rel, "line": t})
-    rows = [r for rel in brief_paths for h, b in sections(read(rel))
-            if re.search(r"owed|next", h, re.I) for r in _rows(b, limit=20)]
-    owed = [r for r in rows if MONEY_RE.search(r)] + [r for r in rows if not MONEY_RE.search(r)]
-    aq = [{"title": x.rsplit("/", 1)[-1][:-3], "path": x} for x in sorted(all_md, reverse=True)
-          if x.startswith("Action Queue/") and x.count("/") == 1 and name_rx.search(x.rsplit("/", 1)[-1])]
-    rules = verification_rules(memory)
-    # Breaks: only lines ADDED in the window, in the briefing and the project's notes.
-    texts = [(rel, added(rel, 20000)[1]) for rel in brief_paths if rel in touched]
-    texts += [(n["path"], added(n["path"], 20000)[1]) for n in changed
-              if not re.search(r"Run Prompt|Run Brief", n["title"], re.I)]  # a plan states intent, not a break
-    breaks = find_breaks(texts, is_range)
-    # QR-40: the Chronicler — each repo's state, the notes no other specialty reads, the last close (when it moved).
-    state = [{"ref": "%s@state" % r["name"], "text": "%s: %s" % (r["name"], repo_state(r["path"]))} for r in repos]
-    state += [{"ref": n["path"], "text": "a note changed in the window: %s\nsummary: %s" % (n["title"], n["summary"])}
-              for n in changed if n["class"] is None][:8]
-    for b in briefing:
-        if b["in_window"]:
-            close = [bd for h, bd in sections(read(b["path"])) if re.search(r"close|last", h, re.I)]
-            if close:
-                state.append({"ref": b["path"] + "#close", "text": "the briefing's last close:\n" + close[0][:1500]})
-    # QR-40: the Historian — the earlier records that the window's lines supersede, amend or reverse, and archivings.
-    revisits, seen_ids = [], set()
-    decision_paths = [x for x in all_md if any(x.startswith(f) for f in folders)
-                      and DECISION_NOTE.search(x.rsplit("/", 1)[-1]) and "/Archive/" not in x]
-    window_lines = [(n["path"], l) for n in changed if n["class"] == "decision" for l in (n.get("added") or "").splitlines()]
-    window_lines += [(b["path"], l) for b in briefing if b["in_window"] for l in added(b["path"])[0]]
-    added_set = {l.strip() for _, l in window_lines}
-    for where, line in window_lines:
-        if not PIVOT.search(line):
-            continue
-        for rid in REVISIT_ID.findall(line):
-            if rid in seen_ids or len(revisits) >= 8:
-                continue
-            num = rid[1:] if rid.startswith("#") else None
-            row_rx = re.compile(r"^\s*\|\s*\**%s\**\s*\|" % re.escape(num) if num else
-                                r"^\s*(?:\|\s*|[-*]\s+)\**%s\b" % re.escape(rid))
-            for rel in decision_paths:
-                hit = next((l.strip() for l in read(rel).splitlines() if row_rx.search(l) and l.strip() not in added_set), None)
-                if hit:
-                    seen_ids.add(rid)
-                    revisits.append({"ref": "%s#%s" % (rel, rid), "text": "today's line (%s): %s\nthe earlier record of %s (%s): %s" % (
-                        where.rsplit("/", 1)[-1][:-3], line.strip()[:300], rid, rel.rsplit("/", 1)[-1][:-3], hit[:600])})
-                    break
-    revisits += [{"ref": rel, "text": "archived in the window: %s" % rel.rsplit("/", 1)[-1][:-3]} for rel in touched
-                 if "/Archive/" in rel and any(rel.startswith(f) for f in folders) and rel.endswith(".md")][:4]
-    bits = []
-    if commits:
-        bits.append("%d commit(s)" % len(commits))
-    if changed:
-        bits.append("%d note(s) changed" % len(changed))
-    if any(b["in_window"] for b in briefing):
-        bits.append("the briefing updated")
-    return {"project": pid, "name": cfg["name"], "label": label, "range": is_range,
-            "since": since.isoformat(timespec="seconds"), "until": until.isoformat(timespec="seconds"),
-            "as_of": bool(rev), "vault_rev": rev or head or None,
-            "vault": str(vault), "folders": cfg["folders"], "repos": repos, "briefing": briefing,
-            "changed": changed, "cross": cross, "concept": concept, "commits": commits, "themes": themes(commits),
-            "merges": [{"repo": c["repo"], "sha": c["sha"], "subject": c["subject"]} for c in commits
-                       if c.get("parents", 1) > 1 or c["subject"].startswith("Merge ")],
-            "per_day": per_day, "episodes": episodes, "surface": surface, "spend": spend,
-            "owed": owed[:20], "action_queue": aq[:10], "rules": rules[:30], "breaks": breaks,
-            "state": state, "revisits": revisits,
-            "active": bool(bits or cross), "why": ", ".join(bits) or ("a cross-project decision" if cross else "nothing in the window")}
+    told = [s for s in v["sessions"] if s.get("story")]
+    outputs, decisions, open_, timeline = [], [], [], []
+    for s in told:
+        st = s["story"]
+        outputs += [dict(o, session=s["short"]) for o in st["outputs"]]
+        decisions += [dict(d, session=s["short"]) for d in st["decisions"]]
+        open_ += [{"text": x, "session": s["short"]} for x in st["open"]]
+        timeline.append({"session": s["short"], "started": s["started"], "last": s["last"], "live": s["live"],
+                         "big_picture": st["big_picture"] or "", "now": st["now"] or ""})
+    folders = [f.rstrip("/") + "/" for f in cfg["folders"]]
+    notes = [o["ref"] for o in outputs if o["kind"] == "note" and any(o["ref"].startswith(f) for f in folders)]
+    mine = set(cfg["repos"])
+    commits = [{"repo": o["repo"], "sha": o["sha"], "subject": o["text"]} for o in outputs
+               if o["kind"] == "commit" and o.get("sha") and o.get("repo") in mine]
+    # Something broke: read from what the stories say is happening now and still open.
+    breaks = find_breaks([("session %s" % t["session"], "\n".join([t["now"]] + [x["text"] for x in open_
+                                                                              if x["session"] == t["session"]]))
+                          for t in timeline])
+    bits = ["%d session(s)" % len(v["sessions"])]
+    if decisions:
+        bits.append("%d decision(s)" % len(decisions))
+    if outputs:
+        bits.append("%d thing(s) came out" % len(outputs))
+    return {"project": pid, "name": cfg["name"], "label": since.astimezone(KST).date().isoformat(),
+            "since": since.isoformat(timespec="seconds"), "until": now.isoformat(timespec="seconds"),
+            "vault": str(vault), "folders": cfg["folders"], "repos": repos,
+            "sessions": len(v["sessions"]), "told": len(told), "timeline": timeline, "outputs": outputs,
+            "decisions": decisions, "open": open_, "notes": notes, "commits": commits,
+            "merges": [c for c in commits if c["subject"].startswith("Merge ")], "breaks": breaks,
+            "rules": verification_rules(memory)[:30], "active": bool(v["sessions"]), "why": ", ".join(bits)}
 
 
 # ── the slices (QR-13): each source belongs to exactly one specialty ───────
 
+OUT_KIND = {"note": "a vault note written", "commit": "a commit", "push": "a push", "server": "a server started"}
+
+
 def project_sources(inp, memory=None):
-    """[{id, kind, ref, text}]; the kind decides whose slice it is (cast.json
-    reads.sources): commit → Builder; evidence-note, rule → Verifier; decision →
-    Architect; surface → Product; owed → Operator."""
+    """[{id, kind, ref, text}] from the day's stories; the kind decides whose slice it is (cast.json
+    reads.sources): commit (what came out) → Builder; decision → Architect; timeline (each session's big
+    picture) → Chronicler; owed (open items) → Operator; rule → Verifier."""
     out = []
-    if inp.get("range"):
-        for k, t in enumerate(inp["themes"][:3], 1):  # QR-17: the Builder speaks in at most 3 themes
-            out.append({"id": "T%d" % k, "kind": "commit", "ref": "theme:" + t["theme"],
-                        "text": "theme '%s': %d commit(s) in %s\n  %s" % (t["theme"], t["count"], ", ".join(t["repos"]),
-                                                                       "\n  ".join(t["subjects"]))})
-        out.append({"id": "C0", "kind": "commit", "ref": "per-day",
-                    "text": "commits per day: " + ", ".join("%s: %d" % kv for kv in inp["per_day"].items())})
-    else:
-        for k, c in enumerate(inp["commits"][:40], 1):
-            out.append({"id": "C%d" % k, "kind": "commit", "ref": "%s@%s" % (c["repo"], c["sha"]),
-                        "text": "%s %s %s %s%s" % (c["repo"], c["sha"], c["date"], c["subject"],
-                                                   ("\n  code: " + ", ".join(c["code"])) if c.get("code") else ""),
-                        "subject": c["subject"], "repo": c["repo"], "sha": c["sha"]})
-    k = 0
-    for n in inp["changed"]:
-        kind = {"evidence": "evidence-note", "surface": "surface"}.get(n["class"])
-        if kind:
-            k += 1
-            out.append({"id": "D%d" % k, "kind": kind, "ref": n["path"],
-                        "text": "%s\nsummary: %s\n%s" % (n["title"], n["summary"], n["excerpt"])})
-    decided = [n for n in inp["changed"] if n["class"] == "decision"]
-    if inp.get("range"):
-        # R4: dated items, one per note (newest day first) before any second item from the same note.
-        items = [(d, n["path"], "%s\nsummary: %s\nadded that day:\n%s" % (n["title"], n["summary"], lines))
-                 for n in decided for d, lines in n.get("by_day", {}).items()]
-        items += [(d, x["path"], "%s (another project's decision note)\ncurrent state (at the window's end): %s\n"
-                                 "its lines added that day that name this project:\n%s" % (x["title"], x["now"], lines))
-                  for x in inp.get("cross", []) for d, lines in x.get("by_day", {}).items()]
-        items.sort(key=lambda it: it[0], reverse=True)
-        seen, first, rest = set(), [], []
-        for it in items:
-            (rest if it[1] in seen else first).append(it)
-            seen.add(it[1])
-        for j, (d, ref, text) in enumerate(first + rest, 1):
-            out.append({"id": "R%d" % j, "kind": "decision", "ref": "%s#%s" % (ref, d), "date": d,
-                        "text": "[%s] %s" % (d, text)})
-    else:
-        for j, n in enumerate(decided, 1):
-            out.append({"id": "R%d" % j, "kind": "decision", "ref": n["path"],
-                        "text": "%s\nsummary: %s\nadded today:\n%s" % (n["title"], n["summary"], n.get("added", ""))})
-        for j, x in enumerate(inp.get("cross", []), 1):
-            out.append({"id": "X%d" % j, "kind": "decision", "ref": x["path"],
-                        "text": "%s (another project's decision note)\ncurrent state (at the window's end): %s\n"
-                                "its lines added in the window that name this project:\n%s" % (x["title"], x["now"], x["lines"])})
-        for j, b in enumerate(inp["briefing"], 1):
-            if b["in_window"] and b["rulings"]:
-                out.append({"id": "B%d" % j, "kind": "decision", "ref": b["path"] + "#rulings", "text": b["rulings"]})
-    for j, sfc in enumerate(inp["surface"], 1):
-        out.append({"id": "U%d" % j, "kind": "surface", "ref": "files@" + sfc["repo"],
-                    "text": "user-facing files changed in %s: %s%s\n%s" % (
-                        sfc["repo"], ", ".join(sfc["paths"]), " (+%d more)" % sfc["more"] if sfc["more"] else "",
-                        sfc.get("diff", ""))})
-    for j, c in enumerate(inp["concept"], 1):
-        out.append({"id": "P%d" % j, "kind": "surface", "ref": c["path"],
-                    "text": "the concept note\nsummary: %s\n%s" % (c["summary"], c["excerpt"])})
-    for j, x in enumerate(inp.get("state", []), 1):          # QR-40: the Chronicler's where-things-stand
-        out.append({"id": "W%d" % j, "kind": "timeline", "ref": x["ref"], "text": x["text"]})
-    for j, x in enumerate(inp.get("revisits", []), 1):       # QR-40: the Historian's earlier records
-        out.append({"id": "Y%d" % j, "kind": "history", "ref": x["ref"], "text": x["text"]})
-    for j, r in enumerate(inp["owed"], 1):
-        out.append({"id": "O%d" % j, "kind": "owed", "ref": "owed#%d" % j, "text": r})
-    for j, a in enumerate(inp["action_queue"], 1):
-        out.append({"id": "A%d" % j, "kind": "owed", "ref": a["path"], "text": "Action Queue: " + a["title"]})
-    for j, s in enumerate(inp["spend"][:10], 1):
-        out.append({"id": "S%d" % j, "kind": "owed", "ref": "spend#%d" % j, "text": s["line"][:400]})
-    for j, r in enumerate(inp["rules"], 1):
+    for k, o in enumerate(inp.get("outputs", [])[:40], 1):
+        out.append({"id": "C%d" % k, "kind": "commit", "ref": o.get("key") or o.get("ref") or "output#%d" % k,
+                    "subject": o["text"], "out": o["kind"],
+                    "text": "%s (session %s, %s KST): %s%s" % (OUT_KIND.get(o["kind"], o["kind"]), o["session"],
+                                                             _hm(o.get("at")), o["text"],
+                                                             ("\n  path: " + o["ref"]) if o["kind"] == "note" else "")})
+    for k, d in enumerate(inp.get("decisions", [])[:30], 1):
+        who = ('Sang decided, in his words: "%s"' % d["quote"] if d.get("quote") else "Sang decided") \
+            if d["by"] == "you" else "Claude decided on its own"
+        out.append({"id": "R%d" % k, "kind": "decision", "ref": "session:%s#decision%d" % (d["session"], k),
+                    "text": "%s (session %s, %s KST): %s" % (who, d["session"], _hm(d.get("at")), d["text"])})
+    for k, t in enumerate(inp.get("timeline", []), 1):
+        out.append({"id": "W%d" % k, "kind": "timeline", "ref": "session:%s" % t["session"],
+                    "text": "session %s, %s–%s KST%s: %s%s" % (t["session"], _hm(t["started"]), _hm(t["last"]),
+                                                             " (still running)" if t["live"] else "", t["big_picture"],
+                                                             (" Right now: " + t["now"]) if t["now"] else "")})
+    for k, x in enumerate(inp.get("open", [])[:20], 1):
+        out.append({"id": "O%d" % k, "kind": "owed", "ref": "session:%s#open%d" % (x["session"], k),
+                    "text": "still open (session %s): %s" % (x["session"], x["text"])})
+    for j, r in enumerate(inp.get("rules", []), 1):
         out.append({"id": "V%d" % j, "kind": "rule", "ref": "rule#%d" % j, "text": r})
     return out
 
@@ -894,8 +459,7 @@ def run_read(op, inp, vault):
         folders = [f.rstrip("/") + "/" for f in inp["folders"]]
         if not (_safe_rel(rel) and rel.endswith(".md") and any(rel.startswith(f) for f in folders)):
             return refused("a note must be a .md in this project's vault folder(s)")
-        text = (_vgit(vault, "show", "%s:%s" % (inp["vault_rev"], rel)) if inp.get("as_of")
-                else ((Path(vault) / rel).read_text(errors="replace") if (Path(vault) / rel).exists() else ""))
+        text = (Path(vault) / rel).read_text(errors="replace") if (Path(vault) / rel).exists() else ""
         if not text:
             return {"ok": False, "cmd": "read %s" % rel, "out": "no such note"}
         g = str(op.get("grep") or "")
@@ -1029,7 +593,7 @@ VERIFY_READS_SYSTEM = """You answer "Is that actually proven?" on Sang's spoken 
 Match the evidence to the kind of claim ({kind}): a CHANGE (added / removed / renamed / merged) is settled by the repository: commit stats, a grep at HEAD (empty or not), branch --contains. A WORKS claim (it works / passes / is live) needs a build, test or walk record in a log note.
 Answer with JSON only: {{"reads": [ ... ]}}"""
 
-VERIFY_SYSTEM = """You answer "Is that actually proven?" about the claim on line {line} of Sang's spoken recap of the {project} project's day. You have read the evidence below (E sources) and the project's evidence notes. You never say what changed (the claim is line {line}); you never air an open doubt: either the evidence proves the claim ("proven", by what), or it does not yet, and then you name the ONE check that would settle it ("not_proven" + "check").
+VERIFY_SYSTEM = """You answer "Is that actually proven?" about the claim on line {line} of Sang's spoken recap of the {project} project's day. You have read the evidence below (E sources). You never say what changed (the claim is line {line}); you never air an open doubt: either the evidence proves the claim ("proven", by what), or it does not yet, and then you name the ONE check that would settle it ("not_proven" + "check").
 This is a {kind} claim: {rule}
 Cite one E or D source. At most 300 characters, plain spoken English, no hashes or paths read aloud.
 Answer with JSON only: {{"verdict": "proven", "answer": "...", "source": "E<n>"}} or {{"verdict": "not_proven", "answer": "...", "check": "the one check", "source": "E<n>"}} or {{"pass": true}}"""
@@ -1044,7 +608,6 @@ def _fmt_sources(srcs):
 
 ORDER = ("chronicler", "builder", "verifier", "architect", "historian", "product", "operator")
 RECAP_OPT_IN = ("product", "operator")   # QR-40: invited per episode (the Operator also joins on a break)
-REVISIT_ID = re.compile(r"(?<![\w-])(#\d{2,3}|[A-Z]{1,4}\d?-\d{1,3})(?![\w-])")
 
 WORKS = re.compile(r"\b(works?|working|pass(es|ed|ing)?|green|live|deployed|running|runs|serves?|serving|healthy|refuses?)\b", re.I)
 
@@ -1098,13 +661,13 @@ def claim_kind(text):
 
 def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None, log=None, with_operator=False,
                 on_line=None, roles_dir=None, invite=()):
-    """One project's day (QR-7…14). The host opens with what the day was; then each
-    specialty in the order of the questions — what changed (Builder) → is it real
-    (Verifier, about the Builder's line) → what was decided (Architect) → does a
-    user notice (Product) → what's waiting on Sang (Operator, only when invited or
-    when something broke) — each asked by its question, each reading only its own
-    slice, each free to pass; then the sign-off. A specialty whose slice is empty
-    is not asked. The Verifier reads its evidence first (one call for the reads,
+    """One project's day (QR-7…14), from its stories (#136). The host opens with the day's
+    shape; then each specialty in the order of the questions — where things stand
+    (Chronicler) → what came out (Builder) → is it real (Verifier, about the Builder's
+    line) → what was decided (Architect) → what's waiting on Sang (Operator, only when
+    invited or when something broke) — each asked by its question, each reading only
+    its own slice, each free to pass; then the sign-off. A specialty whose slice is
+    empty is not asked. The Verifier reads its evidence first (one call for the reads,
     the program runs them, one call for the verdict); a claim it finds not proven
     is put back to its speaker, and a withdrawal stays on air. 14 calls at most,
     the sign-off reserved."""
@@ -1165,22 +728,12 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
         return add(speaker=HOST, kind=kind, text=t, reason=_clean(reason, 200) if reason else None, **kw) if t else None
 
     def question(sid):
-        q = names[sid]["reads"]["question"]
-        if inputs.get("range"):
-            a, b = inputs["label"].split("..")
-            span = (datetime.strptime(b, "%Y-%m-%d") - datetime.strptime(a, "%Y-%m-%d")).days
-            q = q.replace(" today", " this week" if span == 6 else " in this period")
-        return q
+        return names[sid]["reads"]["question"]
 
     def day():
-        """QR-15 R3: the shape (counts + themes), never the news; a range adds the arc."""
-        d = {"commits": len(inputs["commits"]), "notes": len(inputs["changed"]),
-             "themes": [{"theme": t["theme"], "count": t["count"]} for t in inputs.get("themes", [])[:5]],
-             "why": inputs["why"]}
-        if inputs.get("range"):
-            d["per_day"] = inputs["per_day"]
-            d["episodes"] = [{"title": e["title"], "transcript": e["transcript"]} for e in inputs["episodes"]]
-        return d
+        """QR-15 R3: the shape (counts), never the news."""
+        return {"sessions": inputs.get("sessions", 0), "decisions": len(inputs.get("decisions", [])),
+                "outputs": len(inputs.get("outputs", [])), "why": inputs["why"]}
 
     def host(mode, what, extra=None):
         view = {"role": "host", "mode": mode, "project": project, "day": day(),
@@ -1190,12 +743,8 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
         d = view["day"]
         user = "\n".join([
             "Project: %s, %s. The shape (%s):" % (project, inputs.get("label", ""), d["why"]),
-            "  commits: %d, in themes: %s" % (d["commits"], ", ".join("%s (%d)" % (t["theme"], t["count"])
-                                                                     for t in d["themes"]) or "none"),
-            "  notes changed: %d" % d["notes"],
-            ("  commits per day: %s" % ", ".join("%s: %d" % kv for kv in d["per_day"].items())) if "per_day" in d else "",
-            ("  daily episodes in the range:\n%s" % "\n".join("    %s:\n      %s" % (e["title"], e["transcript"].replace("\n", "\n      "))
-                                                             for e in d["episodes"])) if d.get("episodes") else "", "",
+            "  Claude Code sessions today: %d; decisions taken: %d; things that came out: %d" % (
+                d["sessions"], d["decisions"], d["outputs"]), "",
             "On air so far ([line] words):", "\n".join("  " + x for x in on_air_text()) or "  (nothing yet)", "",
             "Lines WITHDRAWN by their speaker (say they were withdrawn if you mention them; never state them as "
             "fact): %s" % (", ".join(map(str, view["withdrawn"])) or "none"), "", what])
@@ -1249,11 +798,11 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
         rv = {"role": "verify", "specialty": "verifier", "target": target["i"], "claim": target["text"],
               "repos": [r["name"] for r in inputs["repos"]], "folders": inputs["folders"],
               "commits": [{"repo": c["repo"], "sha": c["sha"], "subject": c["subject"]} for c in inputs["commits"][:40]],
-              "notes": [n["path"] for n in inputs["changed"] if n["class"] == "evidence"]
-                       + [n["path"] for n in inputs["changed"] if n["class"] != "evidence"],
+              "notes": list(inputs.get("notes", [])),
               "source": target.get("source")}
-        user = ("The claim on line %d: %s\nIts source: %s\n\nThe project's repos: %s\nToday's commits:\n%s\n"
-                "Vault notes changed today: %s" % (
+        user = ("The claim on line %d: %s\nIts source: %s\n\nThe project's repos: %s\n"
+                "Today's commits (from the sessions' own git commands):\n%s\n"
+                "Vault notes the sessions wrote today: %s" % (
                     target["i"], target["text"], (target.get("source") or {}).get("text", "")[:600],
                     ", ".join(rv["repos"]) or "none (vault notes only)",
                     "\n".join("  %s %s %s" % (c["repo"], c["sha"], c["subject"][:100]) for c in rv["commits"]) or "  none",
@@ -1273,9 +822,9 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
         esrc = [{"id": "E%d" % k, "kind": "evidence", "ref": r["cmd"], "op": r.get("op"),
                  "text": "$ %s\n%s" % (r["cmd"], r["out"])} for k, r in enumerate(good, 1)]
         own = sources_for_specialty(cast, "verifier", src)
-        srcs = esrc + [x for x in own if x["kind"] == "evidence-note"]
-        user = "The claim on line %d: %s\n\nWhat you read:\n%s\n\nThe project's evidence notes:\n%s\n\nYour rules (framing only):\n%s" % (
-            target["i"], target["text"], _fmt_sources(esrc), _fmt_sources([x for x in own if x["kind"] == "evidence-note"]),
+        srcs = esrc
+        user = "The claim on line %d: %s\n\nWhat you read:\n%s\n\nYour rules (framing only):\n%s" % (
+            target["i"], target["text"], _fmt_sources(esrc),
             "\n".join("  - " + x["text"] for x in own if x["kind"] == "rule")[:2500])
         rule = ("repository evidence (commit stats, a grep at HEAD, branch --contains) is enough." if kind == "change" else
                 "only a build, test or walk record in a log note proves it; repository evidence alone does not.")
@@ -1289,7 +838,7 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
                 or (verdict == "not_proven" and not check):
             why = "a doubt without its one check never airs" if verdict == "not_proven" and not check else "no verdict with an evidence source"
             return passed("verifier", why, evidence=evidence, about=target["i"])
-        if verdict == "proven" and kind == "works" and not (e["kind"] == "evidence-note" or e.get("op") == "note"):
+        if verdict == "proven" and kind == "works" and e.get("op") != "note":
             return passed("verifier", "a works claim needs a run record (a build, test or walk in a log note), "
                                       "not repository evidence", evidence=evidence, about=target["i"])
         ans = strip_echoes(re.sub(r"^(not\s+)?proven(\s+yet)?\s*[:,.—-]*\s*", "", ans, flags=re.I))
@@ -1349,25 +898,16 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
     first = sitting[0] if sitting else None
     if first == "verifier":
         first = next((s for s in sitting if s != "verifier"), None)
-    o = host("open", ("Step: open. In one or two short sentences (at most 300 characters) give the arc of the period "
-                      "on %s: how the work moved across the days and themes (from the per-day counts and the daily "
-                      "episodes above), never the news itself. " if inputs.get("range") else
-                      "Step: open. In one or two short sentences (at most 300 characters) give the shape of the day on "
-                      "%s: the counts and the themes above, never the news itself (what changed is the next speaker's "
-                      "to say). ") % project + "Do not ask a question; the program asks it.\nJSON: {\"say\": \"...\"}")
+    o = host("open", "Step: open. In one or two short sentences (at most 300 characters) give the shape of the day on "
+                     "%s: the counts above, never the news itself (what happened is the specialists' to say). "
+                     "Do not ask a question; the program asks it.\nJSON: {\"say\": \"...\"}" % project)
     opening = fit(_clean(o.get("say")) or "Today on %s: %s." % (project, inputs["why"]), 300)
     if first:
         opening = "%s %s" % (opening, question(first))
     host_line("open", opening, "what the day was", n=480)
     def system_for(sid):
         r = names[sid]["reads"]
-        extra = ""
-        if inputs.get("range") and sid == "builder":
-            extra = " This covers several days (%s): speak in at most three themes." % inputs.get("label")
-        elif inputs.get("range") and sid == "architect":
-            extra = (" This covers several days (%s); each source carries its date: say the day or 'this week', "
-                     "never 'today', and cover different decisions before a second from the same note." % inputs.get("label"))
-        return with_role(DESK_SYSTEM.format(project=project, question=r["question"], never=r["never"], extra=extra),
+        return with_role(DESK_SYSTEM.format(project=project, question=r["question"], never=r["never"], extra=""),
                          sid, "recap", roles_dir)
 
     def followup():
@@ -1454,206 +994,12 @@ def run_episode(inputs, cast, model, cap=NIGHT_CALL_CAP, vault=None, memory=None
     note("sign-off: call %d of %d" % (calls["total"], cap))
 
     return {"v": 5, "project": inputs["project"], "project_name": project, "topic": project,
-            "label": inputs.get("label"), "range": inputs.get("range", False),
-            "since": inputs["since"], "until": inputs["until"], "why": inputs["why"],
-            "vault_rev": inputs.get("vault_rev"), "as_of": inputs.get("as_of", False),
+            "label": inputs.get("label"), "since": inputs["since"], "until": inputs["until"], "why": inputs["why"],
+            "sessions": inputs.get("sessions", 0), "told": inputs.get("told", 0),
             "cast": [HOST] + order, "sitting": sitting, "operator": op_mode, "breaks": breaks, "invited": sorted(invited),
             "asked": asked, "spoke": sorted({l["speaker"] for l in lines if l["kind"] == "answer"}),
             "unverified": sorted(unverified), "verified": sorted(verified), "withdrawn": sorted(withdrawn),
             "lines": lines, "calls": calls, "log": logs}
-
-
-# ── brainstorm (QR-26, QR-27): one project, one question, the host drives ───
-
-BRAIN_CLASS = (("evidence", EVIDENCE_NOTE), ("decision", DECISION_NOTE), ("surface", SURFACE_NOTE))
-BRAIN_PREFIX = {"code": "C", "decision": "R", "surface": "P", "evidence": "D", "owed": "O", "hits": "H",
-                "layout": "M", "history": "Y", "timeline": "W"}
-MANIFESTS = ("package.json", "Cargo.toml", "Move.toml", "CMakeLists.txt", "pyproject.toml", "Makefile", "go.mod",
-             "foundry.toml", "hardhat.config.ts", "requirements.txt", "CLAUDE.md", "README.md")
-PIVOT = re.compile(r"\b(supersed\w*|retir\w*|revers\w*|pivot\w*|parked|dropped|amend\w*|rolled back|removed|replaced|"
-                   r"abandon\w*|un-?parked|re-?scoped)\b", re.I)
-
-
-def layout_scan(repo):
-    """The Cartographer's Tier-1 (QR-39): a repo's top folders at HEAD, its manifests and where they sit, $0."""
-    ls = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True).stdout.splitlines()
-    tops, mans = {}, []
-    for f in ls:
-        top = f.split("/", 1)[0] + ("/" if "/" in f else "")
-        tops[top] = tops.get(top, 0) + 1
-        if f.rsplit("/", 1)[-1] in MANIFESTS and f.count("/") <= 2:
-            mans.append(f)
-    rows = ["%s (%d file%s)" % (k, v, "" if v == 1 else "s") for k, v in sorted(tops.items(), key=lambda kv: (-kv[1], kv[0]))[:25]]
-    return "top level: %s\nmanifests and guides: %s" % ("; ".join(rows), ", ".join(sorted(mans)[:30]) or "none")
-
-
-def repo_state(repo):
-    """The Chronicler's where-I-left-off: the branch, uncommitted files, commits not yet pushed."""
-    g = lambda *a: subprocess.run(["git", "-C", str(repo)] + list(a), capture_output=True, text=True).stdout.strip()
-    branch = g("branch", "--show-current") or "(detached)"
-    dirty = len([x for x in g("status", "--porcelain").splitlines() if x.strip()])
-    ahead = g("rev-list", "--count", "@{u}..HEAD") or "?"
-    return "on branch %s; %d uncommitted file(s); %s commit(s) not pushed" % (branch, dirty, ahead)
-
-
-def index_search(question, vault, repos):
-    """The question's hits through Quorum's own indexes ($0): `quorum q` over the vault
-    and memory, `quorum repo q` in each of the project's repos."""
-    cli = str(HERE / "quorum_cli.py")
-    env = dict(os.environ, QUORUM_VAULT=str(vault), QUORUM_HOOK="off")
-    hits = []
-    p = subprocess.run([sys.executable, cli, "q", question, "--json", "--limit", "14", "--vault-only"],
-                       capture_output=True, text=True, env=env, timeout=60)
-    try:
-        hits += json.loads(p.stdout or "[]")
-    except ValueError:
-        pass
-    for r in repos:
-        p = subprocess.run([sys.executable, cli, "repo", "q", question, "--repo", r["name"], "--json", "--limit", "5"],
-                           capture_output=True, text=True, env=env, cwd=r["path"], timeout=60)
-        try:
-            for h in json.loads(p.stdout or "[]"):
-                hits.append({"path": "repo:%s:%s" % (h.get("repo") or r["name"], h.get("ref")), "title": h.get("title", ""),
-                             "summary": "", "snippet": h.get("snippet", "")})
-        except ValueError:
-            pass
-    return hits
-
-
-def gather_brainstorm(pid, projects, vault, memory, question, repo_roots, search=None, context=None, now=None):
-    """One brainstorm's inputs ($0): the question; the project's briefing (state,
-    rulings, owed rows), its concept note, recent commits in its repos, and the
-    question's hits through the indexes; earlier scripts attached as context."""
-    cfg = projects[pid]
-    vault = Path(vault)
-    is_git = (vault / ".git").exists()
-    head = _vgit(vault, "rev-parse", "HEAD").strip() if is_git else ""
-
-    def read(rel):
-        p = vault / rel
-        return p.read_text(errors="replace") if p.exists() else ""
-
-    def glob(pats):
-        out = []
-        for pat in pats:
-            base = vault / pat.rsplit("/", 1)[0] if "/" in pat else vault
-            if base.is_dir():
-                out += sorted(str(q.relative_to(vault)) for q in base.iterdir()
-                              if q.suffix == ".md" and fnmatch.fnmatchcase(str(q.relative_to(vault)), pat))
-        return out
-
-    brief_paths = glob(cfg["notes"])
-    concept_paths = [x for x in glob(cfg.get("concept", [])) if x not in brief_paths]
-    briefing, owed = [], []
-    for rel in brief_paths:
-        secs = sections(read(rel))
-        briefing.append({"path": rel, "summary": _frontmatter_summary(read(rel)),
-                         "state": "\n\n".join("## %s\n%s" % (h, b) for h, b in secs if re.search(r"state|status", h, re.I))[:2500],
-                         "rulings": "\n\n".join("## %s\n%s" % (h, b) for h, b in secs if re.search(r"ruling", h, re.I))[:2500]})
-        owed += [r for h, b in secs if re.search(r"owed|next", h, re.I) for r in _rows(b, limit=12)]
-    concept = [{"path": x, "summary": _frontmatter_summary(read(x)), "excerpt": _body(read(x)).strip()[:1200]}
-               for x in concept_paths[:1]]
-    repos, commits = [], []
-    for name in cfg["repos"]:
-        for root in repo_roots:
-            rp = Path(root) / name
-            if (rp / ".git").exists():
-                repos.append({"name": name, "path": str(rp), "shown": "~/%s/%s" % (Path(root).name, name)})
-                out = subprocess.run(["git", "-C", str(rp), "log", "--branches", "-n", "8", "--format=%h%x09%cI%x09%s"],
-                                     capture_output=True, text=True).stdout
-                for line in out.splitlines():
-                    parts = line.split("\t", 2)
-                    if len(parts) == 3:
-                        commits.append({"repo": name, "sha": parts[0], "date": parts[1], "subject": parts[2]})
-                break
-    commits.sort(key=lambda c: c["date"], reverse=True)
-    layout = [{"ref": "%s/" % r["name"], "text": "%s\n%s" % (r["name"], layout_scan(r["path"]))} for r in repos]
-    for f in cfg["folders"]:
-        d = vault / f
-        if d.is_dir():
-            subs = sorted(x.name for x in d.iterdir() if x.is_dir() and not x.name.startswith("."))
-            n = len([x for x in d.rglob("*.md")])
-            layout.append({"ref": f + "/", "text": "vault folder %s: %d notes; subfolders: %s" % (f, n, ", ".join(subs) or "none")})
-    timeline, history = [], []
-    # The window hangs off the caller's clock, not git's "14.days" (the suite's fixture is dated 2026-10-17 and went
-    # red on the wall clock from 10-31).
-    since = ((now or datetime.now(timezone.utc)) - timedelta(days=14)).isoformat()
-    for r in repos:
-        out = subprocess.run(["git", "-C", r["path"], "log", "--branches", "--since=" + since, "-n", "30", "--format=%cs %h %s"],
-                             capture_output=True, text=True).stdout.strip()
-        timeline.append({"ref": "%s@recent" % r["name"], "text": "%s, the last 14 days:\n%s\nstate: %s" % (
-            r["name"], out or "(no commits)", repo_state(r["path"]))})
-        merges = subprocess.run(["git", "-C", r["path"], "log", "--merges", "--first-parent", "-n", "15", "--format=%cs %h %s"],
-                                capture_output=True, text=True).stdout.strip()
-        if merges:
-            history.append({"ref": "%s@merges" % r["name"], "text": "%s, merges to its main line (newest first):\n%s" % (r["name"], merges)})
-    for rel in brief_paths:
-        last = [b for h, b in sections(read(rel)) if re.search(r"close|last", h, re.I)]
-        if last:
-            timeline.append({"ref": rel + "#close", "text": "the briefing's last close:\n" + last[0][:1500]})
-    folders_ = [f.rstrip("/") + "/" for f in cfg["folders"]]
-    for f in sorted(x for x in (str(q.relative_to(vault)) for root in cfg["folders"] if (vault / root).is_dir()
-                                 for q in (vault / root).rglob("*.md")) if DECISION_NOTE.search(x.rsplit("/", 1)[-1])):
-        hits_ = [l.strip() for l in read(f).splitlines() if PIVOT.search(l) and len(l.strip()) > 20][:6]
-        if hits_:
-            history.append({"ref": f, "text": "%s\n%s" % (f.rsplit("/", 1)[-1][:-3], "\n".join(h[:300] for h in hits_))})
-    history = history[:24]
-    skip = set(brief_paths) | set(concept_paths)
-    hits = []
-    for h in (search or (lambda q: index_search(q, vault, repos)))(question):
-        path = str(h.get("path") or "")
-        title = h.get("title") or path.rsplit("/", 1)[-1]
-        text = " ".join(x for x in (h.get("summary"), h.get("snippet")) if x)[:700]
-        if path.startswith("repo:"):
-            hits.append({"kind": "code", "ref": path[5:], "title": title, "text": text})
-        elif path.startswith("vault:"):
-            rel = path[6:]
-            if rel in skip or rel.startswith(RADIO_DIR + "/"):
-                continue
-            stem = rel.rsplit("/", 1)[-1]
-            kind = "history" if "/Archive/" in rel else "hits" if re.search(r"Run Prompt|Run Brief", stem, re.I) else \
-                next((k for k, rx in BRAIN_CLASS if rx.search(stem)), "hits")
-            hits.append({"kind": kind, "ref": rel, "title": title, "text": text})
-        elif path:
-            hits.append({"kind": "history" if path.startswith("memory:archive/") else "hits", "ref": path, "title": title, "text": text})
-    return {"kind": "brainstorm", "project": pid, "name": cfg["name"], "question": question,
-            "vault": str(vault), "vault_rev": head or None, "as_of": False, "folders": cfg["folders"],
-            "repos": repos, "briefing": briefing, "owed": owed[:12], "concept": concept, "commits": commits[:12],
-            "hits": hits[:24], "context": list(context or []), "changed": [], "rules": verification_rules(memory),
-            "layout": layout, "history": history, "timeline": timeline}
-
-
-def brainstorm_sources(inp):
-    """[{id, kind, ref, text}]: the kind decides whose slice it is (cast.json brainstorm.sources)."""
-    out, n = [], {}
-
-    def put(kind, ref, text):
-        n[kind] = n.get(kind, 0) + 1
-        out.append({"id": "%s%d" % (BRAIN_PREFIX[kind], n[kind]), "kind": kind, "ref": ref, "text": text})
-
-    for k in ("layout", "history", "timeline"):
-        for x in inp.get(k, []):
-            put(k, x["ref"], x["text"])
-    for b in inp["briefing"]:
-        if b["state"]:
-            put("evidence", b["path"] + "#state", "the briefing's state (as it stands today)\n" + b["state"])
-        if b["rulings"]:
-            put("decision", b["path"] + "#rulings", "the rulings in force\n" + b["rulings"])
-    for c in inp["concept"]:
-        put("surface", c["path"], "the concept note\nsummary: %s\n%s" % (c["summary"], c["excerpt"]))
-    for r in inp["owed"]:
-        put("owed", "owed", r)
-    seen = set()
-    for h in inp["hits"]:
-        if h["ref"] not in seen:
-            seen.add(h["ref"])
-            put(h["kind"], h["ref"], "%s\n%s" % (h["title"], h["text"]))
-    return out
-
-
-def brainstorm_slice(cast, sid, src):
-    kinds = set((next(d for d in cast if d["id"] == sid).get("brainstorm") or {}).get("sources", []))
-    return [s for s in src if s["kind"] in kinds]
 
 
 class FakeModel:
@@ -1663,17 +1009,11 @@ class FakeModel:
               "chronicler": "timeline", "historian": "history"}
 
     def __call__(self, role, system, user, view):
-        if role == "editor":
-            ans = [x for x in view["turns"] if x["kind"] == "answer"]
-            lines = [{"speaker": "host", "text": "Tonight's question: %s" % view["question"], "turn": None}]
-            lines += [{"speaker": x["speaker"], "text": x["verdict"], "turn": x["n"]} for x in ans]
-            lines += [{"speaker": "host", "text": "That's the room. Good night, Sang.", "turn": None}]
-            return json.dumps({"lines": lines, "threads": view["threads"] or ["whether the premise holds"]})
         if role == "host":
             if view["mode"] == "open":
                 d = view["day"]
-                return json.dumps({"say": "Today on %s: %d commits in %d themes, %d notes changed."
-                                          % (view["project"], d["commits"], len(d["themes"]), d["notes"])})
+                return json.dumps({"say": "Today on %s: %d session(s), %d decision(s), %d thing(s) came out."
+                                          % (view["project"], d["sessions"], d["decisions"], d["outputs"])})
             if view["mode"] == "followup":
                 return json.dumps({"action": "none"})
             return json.dumps({"say": "That's the day on %s. Good night, Sang." % view["project"]})
@@ -1687,7 +1027,7 @@ class FakeModel:
         srcs = view["sources"]
         if view["specialty"] == "verifier":
             e = next((s for s in srcs if s["kind"] == "evidence"), None)
-            return json.dumps({"verdict": "proven", "answer": "the commit is on the branch.", "source": e["id"]}
+            return json.dumps({"verdict": "proven", "answer": "the record is there.", "source": e["id"]}
                               if e else {"pass": True})
         want = "break" if view.get("on_break") else self.PREFER.get(view["specialty"])
         s = next((x for x in srcs if x["kind"] == want), None) or next(iter(srcs), None)
@@ -1697,27 +1037,23 @@ class FakeModel:
         return json.dumps({"answer": "%s." % _clean(text, 160).rstrip("."), "label": "grounded", "source": s["id"]})
 
 
-class ClaudeModel:
-    """`claude -p` on the subscription (QR-2): no tools, no hooks, no CLAUDE.md;
-    run from its own directory so `quorum spend --project <dir>` meters it."""
+class ApiModel:
+    """The Anthropic Messages API on Quorum's own key (#131): one call per step, default effort, its cost kept
+    (the episode's spend line is its calls' own costs). Replaces `claude -p` (QR-2, superseded for Radio)."""
 
-    def __init__(self, cwd, model=MODEL, timeout=240):
-        self.cwd = Path(cwd)
-        self.cwd.mkdir(parents=True, exist_ok=True)
-        self.model = model
-        self.timeout = timeout
+    MAX_TOKENS = 1500
+
+    def __init__(self, model=None, transport=None):
+        self.model = model or model_api.get_model()
+        self.transport = transport
+        self.cost, self.calls = 0.0, 0
 
     def __call__(self, role, system, user, view):
-        cmd = [os.environ.get("QUORUM_CLAUDE", "claude"), "-p", "--model", self.model,
-               "--safe-mode", "--tools", "", "--system-prompt", system, "--output-format", "text"]
-        try:
-            p = subprocess.run(cmd, input=user, capture_output=True, text=True, cwd=str(self.cwd),
-                               timeout=self.timeout)
-        except subprocess.TimeoutExpired:
-            raise ModelError("claude -p timed out after %ds" % self.timeout)
-        if p.returncode != 0:
-            raise ModelError("claude -p exit %d: %s" % (p.returncode, (p.stderr or p.stdout)[-300:]))
-        return p.stdout
+        r = model_api.call(system, user, model=self.model, max_tokens=self.MAX_TOKENS, purpose="recap:%s" % role,
+                           transport=self.transport)
+        self.cost += r["cost_usd"]
+        self.calls += 1
+        return r["text"]
 
 
 # ── the script (QR-19): script.json for the voice and the player, script.md to export ──
@@ -1731,17 +1067,12 @@ def _source_text(src):
         return ""
     k = src["kind"]
     if k == "commit":
-        return "commit `%s` %s" % (src["ref"], src.get("subject", ""))
+        return "%s: %s" % ({"note": "note", "commit": "commit", "push": "push", "server": "server"}.get(src.get("out"), "output"),
+                           src["ref"] if src.get("out") == "note" else src.get("subject") or src["ref"])
     if k == "evidence" and not str(src["ref"]).endswith(".md") and "#" not in str(src["ref"]):
         return "read: `%s`" % src["ref"]
-    if k in ("owed", "break", "rule"):
-        return "%s: %s" % (k, src["text"][:100])
-    if k == "surface" and src["ref"].startswith("files@"):
-        return "user-visible files in %s" % src["ref"][6:]
-    if k == "code":
-        return "code `%s`" % src["ref"]
-    if k == "room":
-        return "%s (%s)" % (src["ref"], src.get("text", "")[:100])
+    if k in ("owed", "break", "rule", "decision", "timeline"):
+        return "%s (%s): %s" % (k, src["ref"], src["text"][:100])
     ref = src["ref"].split("#", 1)[0]
     stem = ref.rsplit("/", 1)[-1]
     stem = stem[:-3] if stem.endswith(".md") else stem
@@ -1752,21 +1083,16 @@ def _status(ep, d, by):
     i = d["id"]
     if i == HOST:
         return "hosts"
-    if ep.get("kind") == "brainstorm":
-        if i not in ep.get("chosen", []):
-            return None
-    elif not d.get("recap", True):
+    if not d.get("recap", True):
         return None
-    elif i == "operator" and not ep.get("operator"):
+    if i == "operator" and not ep.get("operator"):
         return "off (not invited, nothing broke)"
-    elif i in RECAP_OPT_IN and i not in ep.get("invited", [i]):
+    if i in RECAP_OPT_IN and i not in ep.get("invited", [i]):
         return "off (opt-in)"
     if i in ep.get("spoke", []):
         return "spoke" + (" (joined on a break)" if i == "operator" and ep.get("operator") == "break" else "")
     if any(l["speaker"] == i and l["kind"] == "pass" for l in ep["lines"]):
         return "passed"
-    if ep.get("kind") == "brainstorm":
-        return "not asked"
     return "not asked (nothing in its slice)" if i not in ep.get("sitting", []) else "not asked (the cap)"
 
 
@@ -1774,51 +1100,38 @@ def script_md(ep, cast, meta, audio=None, spend=None, model_name=None):
     """The script as markdown (QR-19): what Export hands over, ready to paste into a
     working session or to file in the vault."""
     by = {d["id"]: d for d in cast}
-    brain = ep.get("kind") == "brainstorm"
     title = meta.get("title") or ep.get("project_name") or "Radio"
     on = [l for l in ep["lines"] if l["on_air"]]
     c = ep["calls"]
     created = radio_store._parse(meta["created"]).astimezone(KST).date().isoformat() if meta.get("created") else ""
-    day = created if brain else (ep.get("label") or created).split("..")[-1]
-    spoke = [by[i]["name"] for i in ep.get("chosen", ORDER) if i in ep.get("spoke", [])]
-    summary = "Radio %s, %s, %s: %s spoke; %d lines, %d of %d calls%s." % (
-        "brainstorm" if brain else "recap", ep.get("project_name"), day, ", ".join(spoke) or "nobody", len(on),
+    day = ep.get("label") or created
+    spoke = [by[i]["name"] for i in ORDER if i in ep.get("spoke", []) and i in by]
+    summary = "Radio recap, %s, %s: %s spoke; %d lines, %d of %d calls%s." % (
+        ep.get("project_name"), day, ", ".join(spoke) or "nobody", len(on),
         c["total"], c["cap"], ("; audio %.0f s" % audio["duration"]) if audio else "")
     out = ["---", 'title: "%s"' % title.replace('"', "'"), "date: %s" % day,
-           "tags: [quorum, radio, %s, %s]" % ("brainstorm" if brain else "recap", ep.get("project", "radio")),
+           "tags: [quorum, radio, recap, %s]" % ep.get("project", "radio"),
            'summary: "%s"' % summary.replace('"', "'"), "---", "", "# %s" % title, ""]
-    if brain:
-        out += ["## Question", "", "> %s" % ep["question"], ""]
-    meta_rows = ["- project: %s" % ep.get("project_name")]
-    if not brain:
-        meta_rows.append("- window: %s → %s (%s)" % (ep["since"], ep["until"], ep.get("why", "")))
-    meta_rows += ["- model: %s" % (model_name or "fake (no model)"),
-                  "- vault: %s" % (("rev `%s` (%s)" % (ep["vault_rev"], "as of the window end" if ep.get("as_of")
-                                                        else "HEAD; the working tree was read"))
-                                   if ep.get("vault_rev") else "not a git checkout")]
-    if brain:
-        meta_rows.append("- calls: %d of %d (host %d · answers %d · Verifier reads %d)" % (
-            c["total"], c["cap"], c["host"], c["answers"], c.get("reads", 0)))
-        if ep.get("context"):
-            meta_rows.append("- context: earlier sessions %s" % ", ".join("`%s`" % x for x in ep["context"]))
-    else:
-        meta_rows.append("- calls: %d of %d (host %d · answers %d · Verifier reads %d · confirms %d)" % (
-            c["total"], c["cap"], c["host"], c["answers"], c.get("reads", 0), c.get("confirms", 0)))
-        if ep.get("operator") == "break":
-            meta_rows.append("- Operator joined on a break: %s" % "; ".join(
-                "%s (%s)" % (b["signal"], b["text"][:80]) for b in ep["breaks"][:3]))
+    meta_rows = ["- project: %s" % ep.get("project_name"),
+                 "- window: today, %s → %s (%s)" % (ep["since"], ep["until"], ep.get("why", "")),
+                 "- inputs: the day's stories (%d of %d session(s) told; no git log, no note diffs)" % (
+                     ep.get("told", 0), ep.get("sessions", 0)),
+                 "- model: %s" % (model_name or "fake (no model)"),
+                 "- calls: %d of %d (host %d · answers %d · Verifier reads %d · confirms %d)" % (
+                     c["total"], c["cap"], c["host"], c["answers"], c.get("reads", 0), c.get("confirms", 0))]
+    if ep.get("operator") == "break":
+        meta_rows.append("- Operator joined on a break: %s" % "; ".join(
+            "%s (%s)" % (b["signal"], b["text"][:80]) for b in ep["breaks"][:3]))
     meta_rows.append(("- audio: %.1f s · Kokoro-82M v1.0 q8" % audio["duration"]) if audio else "- audio: not voiced")
     if spend:
         meta_rows.append("- %s" % spend)
     out += meta_rows
-    out += ["", "## Cast", "", "| Specialty | Voice | Pan | %s | This episode |" % ("Its angle" if brain else "Its question"),
-            "|---|---|---|---|---|"]
+    out += ["", "## Cast", "", "| Specialty | Voice | Pan | Its question | This episode |", "|---|---|---|---|---|"]
     for d in cast:
         s = _status(ep, d, by)
         if s is None:
             continue
-        q = (d.get("brainstorm") or {}).get("angle") if brain else d["reads"].get("question")
-        out.append("| %s | `%s` | %s | %s | %s |" % (d["name"], d["voice"], d["pan"], _cell(q or "—"), s))
+        out.append("| %s | `%s` | %s | %s | %s |" % (d["name"], d["voice"], d["pan"], _cell(d["reads"].get("question") or "—"), s))
     starts = {x["i"]: x for x in (audio or {}).get("lines", [])}
     out += ["", "## Script", ""]
     for l in on:
@@ -1838,8 +1151,6 @@ def script_md(ep, cast, meta, audio=None, spend=None, model_name=None):
         if bits:
             out.append("  ↳ %s" % " · ".join(bits))
         out.append("")
-    if brain:
-        out += ["## Open threads", ""] + (["- %s" % x for x in ep.get("threads", [])] or ["- (none named)"]) + [""]
     reads = [l for l in ep["lines"] if l.get("evidence") is not None]
     if reads:
         out += ["## Verifier reads", ""]
@@ -1909,22 +1220,6 @@ def render(ep, cast, out_mp3, fake_tts=False, cast_file=CAST_FILE):
     return r
 
 
-def episode_spend(session_dir, since, script=None):
-    """The episode's spend line: every `claude -p` call ran from session_dir, so
-    the readout over that project from the episode's start is the episode."""
-    script = script or HERE / "spend_readout.py"
-    home = os.path.expanduser("~")
-    shown = str(session_dir).replace(home, "~", 1)
-    cmd = "`quorum spend --project %s --since %s`" % (shown, since)
-    p = subprocess.run([sys.executable, str(script), "--project", str(session_dir), "--since", since, "--json"],
-                       capture_output=True, text=True)
-    try:
-        o = json.loads(p.stdout)
-        return "spend: %s = %d calls · total $%.2f EST" % (cmd, o["records_counted"], o["total"]["est_usd"])
-    except (ValueError, KeyError, TypeError):
-        return "spend: %s = (no readout: exit %d)" % (cmd, p.returncode)
-
-
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def _now():
@@ -1949,16 +1244,14 @@ def _roots():
     return [home / "nonvis", home / "projects"]
 
 
-USAGE = """usage: quorum radio <project> [today | yesterday | week | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD]
-                    [--with product,operator] [--fake] [--no-voice] [--events] [--since <ISO8601>] [--until <ISO8601>]
-       quorum radio brainstorm <project> "<one question>" [--with id,id,…] [--context <episode id>,…]
-                    [--fake] [--no-voice] [--events]
-       quorum radio inputs <project> [range] [--since …] [--until …]
+USAGE = """usage: quorum radio <project> [--with operator] [--fake] [--no-voice] [--events]
+       quorum radio inputs <project>
   projects: %s
-  The range is in KST and defaults to today (midnight to now); `week` is the last 7 days including today.
-  A range that ends before now is read as the vault's git held it then (as does --until).
+  Today only (KST midnight to now). The recap is told from the day's stories (quorum story <project>):
+  the project's sessions are checked first, and a story is made where there is none.
   Episodes go to the per-host store (%s); unkept ones are deleted after 7 days.
-  --events prints one JSON object per line (started, line, log, status, done | error) for the web."""
+  --fake runs the fake model ($0, no key read); --events prints one JSON object per line
+  (started, line, log, status, done | error) for the web."""
 
 
 def _opts(args, valued, bools):
@@ -1989,7 +1282,7 @@ class Out:
         return round(time.monotonic() - self.t0, 2)
 
     def mark(self, phase):
-        """Seconds since the start at the end of a phase (script, room, edit, voice)."""
+        """Seconds since the start at the end of a phase (stories, script, voice)."""
         self.marks[phase] = self.now()
 
     def timings(self):
@@ -1998,8 +1291,6 @@ class Out:
         for k, v in self.marks.items():
             out[k] = round(v - prev, 2)
             prev = v
-        if "room" in out and "edit" in out:
-            out["script"] = round(out["room"] + out["edit"], 2)
         out["total"] = self.now()
         return out
 
@@ -2016,11 +1307,6 @@ class Out:
                                       "kind": l["kind"], "text": l["text"], "label": l.get("label"),
                                       "about": l.get("about"), "on_air": l["on_air"]})
 
-    def room(self, t):
-        self.emit(event="room", turn={"n": t["n"], "speaker": t["speaker"], "name": t.get("name"), "kind": t["kind"],
-                                      "to": t.get("to"), "verdict": t.get("verdict"), "prompt": (t.get("prompt") or "")[:300],
-                                      "text": t["text"][:1500]})
-
     def say(self, s):
         if not self.events:
             print(s)
@@ -2036,7 +1322,7 @@ def _finish(store, eid, ep, cast, out, fake, no_voice, spend, model_name):
     store.write_script(eid, dict(ep, audio=None), script_md(ep, cast, meta, spend=spend, model_name=model_name))
     store.update(eid, status="unvoiced" if no_voice else "voicing", lines=len(on), calls=ep["calls"]["total"],
                  cap=ep["calls"]["cap"], spend=spend, model=model_name,
-                 spoke=[names[i] for i in ep.get("spoke", [])], threads=ep.get("threads"))
+                 spoke=[names[i] for i in ep.get("spoke", [])])
     out.say("%s  %s" % (eid, store.root / eid / "script.md"))
     if no_voice:
         store.update(eid, pid=None, timings=out.timings())
@@ -2058,84 +1344,8 @@ def _finish(store, eid, ep, cast, out, fake, no_voice, spend, model_name):
     return 0
 
 
-def _context(store, ids):
-    """Earlier scripts attached to a brainstorm (QR-27), as text."""
-    out = []
-    for i in ids:
-        m, sc = store.meta(i), store.script(i) or {}
-        said = ["%s: %s" % (l.get("name") or l["speaker"], l["text"]) for l in sc.get("lines", []) if l.get("on_air", True)]
-        if sc.get("threads"):
-            said.append("Open threads: " + "; ".join(sc["threads"]))
-        out.append({"id": i, "title": m.get("title") or i, "question": m.get("question"), "transcript": "\n".join(said)[:3000]})
-    return out
-
-
-def main_brainstorm(argv, projects, vault, usage):
-    if len(argv) < 2 or argv[0] not in projects or argv[1].startswith("--"):
-        print("ERROR: quorum radio brainstorm <project> \"<one question>\"\n\n%s" % usage, file=sys.stderr)
-        return 2
-    pid, question, rest = argv[0], re.sub(r"\s+", " ", argv[1]).strip(), argv[2:]
-    if not question:
-        print("ERROR: a brainstorm takes one question (QR-27)", file=sys.stderr)
-        return 2
-    if len(question) > 500:
-        print("ERROR: keep the question under 500 characters; attach earlier scripts with --context for depth", file=sys.stderr)
-        return 2
-    if not projects[pid]["active"]:
-        print("ERROR: %s is inactive (activate it on the Radio web's Projects page)" % pid, file=sys.stderr)
-        return 2
-    try:
-        o = _opts(rest, ("--with", "--context"), ("--fake", "--no-voice", "--events"))
-    except ValueError as e:
-        print("ERROR: unknown brainstorm argument %r\n\n%s" % (str(e), usage), file=sys.stderr)
-        return 2
-    try:
-        cast = load_cast(record=not o.get("--fake"))
-    except CastError as e:
-        print("ERROR: cast: %s" % e, file=sys.stderr)
-        return 1
-    able = [d["id"] for d in cast if d["id"] != HOST and d.get("brainstorm")]
-    chosen = [x.strip() for x in (o.get("--with") or "builder,verifier,architect,product").split(",") if x.strip()]
-    bad = [x for x in chosen if x not in able]
-    if bad or not chosen:
-        print("ERROR: --with takes specialties among %s (got %s)" % (", ".join(able), ", ".join(bad) or "none"), file=sys.stderr)
-        return 2
-    store = radio_store.Store()
-    ctx_ids = [x.strip() for x in (o.get("--context") or "").split(",") if x.strip()]
-    try:
-        context = _context(store, ctx_ids)
-    except KeyError as e:
-        print("ERROR: --context: no episode %s in the store" % e, file=sys.stderr)
-        return 2
-    out = Out(bool(o.get("--events")), cast)
-    inp = gather_brainstorm(pid, projects, vault, _memory(vault), question, _roots(), context=context)
-    eid = store.new("brainstorm", pid, _now(), {
-        "title": fit(question, 90), "question": question, "project_name": projects[pid]["name"], "specialties": chosen,
-        "context": ctx_ids, "pid": os.getpid()})
-    out.emit(event="started", id=eid, kind="brainstorm", project=pid)
-    import radio_room  # the room imports this module; imported here, not at the top
-    session_dir = Path(os.path.expanduser("~/.cache/quorum/radio/session"))
-    dirs = [r["path"] for r in inp["repos"]] + [str(vault / f) for f in inp["folders"]]
-    room_model = radio_room.FakeRoomModel() if o.get("--fake") else radio_room.RoomModel(session_dir, dirs)
-    started = datetime.now(timezone.utc).replace(microsecond=0)
-    try:
-        room = radio_room.run_room(inp, cast, room_model, chosen, log=out.log, on_turn=out.room)
-        out.mark("room")
-    except ModelError as e:
-        store.delete(eid)
-        print("ERROR: the first model call failed; nothing kept: %s" % e, file=sys.stderr)
-        out.emit(event="error", id=eid, message="the first model call failed: %s" % str(e)[:300], status="failed")
-        return 1
-    store.write_text(eid, "room.md", radio_room.room_md(room, cast))
-    store.update(eid, status="editing", room_calls=room["calls"])
-    out.emit(event="status", id=eid, status="editing")
-    editor = FakeModel() if o.get("--fake") else ClaudeModel(session_dir)
-    ep = radio_room.broadcast(room, cast, editor, log=out.log, on_line=out.line)
-    out.mark("edit")
-    model_name = None if o.get("--fake") else "room: claude -p --model %s (Read/Grep/Glob, a resumable session each) · editor: claude -p --model %s" % (
-        radio_room.ROOM_MODEL, MODEL)
-    spend = None if o.get("--fake") else episode_spend(session_dir, started.isoformat().replace("+00:00", "Z"))
-    return _finish(store, eid, ep, cast, out, bool(o.get("--fake")), bool(o.get("--no-voice")), spend, model_name)
+TODAY_ONLY = ("ERROR: Today only: a recap covers today, KST midnight to now (#136); ranges, dates and "
+              "--since/--until were removed (got %r)")
 
 
 def main(argv):
@@ -2154,7 +1364,9 @@ def main(argv):
               "quorum radio <project> (one of %s)" % ", ".join(sorted(projects)), file=sys.stderr)
         return 2
     if argv[0] == "brainstorm":
-        return main_brainstorm(argv[1:], projects, vault, usage)
+        print("ERROR: `quorum radio brainstorm` was removed on 2026-11-28 (#132); git history keeps it. "
+              "quorum radio <project> is today's recap; quorum story <project> is today's story.", file=sys.stderr)
+        return 2
     sub = "inputs" if argv[0] == "inputs" else "episode"
     rest = argv[1:] if sub == "inputs" else argv
     if not rest or rest[0] not in projects:
@@ -2164,57 +1376,65 @@ def main(argv):
     if sub == "episode" and not projects[pid]["active"]:
         print("ERROR: %s is inactive (activate it on the Radio web's Projects page)" % pid, file=sys.stderr)
         return 2
-    rng = None
     if rest and not rest[0].startswith("--"):
-        rng, rest = rest[0], rest[1:]
+        print(TODAY_ONLY % rest[0], file=sys.stderr)
+        return 2
     try:
-        o = _opts(rest, ("--since", "--until", "--with"), ("--fake", "--no-voice", "--events"))
+        o = _opts(rest, ("--with",), ("--fake", "--no-voice", "--events"))
     except ValueError as e:
-        print("ERROR: unknown radio argument %r\n\n%s" % (str(e), usage), file=sys.stderr)
+        if str(e) in ("--since", "--until"):
+            print(TODAY_ONLY % str(e), file=sys.stderr)
+        else:
+            print("ERROR: unknown radio argument %r\n\n%s" % (str(e), usage), file=sys.stderr)
         return 2
     invite = [x.strip() for x in (o.get("--with") or "").split(",") if x.strip()]
     if any(x not in RECAP_OPT_IN for x in invite):
         print("ERROR: --with takes %s (the specialties a recap leaves out by default, QR-40)" % ", ".join(RECAP_OPT_IN),
               file=sys.stderr)
         return 2
+    fake = bool(o.get("--fake"))
+    if fake:
+        os.environ["QUORUM_MODEL_FAKE"] = "1"      # the story check answers with model_api's fake too
     now = _now()
     try:
-        since, until, label = parse_range(rng or "today", now)
-    except ValueError as e:
-        print("ERROR: %s\n\n%s" % (e, usage), file=sys.stderr)
-        return 2
-    if o.get("--until"):
-        until = parse_when(o["--until"])
-        since = today_kst(until) if not o.get("--since") else since
-        label = since.astimezone(KST).date().isoformat()
-    if o.get("--since"):
-        since = parse_when(o["--since"])
-    as_of = bool(o.get("--until")) or until < now - timedelta(minutes=1)
-    try:
-        cast = load_cast(record=(sub == "episode" and not o.get("--fake")))
+        cast = load_cast(record=(sub == "episode" and not fake))
     except CastError as e:
         print("ERROR: cast: %s" % e, file=sys.stderr)
         return 1
     store = radio_store.Store()
-    inp = gather_project(pid, projects, vault, _memory(vault), since, until, _roots(), as_of=as_of, label=label,
-                         store=store)
+    st = _story()
     if sub == "inputs":
-        print(json.dumps(inp, indent=2, ensure_ascii=False))
+        print(json.dumps(gather_stories(pid, projects, vault, _memory(vault), _roots(), now=now, store_root=store.root),
+                         indent=2, ensure_ascii=False))
         return 0
     out = Out(bool(o.get("--events")), cast)
-    if not inp["active"]:
-        msg = "nothing on %s %s (%s → %s): no commits, no vault notes changed; no call made" % (
-            pid, "today" if (rng or "today") == "today" else "in " + label, inp["since"], inp["until"])
+    since = today_kst(now)
+    sessions = st.today_sessions(pid, projects, vault, _roots(), now, store_root=store.root)
+    if not sessions:
+        msg = "nothing on %s today (%s → %s): no Claude Code session touched it; no call made" % (
+            pid, since.isoformat(timespec="seconds"), now.isoformat(timespec="seconds"))
         print(msg, file=sys.stderr)
         out.emit(event="error", message=msg, status="nothing")
         return 1
-    eid = store.new("recap", pid, now, {"title": "%s (%s)" % (projects[pid]["name"], inp["label"]), "label": inp["label"],
-                                        "project_name": projects[pid]["name"], "range": rng or "today",
+    label = since.astimezone(KST).date().isoformat()
+    eid = store.new("recap", pid, now, {"title": "%s (%s)" % (projects[pid]["name"], label), "label": label,
+                                        "project_name": projects[pid]["name"], "range": "today",
                                         "with": invite, "pid": os.getpid()})
     out.emit(event="started", id=eid, kind="recap", project=pid)
-    session_dir = Path(os.path.expanduser("~/.cache/quorum/radio/session"))
-    model = FakeModel() if o.get("--fake") else ClaudeModel(session_dir)
-    started = datetime.now(timezone.utc).replace(microsecond=0)
+    out.log("stories: checking %d session(s) of %s first" % (len(sessions), pid))
+    ref = st.refresh_project(pid, projects, vault, _roots(), now, store_root=store.root, log=out.log)
+    for err in ref["errors"]:
+        out.log("stories: %s" % err)
+    out.mark("stories")
+    inp = gather_stories(pid, projects, vault, _memory(vault), _roots(), now=now, store_root=store.root)
+    if not inp["told"]:
+        store.delete(eid)
+        msg = "no story could be told for %s today: %s; nothing kept" % (
+            pid, "; ".join(ref["errors"]) or "its sessions hold no prompt or reply yet")
+        print("ERROR: " + msg, file=sys.stderr)
+        out.emit(event="error", id=eid, message=msg, status="failed")
+        return 1
+    model = FakeModel() if fake else ApiModel()
     try:
         ep = run_episode(inp, cast, model, vault=vault, memory=_memory(vault), log=out.log, invite=invite, on_line=out.line)
         out.mark("script")
@@ -2223,9 +1443,11 @@ def main(argv):
         print("ERROR: the first model call failed; nothing kept: %s" % e, file=sys.stderr)
         out.emit(event="error", id=eid, message="the first model call failed: %s" % str(e)[:300], status="failed")
         return 1
-    model_name = None if o.get("--fake") else "claude -p --model %s" % MODEL
-    spend = None if o.get("--fake") else episode_spend(session_dir, started.isoformat().replace("+00:00", "Z"))
-    return _finish(store, eid, ep, cast, out, bool(o.get("--fake")), bool(o.get("--no-voice")), spend, model_name)
+    model_name = None if fake else "%s (the Anthropic API, Quorum's own key)" % model.model
+    story_calls = sum(s.get("calls", 0) for s in ref["sessions"])
+    spend = None if fake else "spend: $%.4f = recap %d call(s) $%.4f + story check %d call(s) $%.4f (from usage, list rates)" % (
+        model.cost + ref["cost_usd"], model.calls, model.cost, story_calls, ref["cost_usd"])
+    return _finish(store, eid, ep, cast, out, fake, bool(o.get("--no-voice")), spend, model_name)
 
 
 if __name__ == "__main__":
