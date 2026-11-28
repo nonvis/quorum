@@ -707,6 +707,53 @@ class CliCase(FixtureCase):
                 else:
                     os.environ[k] = v
 
+    def test_the_spend_line_counts_the_close_out_of_yesterday(self):
+        """A session that stopped before midnight is finished by the recap's story refresh (one close-out call): the
+        spend line counts that call and its cost with today's checks (from usage, list rates; a recording transport)."""
+        fx = self.fx
+        repo = fx.home / "nonvis" / "sampleapp"
+        y = story_test.Transcript(fx.home / ".claude" / "projects" / "".join("-" if c in "/." else c for c in str(repo))
+                                  / "5e551000-0000-0000-0000-0000000000bb.jsonl", repo)
+        y.prompt("SAMPLE-YESTERDAY: tidy the sample docs", "2026-10-16T05:00:00.000Z")            # 14:00 KST, 10-16
+        y.say("Tidying them.", "2026-10-16T05:01:00.000Z")
+        story.refresh_project("sampleapp", fx.projects(), fx.vault, [fx.home / "nonvis"], NOW - timedelta(days=1),
+                              store_root=fx.store_root, session=y.sid,
+                              transport=story_test.Recording({"big_picture": "SAMPLE yesterday"}))
+        y.prompt("SAMPLE-EVENING: one more pass", "2026-10-16T13:00:00.000Z")                    # 22:00 KST, after it
+        y.say("Done for tonight.", "2026-10-16T13:01:00.000Z")
+        os.utime(y.path, ((NOW - timedelta(hours=16)).timestamp(),) * 2)                        # then it stopped
+        told, recap = story_test.Recording(TOLD), RecapModel(FULL)
+        env = self.fx.env()
+        keep = {k: os.environ.get(k) for k in env}
+        calls, real = [], model_api.call
+
+        def routed(*a, **kw):
+            kw["transport"] = kw.get("transport") or (told if kw.get("purpose") == "story" else recap)
+            r = real(*a, **kw)
+            calls.append((kw.get("purpose"), r["cost_usd"]))
+            return r
+        os.environ.update(env)
+        model_api.call = routed
+        quiet = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+                self.assertEqual(radio.main(["sampleapp", "--no-voice"]), 0, quiet.getvalue())
+        finally:
+            model_api.call = real
+            for k, v in keep.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual([p for p, _c in calls], ["story", "story", "recap"])                   # the close-out, today, the script
+        self.assertIn("SAMPLE-EVENING", told.prompts[0])                                       # the close-out told yesterday's evening
+        self.assertNotIn("SAMPLE-EVENING", told.prompts[1])
+        story_usd = sum(c for p, c in calls if p == "story")
+        self.assertTrue(all(c > 0 for _p, c in calls))
+        [m] = self.episodes()
+        self.assertEqual(m["spend"], radio.spend_line(calls[2][1], 2, story_usd))
+        self.assertIn("+ story checks 2 call(s) $%.4f (from usage, list rates)" % story_usd, m["spend"])
+
     def test_events_stream_each_line_then_done(self):
         p = self.cli("sampleapp", "--fake", "--no-voice", "--events")
         self.assertEqual(p.returncode, 0, p.stderr)
