@@ -275,11 +275,13 @@ script.
 sessions, for an owner who wants the high-level view, not the code.
 
 - **A session** is a main transcript `~/.claude/projects/*/<id>.jsonl` (not a
-  subagent's) written today, not run from `~/.cache/quorum`. It belongs to a
-  project when its working directory is inside one of the project's repos (a
-  worktree counts as its repo), or today it wrote a file (Write / Edit /
-  NotebookEdit, or `git add`) under the project's repos or vault folders. A vault
-  session that touched two projects shows under both: one story.
+  subagent's) with a record today in it or in one of its subagents' files (a
+  parent quiet since yesterday whose subagent still writes is today's, from that
+  subagent's first record of the day), not run from `~/.cache/quorum`. It
+  belongs to a project when its working directory is inside one of the
+  project's repos (a worktree counts as its repo), or today it wrote a file
+  (Write / Edit / NotebookEdit, or `git add`) under the project's repos or vault
+  folders. A vault session that touched two projects shows under both: one story.
 - **Its subagents' writes are its own.** A session's subagent transcripts
   (`<id>/subagents/*.jsonl`) are scanned, from a byte offset of their own and in
   the same per-file cache, for what they wrote: the paths (so a session whose

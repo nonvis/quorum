@@ -669,6 +669,72 @@ class SubagentCase(Base):
         os.utime(sub.path, (NOW.timestamp() - 1800,) * 2)
         self.assertFalse(self.fx.sessions("sampleapp")[0]["live"])
 
+    def quiet_parent(self):
+        """A parent whose last record is yesterday's (23:49 KST) and its subagent, started before midnight, that
+        wrote a new note and edited the briefing today."""
+        fx = self.fx
+        t = fx.session(fx.vault, "7b7b7b7b-0000-0000-0000-000000000008")
+        t.prompt("SAMPLE-YESTERDAY: have a subagent write the plan", "2026-10-16T14:48:00.000Z")       # 23:48 KST
+        t.tool("Agent", {"description": "write the plan", "subagent_type": "doer", "prompt": "do it"},
+               "2026-10-16T14:49:00.000Z")
+        quiet = datetime(2026, 10, 16, 14, 49, tzinfo=timezone.utc).timestamp()
+        os.utime(t.path, (quiet, quiet))                                     # not written since yesterday
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-b1b2b3b4.jsonl", fx.vault)
+        old = fx.note("01_Projects/SampleApp/67 - SAMPLE Yesterday.md", "---\nsummary: \"y\"\n---\nYESTERDAY-LINE\n")
+        sub.tool("Write", {"file_path": str(old), "content": "SUBAGENT-CONTENT-SECRET"}, "2026-10-16T14:55:00.000Z")
+        sub.say("SUBAGENT-REPLY-SECRET still at it past midnight", "2026-10-16T15:05:00.000Z")       # 00:05 KST
+        n = fx.note("01_Projects/SampleApp/66 - SAMPLE Plan.md", "---\nsummary: \"the sub's plan\"\n---\n# P\n\nPLAN-LINE\n")
+        sub.tool("Write", {"file_path": str(n), "content": "SUBAGENT-CONTENT-SECRET"}, "2026-10-16T15:10:00.000Z")
+        b = fx.note("01_Projects/SampleApp/13 - Briefing (rolling).md",
+                    "---\nsummary: \"the briefing\"\n---\n# B\n\nOLD-LINE-ONE\nOLD-LINE-TWO\nSUB-BRIEF-LINE\n")
+        sub.tool("Edit", {"file_path": str(b)}, "2026-10-16T15:12:00.000Z")
+        return t, sub
+
+    def test_a_parent_quiet_since_yesterday_is_todays_when_its_subagent_wrote_today(self):
+        """The session is today's, told from what the subagent wrote (never the parent's yesterday, never the
+        subagent's words), and a second check with nothing new makes no call."""
+        fx = self.fx
+        t, sub = self.quiet_parent()
+        self.assertEqual([x["id"][:8] for x in fx.sessions("sampleapp")], ["7b7b7b7b"])
+        self.assertEqual(fx.sessions("sampletool"), [])
+        [s] = fx.sessions("sampleapp")
+        self.assertEqual((s["started"], s["last"], s["live"]), ("2026-10-16T15:05:00.000Z", "2026-10-16T15:12:00.000Z", True))
+        [v] = fx.view("sampleapp")["sessions"]
+        self.assertEqual(v["pending"], sub.path.stat().st_size)             # the parent has no unread bytes today
+        rec = Recording({"big_picture": "bp"})
+        r = fx.refresh("sampleapp", rec)
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 1))
+        [prompt] = rec.prompts
+        self.assertIn("PLAN-LINE", prompt)
+        self.assertIn("SUB-BRIEF-LINE", prompt)
+        self.assertIn("<<<note ref 01_Projects/SampleApp/66 - SAMPLE Plan.md", prompt)
+        for gone in ("SAMPLE-YESTERDAY", "YESTERDAY-LINE", "OLD-LINE-ONE") + self.SECRETS:
+            self.assertNotIn(gone, prompt)                                   # the base is the vault before today
+        [v] = fx.view("sampleapp")["sessions"]
+        out = [(o["kind"], o["text"], o["ref"]) for o in v["story"]["outputs"]]
+        self.assertIn(("note", "the sub's plan", "01_Projects/SampleApp/66 - SAMPLE Plan.md"), out)
+        self.assertIn(("note", "Updated: 13 - Briefing (rolling)", "01_Projects/SampleApp/13 - Briefing (rolling).md"), out)
+        self.assertNotIn("01_Projects/SampleApp/67 - SAMPLE Yesterday.md", [o[2] for o in out])
+        self.assertEqual(v["pending"], 0)
+        r = fx.refresh("sampleapp", never)                                   # nothing new: no call
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 0))
+
+    def test_a_quiet_parent_rebuilt_never_reads_its_yesterday(self):
+        """The parent's file shrank under the last check: the rebuild starts at its end (it has no record today),
+        never at byte 0, and the subagent's writes are told again."""
+        fx = self.fx
+        t, sub = self.quiet_parent()
+        fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        first = t.path.read_text().splitlines()[0]
+        t.path.write_text(first + "\n")                                     # only yesterday's prompt left
+        quiet = datetime(2026, 10, 16, 14, 49, tzinfo=timezone.utc).timestamp()
+        os.utime(t.path, (quiet, quiet))
+        rec = Recording({"big_picture": "bp again"})
+        r = fx.refresh("sampleapp", rec)
+        self.assertEqual((r["errors"], r["sessions"][0]["rebuilt"], r["sessions"][0]["calls"]), ([], True, 1))
+        self.assertIn("PLAN-LINE", rec.prompts[0])
+        self.assertNotIn("SAMPLE-YESTERDAY", rec.prompts[0])
+
 
 # ── one story per (session, day), the flat files moved, 14 days by the day (#140) ──
 
