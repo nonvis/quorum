@@ -1,6 +1,6 @@
 {
   "v": 5,
-  "note": "Radio's cast: specialties that each answer ONE question the owner asks at the end of a day, from a source no other specialty reads, with a never-says list, so two of them can't say the same thing. The same cast for every project (one project per episode). Each is bound to one Kokoro voice and one stereo position for its lifetime; radio/voices.lock records every voice ever held. QR-40 (10-17): the Chronicler opens recaps; Product and the Operator join only when invited (the Operator also on a break). #136 (11-28): a recap is told from the day's stories (scripts/story.py): what came out → Builder (`commit`), decisions → Architect (`decision`), each session's big picture → Chronicler (`timeline`), open items → Operator (`owed`), memory rules → Verifier (`rule`). Product (`surface`) and the Historian (`history`) have no story slice and stay quiet; the Cartographer was brainstorm-only and Brainstorm was removed (#132), so it keeps its voice and sits out.",
+  "note": "Radio's cast: the voices of the recap, the same for every project (one project per episode). Each is bound to one Kokoro voice and one stereo position for its lifetime; radio/voices.lock records every voice ever held. #137 (11-28): a recap is ONE script written in one call from the day's stories (scripts/story.py), and the program (radio.SPEAKER), never the model, gives each section its voice: the open and the sign-off → Host, the day's thread → Chronicler, Sang's decisions and Claude's own calls → Architect, what came out → Builder, what is waiting on Sang → Operator. The Verifier, Product, the Historian and the Cartographer have no section and sit out (they keep their voices). `reads` is kept as each specialty's description on the Roles page; a recap reads only the host role's `## Recap` section, as its style guide.",
   "cast": [
     {
       "id": "host",
@@ -10,7 +10,7 @@
       "reads": {
         "question": "",
         "sources": [],
-        "speaks_when": "always: what the day was, the questions, the sign-off",
+        "speaks_when": "always: the open (the day's shape) and the sign-off",
         "never": "a claim beyond the day's facts"
       }
     },
@@ -24,7 +24,7 @@
         "sources": [
           "commit"
         ],
-        "speaks_when": "something came out today: notes written, commits, pushes, servers (the stories' outputs)",
+        "speaks_when": "something came out: notes written or updated, commits, pushes, servers",
         "never": "whether it's proven, why it was decided, what's next"
       }
     },
@@ -38,7 +38,7 @@
         "sources": [
           "rule"
         ],
-        "speaks_when": "a claim on air has evidence to read",
+        "speaks_when": "never in a recap: the one-script recap has no proof section (#137)",
         "never": "what changed (it cites the Builder's line number); never an open doubt: 'proven by X' or 'not proven yet, the one check is Y'"
       }
     },
@@ -52,7 +52,7 @@
         "sources": [
           "decision"
         ],
-        "speaks_when": "a session took a decision today (Sang's, quoted, or Claude's own)",
+        "speaks_when": "the day had decisions: every one of Sang's (his words, what it led to), then Claude's own calls",
         "never": "code detail, what's owed"
       }
     },
@@ -66,7 +66,7 @@
         "sources": [
           "surface"
         ],
-        "speaks_when": "invited, and something user-visible is in its slice (no story slice today)",
+        "speaks_when": "never in a recap: no section (#137)",
         "never": "internals, proof, next steps"
       }
     },
@@ -80,7 +80,7 @@
         "sources": [
           "owed"
         ],
-        "speaks_when": "invited (--with operator), or something broke today",
+        "speaks_when": "something is still open: what is waiting on Sang",
         "never": "anything already done; on a break, anything but the break and the one act that fixes it"
       }
     },
@@ -108,7 +108,7 @@
         "sources": [
           "history"
         ],
-        "speaks_when": "an earlier record is revisited (no story slice today)",
+        "speaks_when": "never in a recap: no section (#137)",
         "never": "today's decision itself (the Architect's), what the code does"
       }
     },
@@ -123,7 +123,7 @@
         "sources": [
           "timeline"
         ],
-        "speaks_when": "always first in a recap: each session's big picture and what it is doing now",
+        "speaks_when": "always: the day's thread (each session's big picture)",
         "never": "what came out (the Builder's), why it was decided, whether it is proven"
       }
     }

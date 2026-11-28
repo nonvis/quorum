@@ -4,7 +4,7 @@ Deterministic Python tooling: `quorum spend` (token/$ readout from Claude Code
 transcripts), the vault index (`quorum q`, `links`, `mentions`, `repos`, `index`)
 and the per-repo index (`quorum repo q`, `sym`, `repo index`), plus `quorum
 radio <project>` (one project's today on air, told from the day's stories:
-specialties answering one question each from their own slice, a script, an
+one call writes one spoken script, code gives each section its bound voice, an
 MP3), `quorum story <project>` (today's work on a project, told from its Claude
 Code sessions) and Radio Studio (`quorum web start`: a React app over a stdlib
 API on 127.0.0.1).
@@ -26,7 +26,7 @@ What each command does is in `README.md`; the source is the truth.
 - **Zero model calls, except `quorum radio`, `quorum story --refresh` and `quorum overnight`.**
   Every other command is deterministic and costs $0. Radio and Story call the Anthropic Messages
   API through `scripts/model_api.py` (stdlib `urllib`) on Quorum's own key,
-  `~/.config/quorum/anthropic.key` (0600), with a fixed $5/month cap enforced before a request
+  `~/.config/quorum/anthropic.key` (0600), with a fixed $20/month cap enforced before a request
   leaves; never `claude -p` (overnight keeps the `claude` CLI: it is an agent session with tools).
   Never print or log the key. The core (`quorum_cli.py`, `vault_index.py`, `repo_index.py`,
   `spend_readout.py`, `lint.py`) never imports `radio.py`, `story.py`, `model_api.py` or anything
@@ -59,13 +59,16 @@ What each command does is in `README.md`; the source is the truth.
   login item or a self-restarting service.
 - **Roles are the owner's tuning surface.** `radio/roles/<id>.md` is edited from Radio
   Studio's Roles page (each save is a commit); keep them free of vault paths and private
-  facts — the Verifier's owner rules are read from memory at run time, never copied in.
+  facts. A recap reads only `host.md`'s `## Recap` section, as the script's style guide.
 - **Radio voices are bound for life.** `radio/cast.json` gives each specialty
   one Kokoro voice and one pan; never reassign a voice (the lock refuses it),
   never reuse a retired specialty's voice, never change the pinned weights.
-  Each specialty reads only its own slice of the day's stories (`reads.sources`); keep
-  the slices disjoint. A recap's inputs are the stories only: no git log, no note diffs. The Verifier's reads are read-only git/note reads run by
-  the program (`run_read`), never a shell.
+- **A recap is one call (#137).** The day's stories go to ONE schema-constrained call that
+  writes the whole script by section; the program, never the model, assigns each section's
+  voice (`radio.SPEAKER`) and appends, verbatim, any decision of the owner's or open item the
+  script left out. A recap's inputs are the stories only: no git log, no note diffs. Don't
+  bring back the desk panel (questions per specialty, the Verifier's reads, the Operator's
+  invite).
 - **Walls.** A repo is indexed only if it is on the vault's allowlist or has its
   own `.quorum/`; repo content never leaves its repo.
 - **Self-repairing index.** A query refreshes first (stat + re-parse what changed);

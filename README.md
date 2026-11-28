@@ -31,7 +31,7 @@ quorum hook                      # Claude Code UserPromptSubmit hook (stdin JSON
 quorum hook on|off|status
 quorum hook --report [--since <ISO8601>] [--json]
 quorum hook --replay [--sessions N] [--show N] [--json]
-quorum radio <project> [--with operator] [--fake] [--no-voice] [--events]
+quorum radio <project> [--fake] [--no-voice] [--events]
 quorum radio inputs <project>
 quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
 quorum web start [--fake] [--port N] [--no-open] | stop | status | logs [-f] | dev [--fake] | build
@@ -197,85 +197,75 @@ is the owner, so there is no screen or trust gate. It is told from the day's
 - **Stories first.** A recap checks the project's sessions (incremental and
   cheap: only what was written since the last check is sent; a story is made
   where there is none), then reads the stories as they stand.
-- **`radio/cast.json`** (tracked) is the cast: a host and the specialties, the
-  same for every project. Each answers **one question**, from **a slice of the
-  stories no other specialty reads**, with a **never-says** list:
-
-  | Specialty | Its question | Its slice |
-  |---|---|---|
-  | Chronicler | Where do things stand, and where did Sang leave off? | each session's big picture and what it is doing now |
-  | Builder | What actually changed today? | what came out: notes written in the vault, commits, pushes, servers started |
-  | Verifier | Is that actually proven? | the owner's verification rules, and what it reads itself |
-  | Architect | What did we decide today, and what did it cost? | the decisions, each with who decided (the owner, quoted, or Claude on its own) |
-  | Operator | What's waiting on the owner? | the open items |
-
-  Product, the Historian and the Cartographer have no story slice and stay quiet
-  (they keep their voices). Each specialty is bound to **one Kokoro voice and one
-  stereo position for its lifetime**; `radio/voices.lock` records every voice
+- **One script, one call (#137).** After the stories, ONE structured-output
+  call (the Agent tab's model, effort `medium`) turns all of today's stories for
+  the project into the spoken script, in a fixed order: the **open** (the day's
+  shape) → the day's **thread** in a few sentences (with several sessions, the
+  main thread first) → **every decision of the owner's**, in his own words where
+  a quote exists, each with what it led to → **Claude's own calls**, briefly →
+  **what came out**, grouped (notes, commits and pushes, servers; no source
+  code, no file-by-file list) → **what is waiting on the owner** (the open items)
+  → a one-line **sign-off**. Plain spoken English; no hand-overs, no questions
+  to other voices, no talk about the show, no doubt raised; about 2–4 minutes
+  for one session, longer only as a multi-session day needs. Each line comes
+  back as `{section, text, refs}`, `refs` being the ids of the decisions (`D`),
+  outputs (`O`) and open items (`W`) it covers.
+- **The program, not the model,** keeps the shape: the sections in their order,
+  one open line and one sign-off (its own when the model gave none), the day's
+  thread from the stories' big pictures when the model gave none, ids never read
+  aloud, and a sentence that hands over ("let's hear from"), addresses a voice
+  or says something is not proven dropped before air. **Coverage is code's:**
+  any decision of the owner's that no decision line cites, and any open item no
+  waiting line cites, gets its own line in its section, read verbatim (the
+  decision with his quote; "Still open: …"); `script.md` marks those lines.
+- **`radio/cast.json`** (tracked) is the cast, the same for every project. Each
+  section has its voice, assigned by code: the open and the sign-off → **Host**,
+  the thread → **Chronicler**, the owner's decisions and Claude's calls →
+  **Architect**, what came out → **Builder**, what is waiting → **Operator**. The
+  Verifier, Product, the Historian and the Cartographer have no section and sit
+  out (they keep their voices). Each voice is bound to **one Kokoro voice and
+  one stereo position for its lifetime**; `radio/voices.lock` records every voice
   ever held, and the loader refuses a duplicate voice, a voice outside Kokoro's
   English presets, a changed voice for a locked id, and a retired id's voice for
   a new one. Only an owner override changes a voice: an entry in the lock's
   `overrides` naming the id, the voice it replaces and the ruling that made it
   (`QR-n`); the replaced voice stays reserved. A cast edit without one fails.
-- **The episode.** The host opens with the day's shape (sessions, decisions,
-  things that came out: counts, never the news), then asks each question in this
-  order: where things stand → what came out → is it real → what was decided →
-  what's waiting on the owner; then signs off. The host asks the question
-  itself, never the role's name; a specialty whose slice is empty is not asked,
-  and any may pass ("No opinion here"). An answer cites one source id from its
-  slice, says its kind aloud ("I know…", "My guess is…") and is at most 300
-  characters; host questions at most 200; the sign-off is told its limit. A
-  sentence that echoes the prompt is dropped before air. A host question is a
-  question only: a follow-up that restates a claim is re-asked once, then
-  replaced by "<Specialty>, can you say more about that?". A line that calls
-  something unmerged when a merge commit of the day names it is refused and
-  re-asked once, then dropped. One optional follow-up before the Operator, only
-  if the last answer was a sourced one (GR-8). 14 calls at most, the last one
-  the sign-off.
-- **The Verifier** reads before it speaks: one call asks for at most 4
-  read-only reads — `git show` / `log` / `grep` / `branch --contains` in the
-  project's repos (a grep with no match is evidence: "(no matches)"), or a note
-  in its vault folders (no shell; revisions and paths validated; output capped)
-  — the program runs them, and a second call gives the verdict on the Builder's
-  line: "Proven: …" or "Not proven yet. The one check that settles it: …". An
-  open doubt never airs. A *change* is settled by the repository; a *works*
-  claim needs a build, test or walk record in a note. A claim found not proven is
-  put back to its speaker, who confirms, corrects or withdraws; a withdrawal
-  stays on air and the claim is marked withdrawn.
-- **The Operator** is off by default. `--with operator` invites it, last before
-  the sign-off. It joins uninvited only when something broke, read from what the
-  stories say is happening now and still open: a `BROKEN:` marker, or,
-  case-insensitively, a red gate or walk, a service down *with a failure signal*,
-  a balance under its FAIL floor, a deploy rolled back. Then it says only the
-  break and the one act that fixes it.
 - **The model** is the Anthropic Messages API on Quorum's own key (below);
-  `--fake` uses deterministic stand-ins ($0, no key read). If the first call
-  fails nothing is kept. The episode's spend line is its calls' own costs (the
-  recap's and the story check's), from each reply's `usage` at list rates.
+  `--fake` uses model_api's fake with a deterministic script of every section
+  ($0, no key read). If the call fails nothing is kept. The episode's spend
+  line is `recap 1 call $x + story checks n call(s) $y`, from each reply's
+  `usage` at list rates.
 - **The store.** Every episode goes to the per-host store
   `.quorum/radio/<id>/` in this checkout (`QUORUM_RADIO_STORE` overrides; never
-  tracked): `meta.json`, `script.json` (the lines, their sources, the audio
-  timings), `script.md` (the export: the window, the cast with each specialty's
-  status, the script with sources, the Verifier's reads, the program log, the
-  calls and the spend line) and `audio.mp3` (`--no-voice` skips it). The id is
+  tracked): `meta.json`, `script.json` (the lines — each with its section as
+  `kind`, its speaker, its `refs` and their `sources` — and the audio timings),
+  `script.md` (the export: the window, the voices by section, the script by
+  section with what each line covers, the program log, the call and the spend
+  line) and `audio.mp3` (`--no-voice` skips it). The id is
   `YYYYMMDD-HHMMSS-<kind>-<project>` (KST). A new episode is unkept; an unkept
   one is deleted 7 days after it was made, swept whenever the store is listed (no
   timer). Keep makes it permanent; delete is immediate. Nothing goes to the
   vault: the script is exported by hand. `--events` prints one JSON object per
   line (`started`, `line`, `log`, `status`, `done` or `error`) for the web.
-- **Roles.** Each specialty (and the host) has a role file, `radio/roles/<id>.md`:
-  its method, what a good answer looks like, what it never says; the text before
-  the `## Recap` heading plus that section is appended to its prompt ("Your role,
-  as Sang tuned it"). The owner's ☠☠☠ verification rules are read from his memory
-  directory at run time, never copied into the repo.
+  Episodes made before #137 (the desk panel: questions, answers, the Verifier's
+  verdicts, withdrawals) still play and display.
+- **Roles.** A recap reads one role file: the host's, `radio/roles/host.md`, and
+  only its `## Recap` section, appended to the call's instructions as the owner's
+  style guide. The other role files describe their voices on the Roles page and
+  are not read by a recap.
 - **The tuning loop.** In Radio Studio, 👍 / 👎 (with a note) on a recap line is
   kept with the episode (`feedback.json`); the **Roles** page shows each role file
-  beside the votes against it, and Save commits the file to this repo.
+  beside the votes against it, and Save commits the file to this repo. A vote on
+  any line of a one-call script lands on the host's page (the one role that
+  shapes it); an older episode's votes stay with their speakers.
 - **Timings.** Every `--events` line carries `t` (seconds since the start), and
   the episode's meta keeps its phase times (`stories`, `script`, `voice`, `total`).
 
 Brainstorm (one question put to a room of specialties) was removed on
-2026-11-28; git history keeps it.
+2026-11-28; git history keeps it. The desk panel (each specialty answering one
+question from its own slice, the Verifier's evidence reads, the Operator's
+invite and its joining on a break) was removed on 2026-11-28 (#137) for the one
+script.
 
 ## Story
 
@@ -293,8 +283,14 @@ sessions, for an owner who wants the high-level view, not the code.
   quoted verbatim from his prompt — a quote not found there is dropped — or
   Claude on its own) and **what came out**, found by code, not the model: notes
   in the vault the session wrote (that exist now), `git commit -m` subjects (with the sha
-  read off the output), `git push`, servers started. The model only writes an
-  item's plain line when its title would not say what it is.
+  read off the output), `git push`, servers started. The model writes a line
+  for every note the session wrote: what the session changed in it (for a new
+  note, what it is). Without one, only a note the session made (absent at the
+  vault commit before its day began) is told by its summary; an edited note
+  reads "Updated: <title>", never its older summary. Housekeeping notes — a
+  title with "Note Map" or "Repo Catalog", or a summary starting
+  "Auto-generated" — are neither sent nor listed. For other items the model
+  writes a line only when the title would not say what it is.
 - **Incremental.** Each check reads the session file from where the last check
   stopped and sends the story so far plus only the new part, condensed: the
   owner's prompts (system reminders, hook and command output dropped), Claude's
@@ -322,8 +318,8 @@ key is never returned, logged or printed; Radio Studio shows its last 4. Calls
 send no sampling knobs, ask for JSON by schema where the code parses it, and on
 Sonnet 5.5, Opus 5.5 and Fable models enable the server-side refusal fallback; a
 final refusal is an error. Retries: 429 / 5xx / 529, twice, honouring
-`retry-after`. **The cap** is a fixed $5 a month, a hard stop before a request
-leaves: the month's spend plus the request's worst case (its bytes counted as
+`retry-after`. **The cap** is a fixed $20 a month (#138), a hard stop before a
+request leaves: the month's spend plus the request's worst case (its bytes counted as
 input tokens, `max_tokens` as output, at list rates) must fit, or nothing is
 sent. Actual costs from each reply's `usage` go to
 `~/.config/quorum/anthropic-spend.json`. Rates come from `spend_readout`'s table

@@ -118,10 +118,12 @@ USAGE = """usage: quorum <command> [options]
   hook --replay [--sessions N] [--show N] [--json]
                   the newest N (40) vault sessions' prompts through today's
                   matcher, scored by the notes each turn then Read ($0)
-  radio <project> [--with operator] [--fake] [--no-voice]
-                  one project's today (KST) as a spoken recap, told from the day's
-                  stories (checked first) — a script + an MP3 in bound voices, in
-                  the per-host store (.quorum/radio/; unkept ones go after 7 days)
+  radio <project> [--fake] [--no-voice]
+                  one project's today (KST) as a spoken recap: the day's stories
+                  (checked first) told as ONE script in one call — the thread, your
+                  decisions, Claude's calls, what came out, what waits on you — then
+                  an MP3 in bound voices, in the per-host store (.quorum/radio/;
+                  unkept ones go after 7 days)
   story <project> [--refresh] [--session <id>] [--fake] [--json]
                   today's work on a project, told from its Claude Code sessions:
                   big picture, decisions (who decided), what came out; --refresh
@@ -131,7 +133,7 @@ USAGE = """usage: quorum <command> [options]
                   Radio Studio on http://127.0.0.1:4747: Story, Recap, Projects,
                   Roles, Agent (the key, the model, this month's spend)
   radio inputs <project>
-                  today's inputs from the stories, per specialty slice (JSON, $0)
+                  today's inputs from the stories, as the recap reads them (JSON, $0)
   overnight <project> [--dry-run] [--events] | overnight list | overnight score [project]
                   tonight's night of vault work for one project, started by you on
                   the evening of a day spent on it: one Opus session from the vault

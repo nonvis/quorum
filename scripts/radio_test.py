@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for scripts/radio.py — `quorum radio <project>`: the cast file and its
-voice lock, the projects file, today's inputs from the day's stories (never git
-or note diffs), the perspective round (on a fake model) with the Verifier's
-bounded evidence reads, the script and the voice job handed to the sidecar, and
-the CLI (Today only; the stories made first; no `claude` on PATH).
+"""Tests for scripts/radio.py — `quorum radio <project>`: the cast file and its voice lock, the projects
+file, today's inputs from the day's stories (never git or note diffs), the recap as ONE call that writes
+the whole script (#137) with the voices given by section and the coverage guaranteed by code, the script
+and the voice job handed to the sidecar, and the CLI (Today only; the stories made first; no `claude` on
+PATH). The model is a recording transport or model_api's fake: never the network, never the real key.
 Run: python3 scripts/radio_test.py
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -349,7 +351,7 @@ class Fixture:
                                      store_root=self.store_root, transport=story_test.Recording(reply or TOLD))
 
     def inputs(self, project="sidebar"):
-        return radio.gather_stories(project, self.projects(), self.vault, self.memory, [self.home / "nonvis"],
+        return radio.gather_stories(project, self.projects(), self.vault, [self.home / "nonvis"],
                                     now=NOW, store_root=self.store_root, home=self.home)
 
 
@@ -371,393 +373,202 @@ class InputsCase(FixtureCase):
                          ("sidebar", "2026-10-17", 1, 1, True))
         self.assertEqual(inp["since"][:19], "2026-10-16T15:00:00")              # today in KST
         self.assertEqual([o["kind"] for o in inp["outputs"]], ["commit", "push", "note"])
-        self.assertEqual(inp["commits"], [{"repo": "sidebar", "sha": self.fx.sha("sidebar", MERGE), "subject": MERGE}])
-        self.assertEqual(inp["merges"], inp["commits"])
-        self.assertEqual(inp["notes"], [GATE_NOTE])
         self.assertEqual(inp["why"], "1 session(s), 2 decision(s), 3 thing(s) came out")
-        self.assertEqual(len(inp["rules"]), 1)
-
-    def test_recap_sources_hold_no_commit_or_note_diff_input(self):
-        """#136: git and the notes say more happened today than the session did; only the story reaches the recap."""
-        self.fx.tell()
-        src = radio.project_sources(self.fx.inputs())
-        text = "\n".join(s["text"] for s in src)
-        for git_or_notes in ("GIT-ONLY-COMMIT", "old sidebar work", "V1 violence gate candidate", "ZEBRA-NOTE-DIFF",
-                             "BRIEFING-OWED-ROW", "Rooms (Design"):
-            self.assertNotIn(git_or_notes, text)
-        self.assertIn(MERGE, text)                                               # the session's own commit
-        self.assertLessEqual({s["kind"] for s in src}, {"commit", "decision", "timeline", "owed", "rule"})
-        by = {}
-        for s in src:
-            by.setdefault(s["kind"], []).append(s["id"])
-        self.assertEqual(by, {"commit": ["C1", "C2", "C3"], "decision": ["R1", "R2"], "timeline": ["W1"],
-                              "owed": ["O1", "O2"], "rule": ["V1"]})
-        r1 = next(s for s in src if s["id"] == "R1")["text"]
-        self.assertIn('Sang decided, in his words: "put the safety check first"', r1)
-        self.assertIn("Claude decided on its own", next(s for s in src if s["id"] == "R2")["text"])
+        self.assertEqual([t["big_picture"] for t in inp["timeline"]], [TOLD["big_picture"]])
+        self.assertTrue(inp["timeline"][0]["first_prompt"].startswith("put the safety check first"))
+        self.assertEqual([x["text"] for x in inp["open"]], TOLD["open"])
+        for gone in ("repos", "commits", "merges", "breaks", "rules", "notes"):     # the panel's inputs (#137)
+            self.assertNotIn(gone, inp)
 
     def test_no_session_today_is_inactive(self):
         inp = self.fx.inputs("meridian")
-        self.assertEqual((inp["active"], inp["sessions"], radio.project_sources(inp)[:-1]), (False, 0, []))
-
-    def test_breaks_are_read_from_what_the_stories_say_now_and_still_open(self):
-        self.fx.tell(dict(TOLD, open=["the screen e2e walk failed on main", "listen to the radio"]))
-        b = self.fx.inputs()["breaks"]
-        self.assertEqual([(x["signal"], x["where"]) for x in b], [("a red gate or walk", "session 5e551000")])
-
-    def test_find_breaks(self):
-        fb = lambda t: [b["signal"] for b in radio.find_breaks([("x", t)])]
-        self.assertEqual(fb("BROKEN: the screen service is down"), ["marked BROKEN"])
-        self.assertEqual(fb("the gate went red on main"), ["a red gate or walk"])
-        self.assertEqual(fb("c3 operator 2.34 SUI: health FAILs below 5"), ["balance below its FAIL floor"])
-        self.assertEqual(fb("the box is down for the night"), [])                # down, with no failure signal
-        self.assertEqual(fb("a red gate or walk, a service down, a rolled back deploy"), [])   # the rule, not a report
-        self.assertEqual(fb("the `gate failed` example"), [])                     # words in code are examples
+        self.assertEqual((inp["active"], inp["sessions"], inp["decisions"], inp["outputs"]), (False, 0, [], []))
 
 
-# ── the Verifier's evidence reads (QR-10) ──────────────────────────────────
+# ── the recap: one call, the whole script (#137) ───────────────────────────
 
-class EvidenceCase(FixtureCase):
-    def setUp(self):
-        super().setUp()
-        self.fx.tell()
-        self.inp = self.fx.inputs()
+class RecapModel:
+    """The recap's one call: records each request and answers {"lines": …} (a list, or a callable of the request)."""
 
-    def read(self, op):
-        return radio.run_read(op, self.inp, self.fx.vault)
+    def __init__(self, lines=None, status=200):
+        self.lines, self.status = lines, status
+        self.requests = []
 
-    def test_git_show_in_a_project_repo(self):
-        sha = self.fx.sha("sidebar", MERGE)
-        r = self.read({"op": "show", "repo": "sidebar", "rev": sha})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(r["cmd"], "git -C ~/nonvis/sidebar show --stat %s" % sha)
-        self.assertIn("violence gate", r["out"])
-
-    def test_git_log_and_grep_and_a_vault_note(self):
-        r = self.read({"op": "log", "repo": "sidebar-screen", "n": 5})
-        self.assertTrue(r["ok"], r)
-        self.assertIn("V1 violence gate candidate", r["out"])
-        r = self.read({"op": "grep", "repo": "sidebar", "rev": "HEAD", "pattern": "violence"})
-        self.assertTrue(r["ok"], r)
-        r = self.read({"op": "note", "path": GATE_NOTE, "grep": "Tests"})
-        self.assertTrue(r["ok"], r)
-        self.assertIn("31 green", r["out"])
-
-    def test_reads_outside_the_project_are_refused(self):
-        for op in ({"op": "log", "repo": "meridian"},
-                   {"op": "show", "repo": "sidebar", "rev": "--output=/tmp/x"},
-                   {"op": "show", "repo": "sidebar", "rev": "HEAD", "path": "../../etc/passwd"},
-                   {"op": "note", "path": "../outside.md"},
-                   {"op": "note", "path": "01_Projects/Meridian/08 - Briefing — Where Meridian Is (rolling).md"},
-                   {"op": "rm", "repo": "sidebar"}):
-            r = self.read(op)
-            self.assertFalse(r["ok"], op)
-            self.assertIn("refused", r["out"])
-
-    def test_a_grep_with_no_match_is_evidence_not_a_failure(self):
-        r = self.read({"op": "grep", "repo": "sidebar", "rev": "HEAD", "pattern": "kokoro-worker"})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(r["out"], "(no matches)")
-
-    def test_git_branch_contains_and_output_is_bounded(self):
-        sha = self.fx.sha("sidebar", MERGE)
-        r = self.read({"op": "contains", "repo": "sidebar", "rev": sha})
-        self.assertEqual(r["cmd"], "git -C ~/nonvis/sidebar branch --contains %s" % sha)
-        self.assertIn("main", r["out"])
-        self.assertLessEqual(len(self.read({"op": "log", "repo": "sidebar", "n": 500})["out"]), radio.READ_CHARS)
+    def __call__(self, method, url, headers, body, timeout):
+        b = json.loads(body)
+        self.requests.append(b)
+        if self.status != 200:
+            return self.status, {}, b'{"type":"error","error":{"type":"api_error","message":"down"}}'
+        lines = self.lines(b) if callable(self.lines) else self.lines
+        return 200, {}, json.dumps({"model": b["model"], "content": [{"type": "text", "text": json.dumps({"lines": lines})}],
+                                    "stop_reason": "end_turn",
+                                    "usage": {"input_tokens": len(body) // 4, "output_tokens": 400}}).encode()
 
 
-# ── the round ───────────────────────────────────────────────────────────────
+def L(section, text, *refs):
+    return {"section": section, "text": text, "refs": list(refs)}
 
-class Recorder(radio.FakeModel):
-    """The fake model with per-step overrides: {(role, step) | (role, specialty): reply |
-    callable(view) | [one-shot replies…]}; records every call as ((role, key), view)."""
 
-    def __init__(self, overrides=None):
-        super().__init__()
-        self.overrides = overrides or {}
-        self.calls = []
-
-    def __call__(self, role, system, user, view):
-        key = (role, view.get("mode") if role == "host" else view.get("specialty"))
-        self.calls.append((key, view))
-        o = self.overrides.get(key)
-        if isinstance(o, list):
-            o = o.pop(0) if o else None
-        if callable(o):
-            o = o(view)
-        if o is None:
-            return super().__call__(role, system, user, view)
-        return o
+FULL = [L("open", "Sang, here's Sidebar for Saturday, October 17: one session."),
+        L("thread", "A short session on the safety of chat: the gate was wired in, merged and walked."),
+        L("decision", "You put the safety check first, in your words: put the safety check first. It led to the merge.",
+          "D1", "O1"),
+        L("calls", "Claude kept v0.5.0 as the default for now.", "D2"),
+        L("came_out", "One commit merged the gate, it was pushed, and the gate's build log was updated.", "O1", "O2", "O3"),
+        L("waiting", "Listen to the radio, and ship v0.6 as the default.", "W1", "W2"),
+        L("signoff", "That's Sidebar today. Good night.")]
 
 
 def on_air(ep):
     return [l for l in ep["lines"] if l["on_air"]]
 
 
-def speakers(ep):
-    return [l["speaker"] for l in on_air(ep) if l["speaker"] != "host"]
-
-
-class RoundCase(FixtureCase):
+class RecapCase(FixtureCase):
     def setUp(self):
         super().setUp()
         self.cast = radio.load_cast(CAST, LOCK)
         self.fx.tell()
         self.inp = self.fx.inputs()
 
-    def run_ep(self, overrides=None, inp=None, **kw):
-        m = Recorder(overrides)
-        return radio.run_episode(inp or self.inp, self.cast, m, vault=self.fx.vault, memory=self.fx.memory, **kw), m
+    def recap(self, lines=FULL, **kw):
+        m = RecapModel(lines)
+        return radio.run_recap(self.inp, self.cast, transport=m, now=NOW, **kw), m
 
-    def question(self, sid):
-        return next(d for d in self.cast if d["id"] == sid)["reads"]["question"]
+    def test_one_call_writes_the_whole_script(self):
+        before = model_api.spend_month(NOW)["calls"]
+        ep, m = self.recap()
+        self.assertEqual(len(m.requests), 1)                                       # one call per recap
+        self.assertEqual(model_api.spend_month(NOW)["calls"] - before, 1)
+        req = m.requests[0]
+        self.assertEqual(req["model"], model_api.get_model())                     # the Agent's model
+        self.assertEqual(req["output_config"]["effort"], "medium")
+        self.assertEqual(req["max_tokens"], radio.RECAP_MAX_TOKENS)
+        sec = req["output_config"]["format"]["schema"]["properties"]["lines"]["items"]["properties"]["section"]
+        self.assertEqual(sec["enum"], ["open", "thread", "decision", "calls", "came_out", "waiting", "signoff"])
+        self.assertEqual(ep["calls"], {"recap": 1, "total": 1})
+        self.assertGreater(ep["cost_usd"], 0)
+        self.assertEqual([l["kind"] for l in on_air(ep)],
+                         ["open", "thread", "decision", "calls", "came_out", "waiting", "signoff"])
+        self.assertEqual([l["text"] for l in on_air(ep)], [x["text"] for x in FULL])
+        self.assertEqual(ep["appended"], {"decisions": [], "open": []})
+        self.assertEqual(ep["spoke"], ["chronicler", "architect", "builder", "operator"])
 
-    def test_the_order_follows_the_questions_and_the_operator_is_off_by_default(self):
-        """QR-40: the Chronicler opens the recap; the Operator is opt-in."""
-        ep, m = self.run_ep()
-        self.assertEqual(speakers(ep), ["chronicler", "builder", "verifier", "architect"])
-        self.assertEqual(on_air(ep)[0]["kind"], "open")
-        self.assertTrue(on_air(ep)[0]["text"].endswith("Where do things stand, and where did Sang leave off?"))
-        self.assertIn("operator: off", " ".join(ep["log"]))
-        self.assertEqual(on_air(ep)[-1]["kind"], "signoff")
-        self.assertLessEqual(ep["calls"]["total"], 14)
+    def test_each_section_has_its_voice_from_the_cast_never_the_models(self):
+        lines = [dict(x, speaker="verifier", name="Verifier") for x in FULL]        # whatever else the reply says
+        ep, _ = self.recap(lines)
+        self.assertEqual([(l["kind"], l["speaker"]) for l in on_air(ep)],
+                         [("open", "host"), ("thread", "chronicler"), ("decision", "architect"), ("calls", "architect"),
+                          ("came_out", "builder"), ("waiting", "operator"), ("signoff", "host")])
+        job = radio.voice_job(ep, self.cast)
+        by = {d["id"]: d for d in self.cast}
+        self.assertEqual([j["voice"] for j in job["lines"]], [by[l["speaker"]]["voice"] for l in on_air(ep)])
+        self.assertEqual([j["pan"] for j in job["lines"]], [by[l["speaker"]]["pan_value"] for l in on_air(ep)])
+        # A cast without the Operator: the host reads what waits.
+        ep = radio.run_recap(self.inp, [d for d in self.cast if d["id"] != "operator"], transport=RecapModel(FULL), now=NOW)
+        self.assertEqual(next(l["speaker"] for l in ep["lines"] if l["kind"] == "waiting"), "host")
 
-    def test_product_and_the_historian_have_no_story_slice_and_are_not_asked(self):
-        ep, m = self.run_ep(invite=("product",))
-        self.assertNotIn("product", speakers(ep))
-        self.assertNotIn("historian", speakers(ep))
-        self.assertFalse([k for k, _ in m.calls if k[1] in ("product", "historian", "cartographer")])
+    def test_a_missed_decision_of_sangs_and_a_missed_open_item_are_appended_verbatim(self):
+        lines = [L("open", "Sang, here's Sidebar."),
+                 L("thread", "The gate was wired in; you chose it first.", "D1"),   # a thread line does not count
+                 L("came_out", "The gate merged.", "O1"),
+                 L("waiting", "Listen to the radio.", "W1"),
+                 L("signoff", "Good night.")]
+        ep, _ = self.recap(lines)
+        self.assertEqual(ep["appended"], {"decisions": ["D1"], "open": ["W2"]})
+        kinds = [l["kind"] for l in on_air(ep)]
+        self.assertEqual(kinds, ["open", "thread", "decision", "came_out", "waiting", "waiting", "signoff"])
+        d = next(l for l in on_air(ep) if l["kind"] == "decision")
+        self.assertTrue(d["appended"])
+        self.assertEqual(d["speaker"], "architect")
+        self.assertIn("Run the safety check before anything else", d["text"])     # the decision, verbatim
+        self.assertIn('"put the safety check first"', d["text"])                   # and Sang's own words
+        self.assertEqual(d["refs"], ["D1"])
+        w = [l for l in on_air(ep) if l["kind"] == "waiting"][-1]
+        self.assertEqual((w["text"], w["appended"], w["speaker"]), ("Still open: ship v0.6 as default.", True, "operator"))
+        self.assertFalse(any(l["kind"] == "calls" for l in ep["lines"]))           # Claude's calls: no guarantee
+        self.assertTrue(any("coverage" in x and "D1" in x and "W2" in x for x in ep["log"]))
 
-    def test_the_host_asks_the_question_itself_not_the_roles_name(self):
-        ep, m = self.run_ep()
-        lines = on_air(ep)
-        for i, l in enumerate(lines):
-            if l["speaker"] == "host" or i == 0:
-                continue
-            ask = lines[i - 1]
-            self.assertEqual(ask["speaker"], "host")
-            self.assertIn(self.question(l["speaker"]), ask["text"])
-            self.assertNotIn(next(d for d in self.cast if d["id"] == l["speaker"])["name"], ask["text"])
+    def test_the_sections_keep_their_order_one_open_one_sign_off(self):
+        lines = [L("signoff", "Good night."), L("waiting", "Both items wait.", "W1", "W2"), L("signoff", "Again, good night."),
+                 L("decision", "You put the safety check first.", "D1"), L("bogus", "Not a section."),
+                 L("thread", "The gate went in.")]
+        ep, _ = self.recap(lines)
+        self.assertEqual([(l["kind"], l["text"]) for l in on_air(ep)],
+                         [("open", "Sang, here's Sidebar for Saturday, October 17."), ("thread", "The gate went in."),
+                          ("decision", "You put the safety check first."), ("waiting", "Both items wait."),
+                          ("signoff", "Good night.")])
+        self.assertTrue(on_air(ep)[0]["appended"])                                  # the program's own open line
+        # No thread at all: each session's big picture, as the story has it.
+        ep, _ = self.recap([L("decision", "x", "D1"), L("waiting", "y", "W1", "W2")])
+        t = next(l for l in ep["lines"] if l["kind"] == "thread")
+        self.assertEqual((t["text"], t["appended"]), (TOLD["big_picture"], True))
+        self.assertEqual(ep["lines"][-1]["kind"], "signoff")
+        # An empty reply still airs every decision of Sang's and every open item.
+        ep, _ = self.recap([])
+        self.assertEqual(ep["appended"], {"decisions": ["D1"], "open": ["W1", "W2"]})
 
-    def test_the_host_opens_with_the_shape_of_the_day_never_the_news(self):
-        """QR-15 R3: the counts; no commit subjects, no note titles."""
-        ep, m = self.run_ep()
-        k, view = m.calls[0]
-        self.assertEqual(k, ("host", "open"))
-        self.assertEqual(view["day"], {"sessions": 1, "decisions": 2, "outputs": 3,
-                                       "why": "1 session(s), 2 decision(s), 3 thing(s) came out"})
-        self.assertTrue(on_air(ep)[0]["text"].startswith("Today on Sidebar: 1 session(s), 2 decision(s)"))
+    def test_no_hand_over_no_doubt_no_id_reaches_the_air(self):
+        lines = [L("open", "Sang, here's Sidebar. Let's hear from the specialists."),
+                 L("thread", "The gate moved first (D1). Builder, what changed today? It was merged [O1]."),
+                 L("came_out", "One commit merged the gate. That is not proven yet.", "O1"),
+                 L("decision", "You put the safety check first.", "D1"), L("waiting", "Both wait.", "W1", "W2"),
+                 L("signoff", "Over to you, Builder. Good night.")]
+        ep, _ = self.recap(lines)
+        said = [l["text"] for l in on_air(ep)]
+        self.assertEqual(said[:3], ["Sang, here's Sidebar.", "The gate moved first. It was merged.", "You put the safety check first."])
+        self.assertIn("One commit merged the gate.", said)
+        self.assertEqual(said[-1], "Good night.")
+        self.assertTrue(any("dropped" in x and "Let's hear" in x for x in ep["log"]))
 
-    def test_each_specialty_is_given_only_its_slice(self):
-        ep, m = self.run_ep(with_operator=True)
-        seen = set()
-        for (role, sid), view in m.calls:
-            if role != "desk":
-                continue
-            seen.add(sid)
-            kinds = {x["kind"] for x in view["sources"]}
-            allowed = set(next(d for d in self.cast if d["id"] == sid)["reads"]["sources"]) | {"evidence"}
-            self.assertLessEqual(kinds, allowed, sid)
-        self.assertEqual(seen, {"chronicler", "builder", "verifier", "architect", "operator"})
+    def test_the_prompt_is_the_stories_and_the_hosts_recap_section_only(self):
+        roles = Path(self.tmp.name) / "roles"
+        roles.mkdir()
+        (roles / "host.md").write_text("# Host\n\nHOST-BODY-NOT-READ\n\n## Recap\n- HOST-RECAP-STYLE: lead with the decisions.\n")
+        (roles / "builder.md").write_text("# Builder\n\nBUILDER-ROLE-NOT-READ\n\n## Recap\n- BUILDER-RECAP-NOT-READ\n")
+        ep, m = self.recap(roles_dir=roles)
+        system, user = m.requests[0]["system"], m.requests[0]["messages"][0]["content"]
+        self.assertIn("HOST-RECAP-STYLE: lead with the decisions.", system)
+        for not_read in ("HOST-BODY-NOT-READ", "BUILDER-ROLE-NOT-READ", "BUILDER-RECAP-NOT-READ"):
+            self.assertNotIn(not_read, system + user)
+        self.assertIn('D1. [09:30 KST] Run the safety check before anything else His words: "put the safety check first"', user)
+        self.assertIn("D2. [09:55 KST] Keep v0.5.0 as the default for now", user)
+        self.assertIn("W2. ship v0.6 as default", user)
+        self.assertIn(TOLD["big_picture"], user)
+        self.assertIn("[commit in sidebar] %s" % MERGE, user)
+        self.assertIn('[note "Sidebar/57 - The Violence Gate Wired In (Build Log, 2026-10-17)", edited today] updated', user)
+        # #136: git and the notes say more happened today than the session did; only the story reaches the recap.
+        for git_or_notes in ("GIT-ONLY-COMMIT", "old sidebar work", "V1 violence gate candidate", "ZEBRA-NOTE-DIFF",
+                             "BRIEFING-OWED-ROW", "Rooms (Design", "31 green", "TESTED"):
+            self.assertNotIn(git_or_notes, system + user)
+        self.assertEqual(radio.recap_style(Path(self.tmp.name) / "nowhere"), "")
 
-    def test_operator_with_invites_it_last_before_the_sign_off(self):
-        ep, m = self.run_ep(with_operator=True)
-        self.assertEqual(speakers(ep)[-1], "operator")
-        self.assertEqual(on_air(ep)[-1]["kind"], "signoff")
-        _, view = [c for c in m.calls if c[0] == ("desk", "operator")][0]
-        self.assertEqual([x["text"] for x in view["sources"]],
-                         ["still open (session 5e551000): listen to the radio", "still open (session 5e551000): ship v0.6 as default"])
-        self.assertFalse(view["on_break"])
+    def test_the_lines_carry_what_the_player_the_script_view_and_the_voice_read(self):
+        ep, _ = self.recap()
+        for l in ep["lines"]:
+            self.assertLessEqual({"i", "speaker", "kind", "text", "on_air", "label", "about", "source", "sources", "refs",
+                                  "appended", "reason"}, set(l))
+            self.assertEqual(l["i"], ep["lines"].index(l))
+        d = next(l for l in ep["lines"] if l["kind"] == "decision")
+        self.assertEqual([(s["id"], s["kind"]) for s in d["sources"]], [("D1", "decision"), ("O1", "output")])
+        self.assertEqual(d["sources"][0]["text"], "Run the safety check before anything else")
+        self.assertEqual((ep["v"], ep["format"]), (6, "script"))
 
-    def test_operator_joins_uninvited_on_a_break_and_says_only_the_break(self):
-        self.fx.tell(dict(TOLD, open=["c3 operator 2.34 SUI: health FAILs below 5", "listen to the radio"]))
-        ep, m = self.run_ep(inp=self.fx.inputs())
-        self.assertEqual(speakers(ep)[-1], "operator")
-        self.assertIn("operator joins: balance below its FAIL floor", " ".join(ep["log"]))
-        _, view = [c for c in m.calls if c[0] == ("desk", "operator")][0]
-        self.assertTrue(view["on_break"])
-        texts = [x["text"] for x in view["sources"]]
-        self.assertEqual(len(texts), 1)
-        self.assertIn("2.34 SUI", texts[0])
-        self.assertNotIn("listen", " ".join(texts))
+    def test_the_fake_tells_every_section_at_zero_cost(self):
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        ep = radio.run_recap(self.inp, self.cast, now=NOW)
+        self.assertEqual([l["kind"] for l in ep["lines"]],
+                         ["open", "thread", "decision", "calls", "came_out", "waiting", "waiting", "signoff"])
+        self.assertEqual((ep["cost_usd"], ep["appended"]), (0.0, {"decisions": [], "open": []}))
 
-    def test_a_specialty_with_an_empty_slice_is_not_asked(self):
-        ep, m = self.run_ep(inp=dict(self.inp, decisions=[]))
-        self.assertNotIn("architect", speakers(ep))
-        self.assertNotIn(("desk", "architect"), [k for k, _ in m.calls])
-
-    def test_no_opinion_here_is_free_and_normal(self):
-        ep, m = self.run_ep({("desk", "architect"): J({"pass": True})})
-        a = [l for l in on_air(ep) if l["speaker"] == "architect"]
-        self.assertEqual([(l["kind"], l["text"]) for l in a], [("pass", "No opinion here.")])
-
-    def test_the_cap_holds_and_the_last_call_is_the_sign_off(self):
-        for cap in (14, 6, 4, 3):
-            ep, m = self.run_ep(cap=cap, with_operator=True)
-            self.assertLessEqual(ep["calls"]["total"], cap)
-            self.assertEqual(m.calls[-1][0], ("host", "signoff"))
-
-    def test_limits_answers_300_questions_200_signoff_told_its_limit(self):
-        long = "The gate merged on main. " + "It also did many other things along the way. " * 12
-        ep, m = self.run_ep({("desk", "builder"): J({"answer": long, "label": "grounded", "source": "C1"}),
-                             ("host", "signoff"): J({"say": "Good night, Sang. " * 60})})
-        b = [l for l in on_air(ep) if l["speaker"] == "builder"][0]
-        self.assertLessEqual(len(b["text"]), 300)
-        self.assertTrue(b["text"].endswith("."))
-        for l in on_air(ep):
-            if l["speaker"] == "host" and l["kind"] in ("ask", "repeat"):
-                self.assertLessEqual(len(l["text"]), 200, l["text"])
-        self.assertLessEqual(len(on_air(ep)[-1]["text"]), 480)
-        sv = [v for k, v in m.calls if k == ("host", "signoff")][0]
-        self.assertEqual(sv["limit"], radio.SIGNOFF_CHARS)
-
-    def test_r2_no_prompt_echoes_on_air(self):
-        ep, m = self.run_ep({("desk", "builder"): J({"answer": "I know the gate merged. That's not on air yet.",
-                                                     "label": "grounded", "source": "C1"}),
-                             ("desk", "verifier"): lambda v: J({"verdict": "proven", "answer": "Yes. The run is in the log.",
-                                                                "source": "E1"})})
-        b = [l for l in on_air(ep) if l["speaker"] == "builder"][0]
-        self.assertEqual(b["text"], "I know the gate merged.")
-        v = [l for l in on_air(ep) if l["speaker"] == "verifier"][0]
-        self.assertEqual(v["text"], "Proven: the run is in the log.")
-
-    def test_r6_one_optional_follow_up_before_the_operator(self):
-        fu = J({"action": "ask", "to": "builder", "question": "Which part of that was hardest?", "reason": "unsaid"})
-        ep, m = self.run_ep({("host", "followup"): fu, ("desk", "builder"): [None, J({
-            "answer": "My guess is the screen wiring.", "label": "inferred", "source": "C2"})]}, with_operator=True)
-        self.assertEqual(speakers(ep)[-2:], ["builder", "operator"])
-        self.assertEqual(len([k for k, _ in m.calls if k == ("host", "followup")]), 1)
-        self.assertEqual([l["text"] for l in on_air(ep) if l["kind"] == "followup"], ["Which part of that was hardest?"])
-
-    def test_a_follow_up_goes_to_the_specialty_it_names(self):
-        fu = J({"action": "ask", "to": "architect", "question": "Builder, which change carries the most risk?", "reason": "x"})
-        ep, m = self.run_ep({("host", "followup"): fu, ("desk", "builder"): [None, J({
-            "answer": "My guess is the merge.", "label": "inferred", "source": "C2"})]})
-        i = next(l["i"] for l in on_air(ep) if l["kind"] == "followup")
-        self.assertEqual([l for l in on_air(ep) if l["i"] > i][0]["speaker"], "builder")
-
-    def test_a_follow_up_naming_someone_not_on_air_is_readdressed(self):
-        fu = J({"action": "ask", "to": "architect", "question": "Product, what one measurement would settle it?", "reason": "x"})
-        ep, m = self.run_ep({("host", "followup"): fu})
-        ask = next(l for l in on_air(ep) if l["kind"] == "followup")
-        self.assertEqual(ask["text"], "Architect, what one measurement would settle it?")
-
-    def test_r6_no_follow_up_after_a_pass_and_the_host_may_decline(self):
-        ep, m = self.run_ep({("desk", "architect"): J({"pass": True})})
-        self.assertNotIn(("host", "followup"), [k for k, _ in m.calls])
-        self.assertIn("GR-8", " ".join(ep["log"]))
-        ep, m = self.run_ep()
-        self.assertEqual(len([k for k, _ in m.calls if k == ("host", "followup")]), 1)
-        self.assertFalse([l for l in ep["lines"] if l["kind"] == "followup"])
-
-    def test_an_answer_without_a_resolvable_source_is_a_pass(self):
-        ep, m = self.run_ep({("desk", "builder"): J({"answer": "Things.", "label": "grounded", "source": "Z9"})})
-        self.assertEqual([l["kind"] for l in ep["lines"] if l["speaker"] == "builder"], ["pass"])
-
-    def test_spoken_labels(self):
-        self.assertTrue(radio.with_label("The gate merged.", "grounded").startswith("I know"))
-        self.assertTrue(radio.with_label("It slips.", "inferred").lower().startswith("my guess"))
-        self.assertTrue(radio.with_label("It merged.", "borrowed", "builder").startswith("The Builder says"))
-
-    def test_the_first_failed_call_aborts_the_episode(self):
-        def boom(role, system, user, view):
-            raise radio.ModelError("the key was refused (401)")
+    def test_a_failed_call_is_raised(self):
         with self.assertRaises(radio.ModelError):
-            radio.run_episode(self.inp, self.cast, boom, vault=self.fx.vault, memory=self.fx.memory)
+            radio.run_recap(self.inp, self.cast, transport=RecapModel(FULL, status=500), now=NOW)
 
-    # ── the Verifier (QR-10) ──
-
-    def test_the_verifier_reads_before_it_speaks_and_cites_the_builders_line(self):
-        ep, m = self.run_ep()
-        keys = [k for k, _ in m.calls]
-        i = keys.index(("verify", "verifier"))
-        self.assertEqual(keys[i + 1], ("desk", "verifier"))
-        v = [l for l in on_air(ep) if l["speaker"] == "verifier"][0]
-        b = [l for l in on_air(ep) if l["speaker"] == "builder"][0]
-        self.assertEqual(v["about"], b["i"])
-        self.assertEqual(v["evidence"][0]["cmd"], "git -C ~/nonvis/sidebar show --stat %s" % self.fx.sha("sidebar", MERGE))
-        self.assertTrue(v["text"].startswith("Proven"), v["text"])
-        ask = on_air(ep)[on_air(ep).index(v) - 1]
-        self.assertEqual(ask["text"], self.question("verifier"))
-        self.assertEqual(ask["about"], b["i"])
-        _, rv = [c for c in m.calls if c[0] == ("verify", "verifier")][0]
-        self.assertEqual(rv["notes"], [GATE_NOTE])
-
-    def test_not_proven_names_the_one_check_or_is_not_aired(self):
-        ep, m = self.run_ep({("desk", "verifier"): J({"verdict": "not_proven", "answer": "the merge shows no test run.",
-                                                       "check": "run the screen e2e on the merge", "source": "E1"})})
-        v = [l for l in on_air(ep) if l["speaker"] == "verifier"][0]
-        self.assertTrue(v["text"].startswith("Not proven yet"), v["text"])
-        self.assertIn("run the screen e2e on the merge", v["text"])
-        ep, m = self.run_ep({("desk", "verifier"): J({"verdict": "not_proven", "answer": "I doubt it.", "source": "E1"})})
-        self.assertEqual([l["kind"] for l in ep["lines"] if l["speaker"] == "verifier"], ["pass"])
-
-    def test_a_verifier_that_read_nothing_does_not_speak_and_reads_are_bounded(self):
-        ep, m = self.run_ep({("verify", "verifier"): J({"reads": []})})
-        self.assertEqual([l["kind"] for l in ep["lines"] if l["speaker"] == "verifier"], ["pass"])
-        self.assertNotIn(("desk", "verifier"), [k for k, _ in m.calls])
-        ep, m = self.run_ep({("verify", "verifier"): J({"reads": [{"op": "log", "repo": "sidebar", "n": 3}] * 9})})
-        self.assertEqual(len([l for l in ep["lines"] if l["speaker"] == "verifier"][0]["evidence"]), radio.MAX_READS)
-
-    def test_r2_a_works_claim_needs_a_run_record_not_repository_evidence(self):
-        works = J({"answer": "I know the gate walk passes now.", "label": "grounded", "source": "C1"})
-        ep, m = self.run_ep({("desk", "builder"): works,
-                             ("desk", "verifier"): J({"verdict": "proven", "answer": "the commit is on main.", "source": "E1"})})
-        self.assertEqual([l for l in ep["lines"] if l["speaker"] == "verifier"][0]["kind"], "pass")
-        self.assertIn("needs a run record", " ".join(ep["log"]))
-        ep, m = self.run_ep({("desk", "builder"): works,
-                             ("verify", "verifier"): J({"reads": [{"op": "note", "path": GATE_NOTE, "grep": "Tests"}]}),
-                             ("desk", "verifier"): J({"verdict": "proven", "answer": "the build log shows 31 green.", "source": "E1"})})
-        v = [l for l in on_air(ep) if l["speaker"] == "verifier"][0]
-        self.assertEqual(v["claim_kind"], "works")
-        self.assertTrue(v["text"].startswith("Proven"), v["text"])
-
-    def test_a_not_proven_claim_is_put_back_and_its_withdrawal_stays_on_air(self):
-        ep, m = self.run_ep({("desk", "verifier"): J({"verdict": "not_proven", "answer": "no run shown.",
-                                                       "check": "run it", "source": "E1"}),
-                             ("confirm", "builder"): J({"verdict": "withdraw", "say": ""})})
-        b = [l for l in ep["lines"] if l["speaker"] == "builder"]
-        self.assertTrue(b[0]["on_air"] and b[0]["withdrawn"])
-        kinds = [(l["speaker"], l["kind"]) for l in on_air(ep)]
-        i = kinds.index(("host", "repeat"))
-        self.assertEqual((kinds[i - 1], kinds[i + 1]), (("verifier", "answer"), ("builder", "withdraw")))
-        self.assertEqual(ep["withdrawn"], [b[0]["i"]])
-        ep, m = self.run_ep()
-        self.assertFalse([l for l in ep["lines"] if l["kind"] == "repeat"])          # a proven claim is never put back
-
-    # ── QR7-1 / QR7-2 ──
-
-    def test_a_host_question_is_a_question_only(self):
-        ok = radio.host_question_ok
-        for q in ("Is that actually proven?", "Architect, what did it cost?", "And Builder, which part was hardest?"):
-            self.assertTrue(ok(q), q)
-        for q in ("The README says it is built. Was that walk done today?", "So the gate merged?", "Good."):
-            self.assertFalse(ok(q), q)
-        for d in self.cast:
-            if d["id"] != "host" and d["recap"] and d["reads"]["question"]:
-                self.assertTrue(ok(d["reads"]["question"]), d["id"])
-
-    def test_a_restating_follow_up_is_re_asked_once_then_templated(self):
-        bad = J({"action": "ask", "to": "architect", "question": "The README says it is walked. Was that today?"})
-        good = J({"action": "ask", "to": "architect", "question": "Architect, when was that decided?"})
-        ep, m = self.run_ep({("host", "followup"): [bad, good]})
-        fus = [v for k, v in m.calls if k == ("host", "followup")]
-        self.assertEqual(len(fus), 2)
-        self.assertIn("restate", fus[1]["retry"])
-        self.assertEqual([l["text"] for l in on_air(ep) if l["kind"] == "followup"], ["Architect, when was that decided?"])
-        ep, m = self.run_ep({("host", "followup"): [bad, bad]})
-        self.assertEqual([l["text"] for l in on_air(ep) if l["kind"] == "followup"], ["Architect, can you say more about that?"])
-
-    def test_an_unmerged_claim_about_a_merged_thing_is_refused_and_re_asked_once(self):
-        wrong = J({"answer": "I know the violence gate is only a candidate release, unmerged.", "label": "grounded", "source": "C1"})
-        right = J({"answer": "I know the violence gate is now part of the screen.", "label": "grounded", "source": "C1"})
-        ep, m = self.run_ep({("desk", "builder"): [wrong, right]})
-        calls = [v for k, v in m.calls if k == ("desk", "builder")]
-        self.assertEqual(len(calls), 2)
-        self.assertIn(MERGE, calls[1]["retry"])
-        self.assertEqual([l["text"] for l in on_air(ep) if l["speaker"] == "builder"],
-                         ["I know the violence gate is now part of the screen."])
+    def test_the_panel_is_gone(self):
+        """#137: the desk Q&A loop, the Verifier's reads, the uninvited Operator, the slices and the invite."""
+        for gone in ("run_episode", "run_read", "find_breaks", "project_sources", "sources_for_specialty", "FakeModel",
+                     "ApiModel", "RECAP_OPT_IN", "verification_rules", "host_question_ok", "with_label"):
+            self.assertFalse(hasattr(radio, gone), gone)
 
 
 class NoteAndVoiceCase(FixtureCase):
@@ -766,40 +577,33 @@ class NoteAndVoiceCase(FixtureCase):
         self.cast = radio.load_cast(CAST, LOCK)
         self.fx.tell()
         self.inp = self.fx.inputs()
-        self.ep = radio.run_episode(self.inp, self.cast, radio.FakeModel(), vault=self.fx.vault, memory=self.fx.memory)
+        lines = [x for x in FULL if x["section"] != "waiting"] + [L("waiting", "Listen to the radio.", "W1")]
+        self.ep = radio.run_recap(self.inp, self.cast, transport=RecapModel(lines), now=NOW)
 
     def test_the_script_is_markdown_ready_to_paste(self):
-        """QR-19: script.md is the export: frontmatter, the cast, one line per speaker turn with its source."""
+        """QR-19: script.md is the export: frontmatter, the voices, the script by section with what each line covers."""
         t = radio.script_md(self.ep, self.cast, {"kind": "recap", "title": "Sidebar (2026-10-17)",
-                                                 "created": "2026-10-17T05:00:00Z"})
+                                                 "created": "2026-10-17T05:00:00Z"}, spend="spend: $0.01 = …")
         fm = t.split("---")[1]
         for k in ('title: "Sidebar (2026-10-17)"', "date: 2026-10-17", "tags: [quorum, radio, recap, sidebar]", "summary:"):
             self.assertIn(k, fm)
-        self.assertIn("calls: %d of 14" % self.ep["calls"]["total"], t)
+        self.assertIn("calls: 1 (the script, one call, effort medium)", t)
         self.assertIn("inputs: the day's stories (1 of 1 session(s) told; no git log, no note diffs)", t)
+        self.assertIn("the script left out W2; the program appended them verbatim", t)
         self.assertIn("## Script", t)
-        self.assertIn("## Verifier reads", t)
-        self.assertNotIn("brainstorm", t.lower())
+        for h in ("### The day's thread", "### Your decisions", "### Claude's own calls", "### What came out", "### Waiting on you"):
+            self.assertIn(h, t)
+        self.assertIn("added by the program (the script left it out)", t)
+        self.assertIn("D1 · O1", t)
+        self.assertIn("- spend: $0.01", t)
         for l in self.ep["lines"]:
-            if l["on_air"]:
-                self.assertIn(l["text"], t)
-                self.assertIn(radio.voice_of(self.cast, l["speaker"]), t)
+            self.assertIn(l["text"], t)
+            self.assertIn(radio.voice_of(self.cast, l["speaker"]), t)
 
-    def test_an_on_line_callback_sees_each_line_as_it_lands(self):
+    def test_an_on_line_callback_sees_each_line(self):
         seen = []
-        ep = radio.run_episode(self.inp, self.cast, radio.FakeModel(), vault=self.fx.vault, memory=self.fx.memory,
-                               on_line=seen.append)
+        ep = radio.run_recap(self.inp, self.cast, transport=RecapModel(FULL), now=NOW, on_line=seen.append)
         self.assertEqual([l["i"] for l in seen], [l["i"] for l in ep["lines"]])
-
-    def test_the_voice_job_binds_each_line_to_its_speakers_voice_and_pan(self):
-        job = radio.voice_job(self.ep, self.cast)
-        on = [l for l in self.ep["lines"] if l["on_air"]]
-        self.assertEqual(len(job["lines"]), len(on))
-        by = {d["id"]: d for d in self.cast}
-        for j, l in zip(job["lines"], on):
-            self.assertEqual(j["voice"], by[l["speaker"]]["voice"])
-            self.assertEqual(j["pan"], by[l["speaker"]]["pan_value"])
-            self.assertGreater(j["pause"], 0)
 
     def test_the_voice_job_speaks_no_symbols(self):
         ep = {"lines": [{"i": 0, "speaker": "host", "kind": "open", "text": "Good ☠☠☠ evening ⭐ ✅ — all.",
@@ -808,12 +612,14 @@ class NoteAndVoiceCase(FixtureCase):
 
     def test_pauses_come_from_structure(self):
         P = radio.pause_before
-        q = {"speaker": "host", "kind": "ask", "text": "What moved?"}
-        a = {"speaker": "builder", "kind": "answer", "text": "x"}
+        a = {"speaker": "architect", "kind": "decision", "text": "x"}
+        c = {"speaker": "architect", "kind": "calls", "text": "y"}
         s = {"speaker": "host", "kind": "signoff", "text": "Good night."}
-        self.assertGreater(P(q, a), P(a, {"speaker": "architect", "kind": "answer", "text": "y"}))
-        self.assertGreater(P(a, s), P(q, a))
-        self.assertEqual(P(None, q), radio.PAUSES["lead"] * radio.NIGHT_STRETCH)
+        self.assertGreater(P(a, c), P(a, dict(a, text="z")))                   # a new section, a longer gap
+        self.assertGreater(P(c, s), P(a, c))
+        self.assertEqual(P(None, a), radio.PAUSES["lead"] * radio.NIGHT_STRETCH)
+        old = {"speaker": "host", "kind": "ask", "text": "What moved?"}            # an older episode still voices
+        self.assertGreater(P(old, {"speaker": "builder", "kind": "answer", "text": "x"}), P(a, c))
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("ffmpeg") and shutil.which("ffprobe"),
                          "node + ffmpeg needed")
@@ -839,20 +645,6 @@ class NoteAndVoiceCase(FixtureCase):
         self.assertIn("af_sky", p.stderr + p.stdout)
 
 
-class ApiModelCase(FixtureCase):
-    def test_the_api_model_keeps_its_calls_cost(self):
-        t = story_test.Recording({})
-        m = radio.ApiModel(transport=lambda *a: (200, {}, json.dumps({
-            "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "{\"say\": \"hi\"}"}], "stop_reason": "end_turn",
-            "usage": {"input_tokens": 1000, "output_tokens": 100}}).encode()))
-        self.assertEqual(m("host", "s", "u", {}), "{\"say\": \"hi\"}")
-        m("host", "s", "u", {})
-        self.assertEqual(m.calls, 2)
-        self.assertAlmostEqual(m.cost, 2 * (1000 * 2 + 100 * 10) / 1e6)
-        self.assertEqual(m.model, "claude-sonnet-5-5")
-        del t
-
-
 class CliCase(FixtureCase):
     def cli(self, *args, path=None):
         env = dict(os.environ)
@@ -875,14 +667,45 @@ class CliCase(FixtureCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue((self.fx.store_root / "stories" / "5e551000-0000-0000-0000-0000000000aa.json").exists())
         [m] = self.episodes()
-        self.assertEqual((m["kind"], m["project"], m["title"], m["status"], m["kept"]),
-                         ("recap", "sidebar", "Sidebar (2026-10-17)", "unvoiced", False))
+        self.assertEqual((m["kind"], m["project"], m["title"], m["status"], m["kept"], m["calls"]),
+                         ("recap", "sidebar", "Sidebar (2026-10-17)", "unvoiced", False, 1))
+        self.assertEqual(m["spend"], "spend: $0.0000 = recap 1 call $0.0000 + story checks 1 call(s) $0.0000 "
+                                     "(the fake model: nothing was sent)")
+        self.assertNotIn("with", m)
         self.assertIn(m["id"], p.stdout)
         md = self.fx.store.script_md(m["id"])
-        self.assertIn("Builder", md)
+        for name in ("Chronicler", "Architect", "Builder", "Operator"):
+            self.assertIn(name, md)
         self.assertIn("1 of 1 session(s) told", md)
         self.assertIn("stories: checking 1 session(s) of sidebar first", p.stderr)
         self.assertFalse((self.fx.config / "anthropic-spend.json").exists())        # the fake spends nothing
+
+    def test_one_model_call_per_recap(self):
+        """The story checks it needs, then exactly one call for the script (counted at model_api's door)."""
+        env = self.fx.env()
+        keep = {k: os.environ.get(k) for k in env}
+        calls, real = [], model_api.call
+
+        def counting(*a, **kw):
+            calls.append(kw.get("purpose"))
+            return real(*a, **kw)
+        os.environ.update(env)
+        model_api.call = counting
+        quiet = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+                self.assertEqual(radio.main(["sidebar", "--fake", "--no-voice"]), 0)
+                self.assertEqual(calls, ["story", "recap"])
+                calls.clear()
+                self.assertEqual(radio.main(["sidebar", "--fake", "--no-voice"]), 0)    # the stories are up to date
+                self.assertEqual(calls, ["recap"])
+        finally:
+            model_api.call = real
+            for k, v in keep.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_events_stream_each_line_then_done(self):
         p = self.cli("sidebar", "--fake", "--no-voice", "--events")
@@ -891,8 +714,12 @@ class CliCase(FixtureCase):
         self.assertEqual((ev[0]["event"], ev[0]["kind"]), ("started", "recap"))
         self.assertEqual(ev[-1]["event"], "done")
         self.assertEqual(ev[-1]["id"], ev[0]["id"])
-        lines = [e for e in ev if e["event"] == "line"]
-        self.assertEqual(lines[0]["line"]["speaker"], "host")
+        lines = [e["line"] for e in ev if e["event"] == "line"]
+        self.assertEqual([(lines[0]["speaker"], lines[0]["kind"]), (lines[-1]["speaker"], lines[-1]["kind"])],
+                         [("host", "open"), ("host", "signoff")])
+        # The fake story holds one decision of Sang's and none of Claude's: every section but Claude's calls.
+        self.assertEqual({l["kind"] for l in lines}, set(radio.SECTIONS) - {"calls"})
+        self.assertTrue(all({"refs", "sources", "appended"} <= set(l) for l in lines))
         self.assertFalse([e for e in ev if e["event"] == "room"])
         ts = [e["t"] for e in ev]
         self.assertEqual(ts, sorted(ts))
@@ -921,11 +748,12 @@ class CliCase(FixtureCase):
         o = json.loads(p.stdout)
         self.assertEqual((o["project"], o["since"][:19], o["told"]), ("sidebar", "2026-10-16T15:00:00", 1))
 
-    def test_with_operator_and_an_unknown_with(self):
+    def test_the_operator_invite_is_gone(self):
+        """#137: what waits on Sang is always in the script."""
         p = self.cli("sidebar", "--fake", "--no-voice", "--with", "operator")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("| Operator | `am_puck` |", self.fx.store.script_md(self.episodes()[0]["id"]).split("## Script")[0])
-        self.assertEqual(self.cli("sidebar", "--fake", "--no-voice", "--with", "builder").returncode, 2)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("--with was removed", p.stderr)
+        self.assertEqual(self.episodes(), [])
 
     def test_today_only(self):
         for args in (["sidebar", "week"], ["sidebar", "yesterday"], ["sidebar", "2026-10-15"],
@@ -947,11 +775,22 @@ class CliCase(FixtureCase):
         self.assertIn("sidebar", p.stderr)
 
 
-class SpokenIdCase(unittest.TestCase):
-    def test_a_cited_source_id_is_never_read_aloud(self):
-        s = radio.strip_echoes("I know the API serves audio with Range (C2). So the smallest slice is one file (R1, E3).")
-        self.assertEqual(s, "I know the API serves audio with Range. So the smallest slice is one file.")
-        self.assertEqual(radio.strip_echoes("Line one (the opener) stays."), "Line one (the opener) stays.")
+class SpokenCase(unittest.TestCase):
+    def test_an_id_is_never_read_aloud_and_a_hand_over_never_airs(self):
+        dropped = []
+        self.assertEqual(radio.spoken("The gate moved (D1, O3). It merged [O1]. Let's hear from the Builder.", dropped),
+                         "The gate moved. It merged.")
+        self.assertEqual(dropped, ["Let's hear from the Builder."])
+        self.assertEqual(radio.spoken("Line one (the opener) stays. P14 waits on **you**."),
+                         "Line one (the opener) stays. P14 waits on you.")
+        self.assertEqual(radio.spoken("Architect, over to you."), "")
+
+    def test_the_verbatim_lines(self):
+        self.assertEqual(radio.decision_line({"text": "No editor", "quote": "we don't need editor"}),
+                         'You decided: No editor. In your words: "we don\'t need editor".')
+        self.assertEqual(radio.decision_line({"text": "Desk first.", "quote": None}), "You decided: Desk first.")
+        self.assertEqual(radio.open_line({"text": "Sang walks the Domain tab."}), "Still open: Sang walks the Domain tab.")
+        self.assertEqual(radio.spoken_day("2026-11-28"), "Saturday, November 28")
 
 
 class WallCase(unittest.TestCase):

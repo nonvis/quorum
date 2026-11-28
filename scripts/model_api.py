@@ -15,8 +15,9 @@ its real cost (from `usage`) goes to the ledger. Rates come from
 spend_readout's table: one rate table in the repo.
 
 QUORUM_MODEL_FAKE=1 (or an injected transport) answers without a network:
-deterministic canned replies, schema-shaped JSON when a schema is given, $0, no
-key read, no ledger written. The key never appears in a reply, an error or a log.
+deterministic canned replies, schema-shaped JSON when a schema is given (or the
+caller's own `fake_reply`), $0, no key read, no ledger written. The key never
+appears in a reply, an error or a log.
 """
 import fcntl
 import json
@@ -34,7 +35,7 @@ import spend_readout
 API = "https://api.anthropic.com"
 VERSION = "2026-10-21"
 DEFAULT_MODEL = "claude-sonnet-5-5"
-MONTHLY_CAP_USD = 5.0
+MONTHLY_CAP_USD = 20.0       # #138 (Sang 11-28: "yes" to $5 → $20); no knob
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5")   # and every Fable model; never Haiku
 RETRY_STATUS = (429, 500, 502, 503, 529)
@@ -303,14 +304,18 @@ def fake_value(schema, name="value"):
     return "fake %s" % name
 
 
-def fake_transport(method, url, headers, body, timeout):
+def fake_transport(method, url, headers, body, timeout, reply=None):
     """QUORUM_MODEL_FAKE=1: no network. GET /v1/models lists three models; POST /v1/messages answers
-    schema-shaped JSON (or a short text) with usage counted from the request's size."""
+    schema-shaped JSON (or a short text) with usage counted from the request's size. `reply(request)`,
+    when given, writes the reply's text instead (a caller's own deterministic stand-in)."""
     if method == "GET" and "/v1/models" in url:
         return 200, {}, json.dumps({"data": FAKE_MODELS, "has_more": False}).encode()
     req = json.loads(body or b"{}")
     fmt = (req.get("output_config") or {}).get("format") or {}
-    text = json.dumps(fake_value(fmt.get("schema"))) if fmt.get("type") == "json_schema" else "Fake reply."
+    if reply:
+        text = reply(req)
+    else:
+        text = json.dumps(fake_value(fmt.get("schema"))) if fmt.get("type") == "json_schema" else "Fake reply."
     out = {"id": "msg_fake", "type": "message", "role": "assistant", "model": req.get("model"),
            "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
            "usage": {"input_tokens": max(1, len(body or b"") // 4), "output_tokens": max(1, len(text) // 4)}}
@@ -387,12 +392,18 @@ def list_models(key=None, transport=None):
     return out
 
 
-def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None, purpose="", transport=None, now=None):
+def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None, purpose="", transport=None, now=None,
+         fake_reply=None):
     """One Messages API call. Returns {"text", "json", "usage", "cost_usd", "model"}; raises CapReached
-    (nothing sent) or ModelError. No temperature, top_p or top_k is ever sent."""
+    (nothing sent) or ModelError. No temperature, top_p or top_k is ever sent. `fake_reply(request)` writes
+    the reply's text when the fake answers (QUORUM_MODEL_FAKE=1, no transport given); it is never called
+    otherwise."""
     model = model or get_model()
     fake = transport is None and _fake_env()
-    tr = transport or (fake_transport if fake else http_transport)
+    if fake:
+        tr = (lambda *a: fake_transport(*a, reply=fake_reply)) if fake_reply else fake_transport
+    else:
+        tr = transport or http_transport
     body = {"model": model, "max_tokens": int(max_tokens), "system": system,
             "messages": [{"role": "user", "content": user}]}
     oc = {}

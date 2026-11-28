@@ -155,6 +155,10 @@ class App:
         speaker, _ = self._speaker_of(eid, "line", n)
         if not speaker:
             raise HttpError(400, "no such line %s in this episode" % body.get("n"))
+        if (self.store.script(eid) or {}).get("format") == "script":
+            # #137: one call writes the whole script, shaped by the host role's `## Recap` section alone, so a vote
+            # on any of its lines is the host's to tune (an older episode's votes stay with their speakers).
+            speaker = radio.HOST
         try:
             return self.store.add_feedback(eid, dict(body, n=n, speaker=speaker))
         except ValueError as e:
@@ -299,17 +303,15 @@ class App:
         return job
 
     def generate(self, body):
-        """A recap of today (#136): {project} or {project, with: ["operator"]}."""
+        """A recap of today (#136): {project}. A `with` (the Operator's invite, removed with #137: what waits on Sang is
+        always in the script) is ignored, so an old browser tab that still sends it is not refused."""
         if body.get("kind") not in (None, "recap"):
             raise HttpError(400, "only a recap is made here (Brainstorm was removed, #132)")
         if body.get("range") not in (None, "today") or body.get("question") is not None:
             raise HttpError(400, "Today only: a recap covers today (ranges, dates and questions were removed, #136)")
         pid = body.get("project")
         self._active(pid)
-        invite = body.get("with") or []
-        if not isinstance(invite, list) or any(x not in radio.RECAP_OPT_IN for x in invite):
-            raise HttpError(400, "with: %s only" % ", ".join(radio.RECAP_OPT_IN))
-        argv = [sys.executable, str(HERE / "radio.py"), pid] + (["--with", ",".join(invite)] if invite else [])
+        argv = [sys.executable, str(HERE / "radio.py"), pid]
         argv += ["--events"] + (["--fake"] if self.fake else []) + ([] if self.voice else ["--no-voice"])
         return self._start("recap", pid, argv)
 

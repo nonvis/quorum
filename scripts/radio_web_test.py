@@ -167,7 +167,7 @@ class WebCase(unittest.TestCase):
         self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
         self.assertEqual((v["project"], v["name"], v["day"]), ("sidebar", "Sidebar", "2026-10-17"))
         self.assertEqual(set(v["spend"]), {"month", "usd", "cap_usd"})
-        self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (5.0, {"present": True}))
+        self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (20.0, {"present": True}))
         [sess] = v["sessions"]
         self.assertEqual(set(sess), {"id", "short", "started", "last", "live", "first_prompt", "cwd", "checked_at",
                                      "last_check_usd", "pending", "story"})
@@ -282,25 +282,38 @@ class WebCase(unittest.TestCase):
         self.assertEqual(self.j("GET", "/api/episodes/%s" % eid)[0], 404)
 
     def test_feedback_and_roles(self):
-        """The tuning loop: vote on a recap line, read it on the specialty's role page, edit the role."""
-        job, ev = self.generate({"project": "sidebar", "with": ["operator"]})
+        """The tuning loop: vote on a recap line, read it on the role page that shapes it, edit the role. A one-call
+        script (#137) is shaped by the host role's `## Recap` section alone: its votes are the host's; an older
+        episode's votes stay with their speakers."""
+        job, ev = self.generate({"project": "sidebar"})
         eid = ev[0]["id"]
         sc = self.j("GET", "/api/episodes/%s" % eid)[1]["script"]
+        self.assertEqual(sc["format"], "script")
         line = next(l for l in sc["lines"] if l["speaker"] == "builder")
         s, f = self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": line["i"], "vote": "down",
                                                                   "note": "say the repo"})
-        self.assertEqual((s, f["speaker"]), (200, "builder"))
+        self.assertEqual((s, f["speaker"]), (200, "host"))
         self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "turn", "n": 0, "vote": "up"})[0], 400)
         self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": 999, "vote": "up"})[0], 400)
         s, roles = self.j("GET", "/api/roles")
-        b = next(r for r in roles["roles"] if r["id"] == "builder")
-        self.assertGreaterEqual(b["down"], 1)
-        self.assertNotIn("angle", b)
-        s, role = self.j("GET", "/api/roles/builder")
-        self.assertIn("## Method", role["text"])
+        h = next(r for r in roles["roles"] if r["id"] == "host")
+        self.assertGreaterEqual(h["down"], 1)
+        self.assertNotIn("angle", h)
+        s, role = self.j("GET", "/api/roles/host")
+        self.assertIn("## Recap", role["text"])
         self.assertNotIn("## Room", role["text"])
         fb = next(x for x in role["feedback"] if x["episode"] == eid)
         self.assertEqual((fb["note"], fb["excerpt"]), ("say the repo", line["text"]))
+        st = __import__("radio_store").Store(self.fx.store_root)
+        old = st.new("recap", "sidebar", NOW, {"title": "Sidebar (old panel)", "status": "unvoiced"})
+        st.write_script(old, {"v": 5, "lines": [{"i": 0, "speaker": "host", "kind": "ask", "text": "What changed?", "on_air": True},
+                                                {"i": 1, "speaker": "builder", "kind": "answer", "text": "I know X.", "on_air": True}]}, "# x\n")
+        s, f = self.j("POST", "/api/episodes/%s/feedback" % old, {"target": "line", "n": 1, "vote": "up"})
+        self.assertEqual((s, f["speaker"]), (200, "builder"))
+        s, role = self.j("GET", "/api/roles/builder")
+        self.assertIn("## Method", role["text"])
+        self.assertEqual(next(x for x in role["feedback"] if x["episode"] == old)["excerpt"], "I know X.")
+        st.delete(old)
         s, r = self.j("PUT", "/api/roles/builder", {"text": "# Builder\n\nRead first, always.\n"})
         self.assertEqual(s, 200, r)
         self.assertEqual((self.roles / "builder.md").read_text(), "# Builder\n\nRead first, always.\n")
@@ -311,10 +324,19 @@ class WebCase(unittest.TestCase):
 
     def test_generate_refusals(self):
         for body in ({"project": "nope"}, {"kind": "brainstorm", "project": "sidebar", "question": "Gate first?"},
-                     {"project": "sidebar", "range": "week"}, {"project": "sidebar", "with": ["builder"]},
-                     {"project": "sidebar", "question": "why?"}):
+                     {"project": "sidebar", "range": "week"}, {"project": "sidebar", "question": "why?"}):
             s, o = self.j("POST", "/api/generate", body)
             self.assertEqual((s, set(o)), (400, {"error"}), body)
+
+    def test_an_old_tabs_with_is_ignored(self):
+        """#137: the Operator's invite is gone (what waits on Sang is always in the script); an old browser tab that
+        still sends `with` gets its recap, not a 400."""
+        for w in (["operator"], ["builder"], "x"):
+            job, ev = self.generate({"project": "sidebar", "with": w})
+            self.assertEqual(ev[-1], dict(ev[-1], event="exit", code=0), w)
+            argv = self.app.jobs[job].proc.args
+            self.assertNotIn("--with", argv)
+            self.j("DELETE", "/api/episodes/%s" % ev[0]["id"])
 
     def test_the_brainstorm_routes_are_gone(self):
         for m, p in (("GET", "/api/cast"), ("POST", "/api/cast"), ("POST", "/api/roles/builder/replay")):
