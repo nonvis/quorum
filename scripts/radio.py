@@ -883,7 +883,7 @@ def main(argv):
         out.emit(event="error", id=eid, message="the recap call failed: %s" % str(e)[:300], status="failed")
         return 1
     model_name = None if fake else "%s (the Anthropic API, Quorum's own key)" % ep["model"]
-    story_calls = sum(s.get("calls", 0) for s in ref["sessions"])
+    story_calls = sum(s.get("calls", 0) for s in ref["sessions"] + ref.get("closed", []))   # yesterday's finished too
     spend = spend_line(ep["cost_usd"], story_calls, ref["cost_usd"], fake)
     return _finish(store, eid, ep, cast, out, fake, bool(o.get("--no-voice")), spend, model_name)
 

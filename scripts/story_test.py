@@ -675,9 +675,9 @@ class SubagentCase(Base):
 NOW2 = datetime(2026, 10, 17, 16, 0, tzinfo=timezone.utc)      # 01:00 KST on 10-18: past midnight
 
 
-def ts2(h, m=0):
+def ts2(h, m=0, s=0):
     """A timestamp on 10-18 KST (the UTC hours 15–23 of 10-17)."""
-    return "2026-10-17T%02d:%02d:00.000Z" % (h, m)
+    return "2026-10-17T%02d:%02d:%02d.000Z" % (h, m, s)
 
 
 class DaysCase(Base):
@@ -693,55 +693,118 @@ class DaysCase(Base):
         p.write_text(json.dumps(st))
         return p
 
-    def test_a_session_past_midnight_keeps_day_one_and_starts_day_two_fresh(self):
-        fx = self.fx
-        t = fx.a_day()
-        sub = fx.projects_dir / t.path.parent.name / t.sid / "subagents" / "agent-1.jsonl"
+    def sub_write(self, sub, rel, at):
+        """A subagent record writing a vault note."""
+        note = self.fx.note(rel, "---\nsummary: \"sample\"\n---\n%s\n" % rel)
+        with open(sub, "a") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": at, "cwd": str(self.fx.vault), "message": {"content": [
+                {"type": "tool_use", "id": "toolu_sub_%s" % at[11:19].replace(":", ""), "name": "Write",
+                 "input": {"file_path": str(note)}}]}}) + "\n")
+
+    def day_one(self, rec):
+        """Day one (10-17) told at 14:00 KST: a_day, and a subagent that wrote note 40."""
+        t = self.fx.a_day()
+        sub = self.fx.projects_dir / t.path.parent.name / t.sid / "subagents" / "agent-1.jsonl"
         sub.parent.mkdir(parents=True)
-        one = fx.note("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", "---\nsummary: \"sample one\"\n---\nSAMPLE-ONE\n")
-        sub.write_text(json.dumps({"type": "assistant", "timestamp": ts(1, 5), "cwd": str(fx.vault), "message": {"content": [
-            {"type": "tool_use", "id": "toolu_sub_1", "name": "Write", "input": {"file_path": str(one)}}]}}) + "\n")
+        self.sub_write(sub, "01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", ts(1, 5))
         os.utime(sub, ((NOW - timedelta(minutes=3)).timestamp(),) * 2)
-        rec = Recording({"big_picture": "SAMPLE day one", "open": ["SAMPLE-OPEN-ONE"]},
-                        {"big_picture": "SAMPLE day two"})
-        r = fx.refresh("sidebar", rec)
+        r = self.fx.refresh("sidebar", rec)
         self.assertEqual((r["errors"], len(rec.prompts)), ([], 1))
-        p1 = fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
+        return t, sub, self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
+
+    def day_two(self, t, sub):
+        """Day two's first records (00:30 KST on 10-18), here and in the subagent; both files written just now."""
+        t.prompt("SAMPLE-DAY-TWO: now the second step", ts2(15, 30))
+        t.say("On it: the second step.", ts2(15, 31))
+        self.sub_write(sub, "01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", ts2(15, 40))
+        for f in (t.path, sub):
+            os.utime(f, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+
+    def test_the_evening_after_the_last_check_is_told_into_day_one_and_day_two_starts_at_midnight(self):
+        fx = self.fx
+        rec = Recording({"big_picture": "SAMPLE day one", "open": ["SAMPLE-OPEN-ONE"]},
+                        {"big_picture": "SAMPLE day one, evening too", "open": ["SAMPLE-OPEN-EVENING"]},
+                        {"big_picture": "SAMPLE day two"})
+        t, sub, p1 = self.day_one(rec)
         st1 = json.loads(p1.read_text())
         self.assertEqual((st1["day"], st1["projects"], st1["story"]["big_picture"]), ("2026-10-17", ["sidebar"], "SAMPLE day one"))
         self.assertEqual(st1["started"], ts(1))
-        self.assertIn("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", [o["key"] for o in st1["story"]["outputs"]])
-        before = (p1.read_bytes(), p1.stat().st_mtime)
-        # Late on day one, after its last check; then the first records of day two, here and in the subagent.
-        t.prompt("SAMPLE-LATE-DAY-ONE: one more thing", ts(14))
-        t.prompt("SAMPLE-DAY-TWO: now the second step", ts2(15, 30))
-        t.say("On it: the second step.", ts2(15, 31))
-        two = fx.note("01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", "---\nsummary: \"sample two\"\n---\nSAMPLE-TWO\n")
-        with open(sub, "a") as f:
-            f.write(json.dumps({"type": "assistant", "timestamp": ts2(15, 40), "cwd": str(fx.vault), "message": {"content": [
-                {"type": "tool_use", "id": "toolu_sub_2", "name": "Write", "input": {"file_path": str(two)}}]}}) + "\n")
-        for f in (t.path, sub):
-            os.utime(f, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        # The evening of day one, after its last check: a prompt, a note, a subagent's note, and a commit made at
+        # 23:59:58 whose result lands after midnight.
+        t.prompt("SAMPLE-EVENING: write the evening note", ts(13))
+        t.tool("Write", {"file_path": str(fx.note("01_Projects/Sidebar/42 - SAMPLE Evening.md", "---\nsummary: \"e\"\n---\nEVE\n"))},
+               ts(13, 5))
+        self.sub_write(sub, "01_Projects/Sidebar/43 - SAMPLE Sub Evening.md", ts(13, 10))
+        tid = t.tool("Bash", {"command": 'git commit -q -m "SAMPLE evening commit"'}, ts(14, 59, 58))
+        midnight = t.path.stat().st_size                              # day two starts here: the commit's result
+        t.result(tid, "[main 5a3e1f0] SAMPLE evening commit\n 1 file changed", ts2(15, 0, 1))
+        self.day_two(t, sub)
         r = fx.refresh("sidebar", rec, now=NOW2)
-        self.assertEqual((r["errors"], len(rec.prompts)), ([], 2))
-        sent = rec.prompts[1]
-        self.assertIn("SAMPLE-DAY-TWO", sent)
-        self.assertIn("nothing yet", sent)                               # day two starts with no story so far
-        for gone in ("SAMPLE-LATE-DAY-ONE", "move the gate", "SAMPLE day one", "SAMPLE-OPEN-ONE"):
-            self.assertNotIn(gone, sent)
-        self.assertEqual((p1.read_bytes(), p1.stat().st_mtime), before)   # day one is never written again
+        self.assertEqual((r["errors"], len(rec.prompts)), ([], 3))     # day one finished, then day two
+        close, two = rec.prompts[1], rec.prompts[2]
+        self.assertIn("SAMPLE-EVENING", close)
+        self.assertIn("Big picture: SAMPLE day one", close)            # day one's story so far
+        self.assertNotIn("SAMPLE-DAY-TWO", close)
+        self.assertIn("SAMPLE-DAY-TWO", two)
+        self.assertIn("nothing yet", two)                              # day two starts with no story so far
+        for gone in ("SAMPLE-EVENING", "SAMPLE day one", "SAMPLE-OPEN"):
+            self.assertNotIn(gone, two)
+        st1 = json.loads(p1.read_text())
+        self.assertEqual((st1["story"]["big_picture"], st1["story"]["open"]), ("SAMPLE day one, evening too", ["SAMPLE-OPEN-EVENING"]))
+        self.assertEqual((st1["offset"], st1["last"]), (midnight, ts(14, 59, 58)))
+        keys1 = [o["key"] for o in st1["story"]["outputs"]]
+        for k in ("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", "01_Projects/Sidebar/42 - SAMPLE Evening.md",
+                  "01_Projects/Sidebar/43 - SAMPLE Sub Evening.md", "commit:5a3e1f0"):
+            self.assertIn(k, keys1)                                    # the commit is the day of its call
+        self.assertNotIn("01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", keys1)
         p2 = fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)
         st2 = json.loads(p2.read_text())
         self.assertEqual((st2["day"], st2["projects"], st2["story"]["big_picture"]), ("2026-10-18", ["sidebar"], "SAMPLE day two"))
-        self.assertEqual(st2["started"], ts2(15, 30))
-        keys = [o["key"] for o in st2["story"]["outputs"]]
-        self.assertIn("01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", keys)   # the subagent read from day two's start
-        self.assertNotIn("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", keys)
-        self.assertNotIn("01_Projects/Sidebar/13 - Briefing (rolling).md", keys)
+        self.assertEqual((st2["checks"][0]["from"], st2["started"]), (midnight, ts2(15, 0, 1)))
+        keys2 = [o["key"] for o in st2["story"]["outputs"]]
+        self.assertIn("01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", keys2)
+        for k in ("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", "01_Projects/Sidebar/42 - SAMPLE Evening.md",
+                  "01_Projects/Sidebar/43 - SAMPLE Sub Evening.md", "commit:5a3e1f0",
+                  "01_Projects/Sidebar/13 - Briefing (rolling).md"):
+            self.assertNotIn(k, keys2)
+        self.assertNotIn(tid, st2["tools"])
         self.assertEqual(st2["subs"]["agent-1.jsonl"]["offset"], sub.stat().st_size)
+        [s2] = r["sessions"]
+        self.assertEqual((s2["calls"], s2["closed"]["day"], s2["closed"]["calls"]), (2, "2026-10-17", 1))
+        before = (p1.read_bytes(), p1.stat().st_mtime)
+        t.say("More of day two.", ts2(16))
+        os.utime(t.path, ((NOW2 - timedelta(minutes=1)).timestamp(),) * 2)
+        r = fx.refresh("sidebar", rec, now=NOW2)
+        self.assertEqual((len(rec.prompts), r["sessions"][0]["closed"]), (4, None))   # finished once, never again
+        self.assertEqual((p1.read_bytes(), p1.stat().st_mtime), before)
         v = fx.view("sidebar", now=NOW2)
         self.assertEqual((v["day"], v["sessions"][0]["story"]["big_picture"]), ("2026-10-18", "SAMPLE day two"))
-        self.assertEqual(json.loads(p1.read_text())["story"]["big_picture"], "SAMPLE day one")
+
+    def test_with_nothing_left_in_day_one_there_is_no_extra_call(self):
+        rec = Recording({"big_picture": "SAMPLE day one"}, {"big_picture": "SAMPLE day two"})
+        t, sub, p1 = self.day_one(rec)
+        before = (p1.read_bytes(), p1.stat().st_mtime)
+        self.day_two(t, sub)
+        r = self.fx.refresh("sidebar", rec, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), r["sessions"][0]["calls"], r["sessions"][0]["closed"]), ([], 2, 1, None))
+        self.assertIn("SAMPLE-DAY-TWO", rec.prompts[1])
+        self.assertEqual((p1.read_bytes(), p1.stat().st_mtime), before)   # day one is left exactly as it was
+
+    def test_a_session_that_stopped_before_midnight_is_finished_at_the_next_refresh(self):
+        fx = self.fx
+        rec = Recording({"big_picture": "SAMPLE day one"}, {"big_picture": "SAMPLE day one, evening too"})
+        t, sub, p1 = self.day_one(rec)
+        t.prompt("SAMPLE-EVENING: one last note", ts(13))
+        t.say("Done for tonight.", ts(13, 50))
+        os.utime(t.path, ((NOW + timedelta(hours=8, minutes=50)).timestamp(),) * 2)    # 22:50 KST, then it stopped
+        r = fx.refresh("sidebar", rec, now=NOW2)
+        self.assertEqual((r["errors"], r["sessions"], len(rec.prompts)), ([], [], 2))   # not active today
+        self.assertIn("SAMPLE-EVENING", rec.prompts[1])
+        self.assertEqual([(c["id"], c["day"], c["calls"]) for c in r["closed"]], [(t.sid, "2026-10-17", 1)])
+        st1 = json.loads(p1.read_text())
+        self.assertEqual((st1["story"]["big_picture"], st1["offset"]), ("SAMPLE day one, evening too", t.path.stat().st_size))
+        r = fx.refresh("sidebar", never, now=NOW2)                       # nothing left: no call
+        self.assertEqual((r["errors"], r["closed"]), ([], []))
 
     def test_a_check_keeps_every_project_the_session_belongs_to(self):
         fx = self.fx

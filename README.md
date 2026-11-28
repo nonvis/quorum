@@ -318,9 +318,14 @@ sessions, for an owner who wants the high-level view, not the code.
 - **State** per session and KST day lives in the store,
   `.quorum/radio/stories/<YYYY-MM-DD>/<id>.json` (where it stopped, the story,
   the note snapshots, each check's cost, and the projects the session belonged to
-  that day). A session that runs past midnight starts a new file at the new day's
-  first record (its subagents too); the day before keeps its story as it stood
-  and is never written again. Stories are kept **14 days by the day in their
+  that day). A session's first check of a new day first **finishes its previous
+  day**: one check, by the same rules (nothing new → no call), over exactly what
+  was written after that day's last check and before its midnight (its
+  subagents' records of that day too), told into that day's file; a git or
+  server call made before midnight whose result lands within the hour after is
+  told on the day of the call. Then the new day starts a new file at its first
+  record. A full refresh also finishes yesterday's sessions that stopped before
+  midnight. After that a past day is never written again. Stories are kept **14 days by the day in their
   path** (`radio_store.STORY_KEEP_DAYS`; recaps keep their 7). A flat
   `stories/<id>.json` kept before this layout moves into its day's folder on first
   load, its projects worked out once by the rule above for that day.

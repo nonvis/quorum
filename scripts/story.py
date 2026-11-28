@@ -27,9 +27,11 @@ to the working tree; later: difflib against the text stored at the last check). 
 no source diffs.
 
 State per (session, KST day): <store>/stories/<YYYY-MM-DD>/<session id>.json (offset, the record at it,
-the story, the note snapshots, the checks, and the projects the session belonged to that day). A session
-that runs past midnight starts a new file at the new day's first record; the earlier day's file is never
-written again, so each day's story is kept as it stood (#140; scripts/trend.py reads them). A file shorter
+the story, the note snapshots, the checks, and the projects the session belonged to that day). A session's
+first check of a new day first finishes its previous kept day (close_day: one check over exactly the part
+written after that day's last check and before its midnight, into that day's file; nothing new, no call),
+then starts a new file at the new day's first record; a full refresh also finishes yesterday's sessions that
+stopped before midnight. A finished day is never written again (#140; scripts/trend.py reads them). A file shorter
 than the offset, or another record at it, rebuilds from today's start. Stories are kept 14 days by the
 day in their path (radio_store.STORY_KEEP_DAYS); a flat <stories>/<id>.json kept before the per-day
 layout moves into its day's folder on first load. Python stdlib only (#98).
@@ -707,7 +709,7 @@ def _watch(b, cwd):
     return None
 
 
-def read_sub_span(path, offset, size, tools, midnight):
+def read_sub_span(path, offset, size, tools, midnight, until=None):
     """What a subagent's bytes in [offset, size) did (complete lines, records from today): the paths it wrote
     [(path, ts)] and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
     tool output of a subagent is ever sent (its report reaches the parent's transcript, and is read there).
@@ -725,7 +727,7 @@ def read_sub_span(path, offset, size, tools, midnight):
         if not isinstance(r, dict):
             continue
         ts = r.get("timestamp") or ""
-        if not ts or ts[:19] < midnight:
+        if not ts or ts[:19] < midnight or (until and ts[:19] >= until):
             continue
         c = (r.get("message") or {}).get("content")
         if r.get("type") == "assistant" and isinstance(c, list):
@@ -1208,45 +1210,81 @@ def merge_outputs(story, found, idx):
     return n, touched
 
 
-def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=None, projects=None):
-    """One incremental check of one session: read from the offset, one call per chunk with the story so
-    far, the new part and the note deltas; nothing new → no call. The state is the day's own (#140): a
-    session's first check of a new day starts a new file at that day's first record, and the day before
-    keeps its story. `projects` (the ids it belongs to now) joins the day's list. Returns {id, changed,
-    cost_usd, added, calls, rebuilt}. A ModelError (CapReached included) leaves the state as of the last
-    chunk that landed."""
-    log = log or (lambda s: None)
-    now = now or datetime.now(timezone.utc)
-    vault = _real(vault)
-    home = _home()
-    day = day or day_of(now)
-    path, sid = Path(sess["path"]), sess["id"]
-    sp = state_path(sdir, sid, day)
+def first_at(path, offset, size, ts):
+    """The byte offset of the first complete record in [offset, size) stamped at or after `ts` (a UTC
+    YYYY-MM-DDTHH:MM:SS); the end of the complete records when none is."""
+    pos = offset
+    with open(path, "rb") as f:
+        f.seek(offset)
+        for raw in f:
+            if pos + len(raw) > size or not raw.endswith(b"\n"):
+                break
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                r = None
+            t = r.get("timestamp") if isinstance(r, dict) else None
+            if isinstance(t, str) and t[:19] >= ts:
+                return pos
+            pos += len(raw)
+    return pos
+
+
+def late_results(path, offset, size, tools, until):
+    """The results landing in [offset, size), before `until`, of the watched git / server calls still pending in
+    `tools` (a call made just before midnight, its result just after): their outputs and the ids they settle.
+    Reads no further than the first record stamped at or after `until`."""
+    want = {k: v for k, v in tools.items() if isinstance(v, dict) and v.get("kind") == "bash"}
+    out, done = [], []
+    if not want:
+        return out, done
+    pos = offset
+    with open(path, "rb") as f:
+        f.seek(offset)
+        for raw in f:
+            if pos + len(raw) > size or not raw.endswith(b"\n"):
+                break
+            pos += len(raw)
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            ts = r.get("timestamp") or ""
+            if ts and ts[:19] >= until:
+                break
+            c = (r.get("message") or {}).get("content")
+            if r.get("type") != "user" or not isinstance(c, list):
+                continue
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in want:
+                    tid = b["tool_use_id"]
+                    out += _outputs_from_result(want.pop(tid), _result_text(b), bool(b.get("is_error")), ts)
+                    done.append(tid)
+            if not want:
+                break
+    return out, done
+
+
+def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, until=None, started=None,
+          late=None, quiet=False):
+    """Tell one span of a session into one day's state `st` (saved at `sp`): the main file's complete records
+    in [st offset, end) and its subagents' records from `day_start` (before `until`, when given), one call per
+    chunk with the story so far, the new part and the note deltas; nothing new → no call (and, with `quiet`,
+    nothing written). `late` (ts) also takes the results, landing past `end` before that time, of the watched
+    calls the span left pending: told with the span. Returns {cost_usd, added, calls, changed, writes, last}."""
+    res = {"cost_usd": 0.0, "added": {"decisions": 0, "outputs": 0}, "calls": 0, "changed": False, "writes": [],
+           "last": None}
     size = path.stat().st_size
-    st, rebuilt = load_state(sp), False
-    if not st or st.get("day") != day:
-        st = new_state(day, sess["start"] if sess.get("start") is not None else size)
-    elif not offset_ok(path, st, size):
-        log("story %s: the file changed under the last check; rebuilt from today's start" % sid[:8])
-        kept = st.get("projects")
-        st, rebuilt = new_state(day, sess["start"] or 0), True
-        if isinstance(kept, list):
-            st["projects"] = kept
-    if projects is not None:
-        st["projects"] = sorted(set(st.get("projects") or []) | set(projects))
-    st["started"] = sess.get("started") or st.get("started")
-    st["last"] = sess.get("last") or st.get("last")
-    st["checked_at"] = _iso(now)
-    st["last_check_usd"] = 0.0
-    res = {"id": sid, "changed": False, "cost_usd": 0.0, "added": {"decisions": 0, "outputs": 0}, "calls": 0,
-           "rebuilt": rebuilt}
     tools = dict(st.get("tools") or {})
-    items = read_span(path, st["offset"], size, tools, vault, home)
-    # Its subagents' new bytes: what they wrote counts as the session's (never what they said).
-    midnight = _iso(radio.today_kst(now))[:19]
+    items = read_span(path, st["offset"], end, tools, vault, home)
+    late_out, settled = late_results(path, end, size, tools, late) if late else ([], [])
+    # Its subagents' new bytes of the day: what they wrote counts as the session's (never what they said).
+    midnight = _iso(day_start)[:19]
     subs = st.setdefault("subs", {})
     sub_writes, sub_outputs, sub_seen = [], [], {}
-    for g in subagent_files(path, radio.today_kst(now).timestamp()):
+    for g in subagent_files(path, day_start.timestamp()):
         cur = subs.get(g.name) or {}
         gsize = g.stat().st_size
         off = int(cur.get("offset") or 0)
@@ -1254,16 +1292,22 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
         if off == gsize:
             continue
         gtools = dict(cur.get("tools") or {})
-        r = read_sub_span(g, off, gsize, gtools, midnight)
+        r = read_sub_span(g, off, gsize, gtools, midnight, until)
         sub_writes += r["writes"]
         sub_outputs += r["outputs"]
         sub_seen[g.name] = {"offset": r["end"], "tools": gtools}
+    sub_outputs += late_out
+    res["writes"] = [w for it in items for w in it["writes"]] + [w for w, _ts in sub_writes]
+    res["last"] = next((it["ts"] for it in reversed(items) if it.get("ts")), None)
     if not items and not st["pending_notes"] and not sub_writes and not sub_outputs:
-        subs.update(sub_seen)
-        save_state(sp, st)
+        if not quiet:
+            subs.update(sub_seen)
+            save_state(sp, st)
         return res
+    st["checked_at"] = _iso(now)
+    st["last_check_usd"] = 0.0
     if not st.get("base_rev"):
-        st["base_rev"] = vault_rev_before(vault, next((it["ts"] for it in items if it.get("ts")), None) or sess.get("started"))
+        st["base_rev"] = vault_rev_before(vault, next((it["ts"] for it in items if it.get("ts")), None) or started)
     chunks = chunks_of(items) or [[]]
     run = max([c.get("run", 0) for c in st["checks"]] or [0]) + 1   # one refresh = one run, however many chunks
     # The tool map is replayed chunk by chunk, so a chunk that fails leaves the state of the last one that landed.
@@ -1275,6 +1319,9 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
                 cur_tools.pop(x, None)
         idx = run
         last_part = k == len(chunks) - 1          # the subagents' writes land with the last part
+        if last_part:
+            for x in settled:
+                cur_tools.pop(x, None)
         written = [(w, it.get("ts")) for it in ch for w in it["writes"]] + (sub_writes if last_part else [])
         notes = set(st["pending_notes"])
         for w, _ts in written:
@@ -1332,10 +1379,117 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
     return res
 
 
+def previous_day(sdir, sid, day):
+    """The session's latest story file before `day` within the kept days, or None."""
+    d = date.fromisoformat(day)
+    for k in range(1, radio_store.STORY_KEEP_DAYS):
+        p = state_path(sdir, sid, (d - timedelta(days=k)).isoformat())
+        if p.is_file():
+            return p
+    return None
+
+
+def close_day(sp, path, vault, now, transport=None, log=None, catalog=None, roots=None, home=None):
+    """Finish a kept day of a session (#140): ONE check over exactly [its offset, the first record at or after its
+    end), its subagents' records of that day the same, into that day's file, by the same incremental rules
+    (nothing new → no call, the file left as it is). A watched git or server call of that day whose result lands
+    within the hour after midnight is told with it. Returns (the result or None, the tool map the next day starts
+    with: calls still pending, so a subagent's report or a result that lands later is still read as one)."""
+    log = log or (lambda s: None)
+    st = load_state(sp)
+    if not st:
+        return None, {}
+    sid, pday = Path(sp).stem, st.get("day") or Path(sp).parent.name
+    size = path.stat().st_size
+    if not offset_ok(path, st, size):
+        log("story %s: %s's file changed under its last check; that day is left as it was" % (sid[:8], pday))
+        return None, {}
+    start_ts, end_ts = day_bounds(pday)
+    day_start = datetime.strptime(pday, "%Y-%m-%d").replace(tzinfo=KST)
+    late = _iso(day_start + timedelta(days=1, hours=1))[:19]
+    end = first_at(path, st["offset"], size, end_ts)
+    r = _tell(st, sp, sid, path, end, _real(vault), _home(home), now, transport, log, day_start, until=end_ts,
+              started=st.get("started"), late=late, quiet=True)
+    if r["calls"] or r["changed"] or r["writes"]:
+        if r["last"]:
+            st["last"] = max(st.get("last") or "", r["last"])
+        if catalog is not None and isinstance(st.get("projects"), list):
+            meta = {"cwd": None, "writes": r["writes"]}
+            st["projects"] = sorted(set(st["projects"]) | set(memberships(meta, catalog, vault, roots)))
+        save_state(sp, st)
+        log("story %s: %s finished: %d call(s), $%.4f" % (sid[:8], pday, r["calls"], r["cost_usd"]))
+    return dict(r, id=sid, day=pday), dict(st.get("tools") or {})
+
+
+def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=None, catalog=None, roots=None):
+    """One incremental check of one session: read from the offset, one call per chunk with the story so
+    far, the new part and the note deltas; nothing new → no call. The state is the day's own (#140): a
+    session's first check of a new day first finishes its previous kept day (close_day: the part written
+    after that day's last check and before its midnight, told into that day's file), then starts a new file
+    at the new day's first record. `catalog` (the projects) gives the day's `projects`. Returns {id, changed,
+    cost_usd, added, calls, rebuilt, closed}; the cost and calls count the close-out too. A ModelError
+    (CapReached included) leaves the state as of the last chunk that landed."""
+    log = log or (lambda s: None)
+    now = now or datetime.now(timezone.utc)
+    vault = _real(vault)
+    home = _home()
+    day = day or day_of(now)
+    path, sid = Path(sess["path"]), sess["id"]
+    sp = state_path(sdir, sid, day)
+    size = path.stat().st_size
+    st, rebuilt, closed = load_state(sp), False, None
+    if not st or st.get("day") != day:
+        prev, carry = previous_day(sdir, sid, day), {}
+        if prev is not None:
+            closed, carry = close_day(prev, path, vault, now, transport, log, catalog, roots, home)
+        st = new_state(day, sess["start"] if sess.get("start") is not None else size)
+        st["tools"] = carry
+    elif not offset_ok(path, st, size):
+        log("story %s: the file changed under the last check; rebuilt from today's start" % sid[:8])
+        kept = st.get("projects")
+        st, rebuilt = new_state(day, sess["start"] or 0), True
+        if isinstance(kept, list):
+            st["projects"] = kept
+    if catalog is not None:
+        st["projects"] = sorted(set(st.get("projects") or []) | set(memberships(sess, catalog, vault, roots)))
+    st["started"] = sess.get("started") or st.get("started")
+    st["last"] = sess.get("last") or st.get("last")
+    st["checked_at"] = _iso(now)
+    st["last_check_usd"] = 0.0
+    r = _tell(st, sp, sid, path, size, vault, home, now, transport, log, radio.today_kst(now), started=sess.get("started"))
+    res = {"id": sid, "changed": r["changed"], "cost_usd": r["cost_usd"], "added": r["added"], "calls": r["calls"],
+           "rebuilt": rebuilt, "closed": None}
+    if closed and (closed["calls"] or closed["changed"]):
+        res["closed"] = {k: closed[k] for k in ("day", "calls", "cost_usd", "added")}
+        res["cost_usd"] = round(res["cost_usd"] + closed["cost_usd"], 6)
+        res["calls"] += closed["calls"]
+    return res
+
+
+def finish_yesterday(pid, sdir, today_ids, vault, now, transport=None, log=None, catalog=None, roots=None, home=None):
+    """The project's sessions of yesterday that are not active today (they stopped before midnight): each one's
+    part written after its last check is told into yesterday's file (close_day). Returns the results that told
+    something; a ModelError stops it (CapReached included)."""
+    yday = (date.fromisoformat(day_of(now)) - timedelta(days=1)).isoformat()
+    out = []
+    for sp in day_files(sdir, yday):
+        if sp.stem in today_ids:
+            continue                               # its first check today finishes it
+        st = load_state(sp)
+        f = transcript_of(sp.stem, home) if st and pid in (st.get("projects") or []) else None
+        if f is None or f.stat().st_size <= int(st.get("offset") or 0):
+            continue
+        r, _carry = close_day(sp, f, vault, now, transport, log, catalog, roots, home)
+        if r and (r["calls"] or r["changed"]):
+            out.append({k: r[k] for k in ("id", "day", "calls", "cost_usd", "added")})
+    return out
+
+
 def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None, session=None, transport=None,
                     log=None, on_session=None, home=None):
-    """Check every session of the project today (or one). Returns {"cost_usd", "sessions", "errors"}; a
-    CapReached stops the rest (every later call would be refused too)."""
+    """Check every session of the project today (or one), after finishing yesterday's sessions that stopped
+    before midnight (a full refresh only). Returns {"cost_usd", "sessions", "closed", "errors"}; a CapReached
+    stops the rest (every later call would be refused too)."""
     now = now or datetime.now(timezone.utc)
     sdir = stories_dir(store_root)
     prepare(sdir, now, projects, vault, roots, home)
@@ -1344,10 +1498,20 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
         sess = [s for s in sess if s["id"] == session or s["id"].startswith(session)]
         if len(sess) != 1:
             raise ValueError("no single session %r among %s's sessions today" % (session, pid))
-    out = {"cost_usd": 0.0, "sessions": [], "errors": []}
+    out = {"cost_usd": 0.0, "sessions": [], "closed": [], "errors": []}
+    if not session:
+        try:
+            out["closed"] = finish_yesterday(pid, sdir, {s["id"] for s in sess}, vault, now, transport, log, projects,
+                                             roots, home)
+        except model_api.CapReached as e:
+            out["errors"].append(str(e))
+            return out
+        except model_api.ModelError as e:
+            out["errors"].append("yesterday: %s" % e)
+        out["cost_usd"] += sum(c["cost_usd"] for c in out["closed"])
     for s in sorted(sess, key=lambda s: s.get("started") or ""):
         try:
-            r = check_session(s, vault, sdir, now, transport, log, projects=memberships(s, projects, vault, roots))
+            r = check_session(s, vault, sdir, now, transport, log, catalog=projects, roots=roots)
         except model_api.CapReached as e:
             out["errors"].append(str(e))
             break
