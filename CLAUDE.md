@@ -23,7 +23,8 @@ What each command does is in `README.md`; the source is the truth.
   `radio-voice/` (its own Node package; `kokoro-js` pinned exactly) and
   `radio-web/` (Radio Studio's React app; every dependency pinned exactly, built
   by `quorum web start`, served by the stdlib `scripts/radio_web.py`).
-- **Zero model calls, except `quorum radio`, `quorum story --refresh` and `quorum overnight`.**
+- **Zero model calls, except `quorum radio`, `quorum story --refresh`, `quorum overnight` and a term's
+  Simple / More detail in Radio Studio** (one short call, cached by its passage; a term's lookup is $0).
   Every other command is deterministic and costs $0. Radio and Story call the Anthropic Messages
   API through `scripts/model_api.py` (stdlib `urllib`) on Quorum's own key,
   `~/.config/quorum/anthropic.key` (0600), with a fixed $20/month cap enforced before a request
@@ -47,7 +48,8 @@ What each command does is in `README.md`; the source is the truth.
   `<repo>/.quorum/index.db` and, if missing, `<repo>/.quorum/.gitignore` (`*`);
   `quorum radio` also writes episodes to the per-host store `.quorum/radio/`
   and appends new ids to `radio/voices.lock`; `quorum story` writes its per-session state to
-  `.quorum/radio/stories/` (both swept after 7 days); `scripts/model_api.py` writes only
+  `.quorum/radio/stories/` (both swept after 7 days), the Terms list `.quorum/radio/terms/<project>.json`
+  (no sweep: a term stays until removed); `scripts/model_api.py` writes only
   `~/.config/quorum/` (the key, `agent.json`, the spend ledger); `quorum overnight` writes only its per-host
   record `.quorum/overnight/` and the night's scratch inside it, removed after a done night
   (the vault session it starts writes `00_Inbox/` and

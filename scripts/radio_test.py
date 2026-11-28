@@ -35,32 +35,32 @@ import radio_store  # noqa: E402
 PROJECTS_JSON = {'v': 1,
                  'note': "Radio's projects (QR-8, QR-24): briefing notes, vault folders, repos, concept note; `active` defaults to "
                          'true.',
-                 'projects': {'meridian': {'name': 'Meridian',
-                                           'notes': ['01_Projects/Meridian/08 - *.md'],
-                                           'folders': ['01_Projects/Meridian'],
-                                           'repos': ['meridian'],
-                                           'concept': ['01_Projects/Meridian/00 - *.md']},
-                              'permafrost': {'name': 'Permafrost',
-                                             'notes': ['01_Projects/Permafrost/28 - *.md', '01_Projects/Loqua/MVP/00 - *.md'],
-                                             'folders': ['01_Projects/Permafrost', '01_Projects/Loqua'],
-                                             'repos': ['permafrost', 'loqua-passkey'],
-                                             'concept': ['01_Projects/Permafrost/00 - *.md']},
-                              'sidebar': {'name': 'Sidebar',
-                                          'notes': ['01_Projects/Sidebar/13 - *.md'],
-                                          'folders': ['01_Projects/Sidebar'],
-                                          'repos': ['sidebar', 'sidebar-screen'],
-                                          'concept': ['01_Projects/Sidebar/00 - *.md']},
-                              'bastion': {'name': 'Bastion',
-                                          'notes': ['01_Projects/Partners/Samsung/Bastion/21 - *.md',
-                                                    '01_Projects/Partners/Samsung/Linear/00 - *.md'],
-                                          'folders': ['01_Projects/Partners/Samsung'],
+                 'projects': {'sampleidle': {'name': 'SampleIdle',
+                                           'notes': ['01_Projects/SampleIdle/08 - *.md'],
+                                           'folders': ['01_Projects/SampleIdle'],
+                                           'repos': ['sampleidle'],
+                                           'concept': ['01_Projects/SampleIdle/00 - *.md']},
+                              'sampletwo': {'name': 'SampleTwo',
+                                             'notes': ['01_Projects/SampleTwo/28 - *.md', '01_Projects/SampleThree/Plans/00 - *.md'],
+                                             'folders': ['01_Projects/SampleTwo', '01_Projects/SampleThree'],
+                                             'repos': ['sampletwo', 'sample-repo'],
+                                             'concept': ['01_Projects/SampleTwo/00 - *.md']},
+                              'sampleapp': {'name': 'SampleApp',
+                                          'notes': ['01_Projects/SampleApp/13 - *.md'],
+                                          'folders': ['01_Projects/SampleApp'],
+                                          'repos': ['sampleapp', 'sampleapp-screen'],
+                                          'concept': ['01_Projects/SampleApp/00 - *.md']},
+                              'samplepartner': {'name': 'SamplePartner',
+                                          'notes': ['01_Projects/Partners/SampleCo/SampleProj/21 - *.md',
+                                                    '01_Projects/Partners/SampleCo/SampleSub/00 - *.md'],
+                                          'folders': ['01_Projects/Partners/SampleCo'],
                                           'repos': [],
-                                          'concept': ['01_Projects/Partners/Samsung/Bastion/00 - *.md']},
-                              'quorum': {'name': 'Quorum',
-                                         'notes': ['01_Projects/Quorum/15 - *.md'],
-                                         'folders': ['01_Projects/Quorum'],
-                                         'repos': ['quorum'],
-                                         'concept': ['01_Projects/Quorum/00 - *.md']}}}
+                                          'concept': ['01_Projects/Partners/SampleCo/SampleProj/00 - *.md']},
+                              'sampletool': {'name': 'SampleTool',
+                                             'notes': ['01_Projects/SampleTool/15 - *.md'],
+                                             'folders': ['01_Projects/SampleTool'],
+                                             'repos': ['sampletool'],
+                                             'concept': ['01_Projects/SampleTool/00 - *.md']}}}
 
 
 def git(cwd, *args, env=None):
@@ -216,13 +216,13 @@ class ProjectsCase(unittest.TestCase):
             v = Path(td)
             (v / "06_Metadata").mkdir()
             d = json.loads(json.dumps(PROJECTS_JSON))
-            d["projects"]["bastion"]["active"] = False
+            d["projects"]["samplepartner"]["active"] = False
             (v / "06_Metadata" / "quorum-projects.json").write_text(json.dumps(d))
             pr = radio.load_projects(v)
-            self.assertEqual(sorted(pr), ["bastion", "meridian", "permafrost", "quorum", "sidebar"])
-            self.assertEqual(pr["sidebar"]["repos"], ["sidebar", "sidebar-screen"])
-            self.assertTrue(pr["sidebar"]["active"])
-            self.assertFalse(pr["bastion"]["active"])
+            self.assertEqual(sorted(pr), ["sampleapp", "sampleidle", "samplepartner", "sampletool", "sampletwo"])
+            self.assertEqual(pr["sampleapp"]["repos"], ["sampleapp", "sampleapp-screen"])
+            self.assertTrue(pr["sampleapp"]["active"])
+            self.assertFalse(pr["samplepartner"]["active"])
 
     def test_the_repo_no_longer_tracks_a_projects_file(self):
         """QR-24: vault paths stay out of the public repo."""
@@ -233,8 +233,8 @@ class ProjectsCase(unittest.TestCase):
 
 NOW = datetime(2026, 10, 17, 5, 0, tzinfo=timezone.utc)       # 14:00 KST
 TODAY = datetime(2026, 10, 16, 15, 0, tzinfo=timezone.utc)     # 00:00 KST
-GATE_NOTE = "01_Projects/Sidebar/57 - The Violence Gate Wired In (Build Log, 2026-10-17).md"
-MERGE = "Merge screen-v0.6-wire: the violence gate wired in"
+GATE_NOTE = "01_Projects/SampleApp/57 - SAMPLE Gate Wired In (Build Log, 2026-10-17).md"
+MERGE = "Merge sample-v0.6-wire: the sample gate wired in"
 TOLD = {"big_picture": "A short session on the safety of chat: one change landed and its run was logged.",
         "now": "",
         "new_decisions": [{"text": "Run the safety check before anything else", "by": "you",
@@ -245,7 +245,7 @@ TOLD = {"big_picture": "A short session on the safety of chat: one change landed
 
 class Fixture:
     """A vault and repos with things git and the notes say happened today that no session did (they must never
-    reach a recap), and one Sidebar session whose transcript says what it did."""
+    reach a recap), and one SampleApp session whose transcript says what it did."""
 
     def __init__(self, root):
         self.root = root
@@ -258,46 +258,46 @@ class Fixture:
         for p in (self.vault / "06_Metadata", self.memory, self.home / "nonvis"):
             p.mkdir(parents=True)
         (self.vault / "06_Metadata" / "quorum-projects.json").write_text(json.dumps(PROJECTS_JSON, indent=2))
-        # A daily Sidebar recap recorded earlier in the week, in the store (QR-19).
-        e = self.store.new("recap", "sidebar", NOW - timedelta(days=2), {"title": "Sidebar (2026-10-15)",
+        # A daily SampleApp recap recorded earlier in the week, in the store (QR-19).
+        e = self.store.new("recap", "sampleapp", NOW - timedelta(days=2), {"title": "SampleApp (2026-10-15)",
                                                                          "label": "2026-10-15", "status": "ready"})
         self.store.write_script(e, {"lines": [{"i": 1, "speaker": "builder", "name": "Builder", "on_air": True,
-                                               "text": "I know the moderator gate landed."}]}, "# x\n")
+                                               "text": "I know the sample gate landed."}]}, "# x\n")
         self.store.keep(e, True)
         git(self.vault, "init", "-q", "-b", "main")
-        self.note("01_Projects/Sidebar/13 - Briefing — Where Sidebar Is (rolling).md",
-                  "---\nsummary: \"Sidebar's briefing\"\n---\n# S\n\n## §3 Owed\n- BRIEFING-OWED-ROW\n", NOW - timedelta(days=3))
+        self.note("01_Projects/SampleApp/13 - Briefing — Where SampleApp Is (rolling).md",
+                  "---\nsummary: \"SampleApp's briefing\"\n---\n# S\n\n## §3 Owed\n- BRIEFING-OWED-ROW\n", NOW - timedelta(days=3))
         self.note(GATE_NOTE, "---\nsummary: \"The gate merged; 31 tests green\"\n---\n# G\n\nTests: 31 green.\n",
                   NOW - timedelta(days=1))
-        self.note("01_Projects/Sidebar/58 - Rooms (Design, 2026-10-17).md",
+        self.note("01_Projects/SampleApp/58 - Rooms (Design, 2026-10-17).md",
                   "---\nsummary: \"rooms\"\n---\n# R\n\nRuled: ZEBRA-NOTE-DIFF.\n", NOW - timedelta(hours=2))  # git only
-        self.note("01_Projects/Meridian/08 - Briefing — Where Meridian Is (rolling).md", "# M\n", NOW - timedelta(days=3))
+        self.note("01_Projects/SampleIdle/08 - Briefing — Where SampleIdle Is (rolling).md", "# M\n", NOW - timedelta(days=3))
         (self.memory / "MEMORY_VERIFICATION.md").write_text(
             "# V\n\n- [☠☠☠ TESTED ≠ CALLED](x.md) — 16 tests, 0 call sites\n- [☠ minor](y.md) — small\n")
-        self.repo("sidebar", [("old sidebar work", "2026-10-10T00:00:00Z"),
+        self.repo("sampleapp", [("old sampleapp work", "2026-10-10T00:00:00Z"),
                               ("GIT-ONLY-COMMIT: nobody's session made this", "2026-10-17T00:20:00Z"),
                               (MERGE, "2026-10-17T00:40:00Z")])
-        self.repo("sidebar-screen", [("V1 violence gate candidate", "2026-10-17T00:39:00Z")])
-        self.repo("meridian", [("old meridian work", "2026-10-10T00:00:00Z")])
+        self.repo("sampleapp-screen", [("SAMPLE gate candidate", "2026-10-17T00:39:00Z")])
+        self.repo("sampleidle", [("old sampleidle work", "2026-10-10T00:00:00Z")])
         self.keep = {k: os.environ.get(k) for k in ("HOME", "QUORUM_CONFIG_DIR", "QUORUM_MODEL_FAKE")}
         os.environ.update(HOME=str(self.home), QUORUM_CONFIG_DIR=str(self.config))
         os.environ.pop("QUORUM_MODEL_FAKE", None)
         model_api.save_key("sk-ant-api03-RADIOTEST-000000000000-abcd")
         story._REPO_OF.clear()
-        # Today's one Sidebar session, run inside the repo.
-        repo = self.home / "nonvis" / "sidebar"
+        # Today's one SampleApp session, run inside the repo.
+        repo = self.home / "nonvis" / "sampleapp"
         t = self.transcript = story_test.Transcript(
             self.home / ".claude" / "projects" / "".join("-" if c in "/." else c for c in str(repo))
             / "5e551000-0000-0000-0000-0000000000aa.jsonl", repo)
         t.prompt("put the safety check first, ahead of everything else; keep it simple", story_test.ts(0, 30))
         t.say("Wiring the gate in, then I'll merge and log the walk.", story_test.ts(0, 31))
         tid = t.tool("Bash", {"command": 'git commit -m "%s"' % MERGE}, story_test.ts(0, 40))
-        t.result(tid, "[main %s] %s\n 3 files changed" % (self.sha("sidebar", MERGE), MERGE), story_test.ts(0, 40, 5))
+        t.result(tid, "[main %s] %s\n 3 files changed" % (self.sha("sampleapp", MERGE), MERGE), story_test.ts(0, 40, 5))
         t.tool("Write", {"file_path": str(self.vault / GATE_NOTE), "content": "x"}, story_test.ts(0, 45))
         (self.vault / GATE_NOTE).write_text("---\nsummary: \"The gate merged; 31 tests green\"\n---\n# G\n\nTests: 31 green.\n"
                                             "Walked on main at 09:45.\n")
         tid = t.tool("Bash", {"command": "git push"}, story_test.ts(0, 50))
-        t.result(tid, "To github.com:nonvis/sidebar.git\n   1111111..2222222  main -> main", story_test.ts(0, 50, 5))
+        t.result(tid, "To github.com:nonvis/sampleapp.git\n   1111111..2222222  main -> main", story_test.ts(0, 50, 5))
         t.say("Done: merged, walked and logged.", story_test.ts(0, 55))
 
     def restore(self):
@@ -347,10 +347,10 @@ class Fixture:
         """Today's stories, told afresh with a scripted model."""
         for f in (self.store_root / "stories").glob("*.json"):
             f.unlink()
-        return story.refresh_project("sidebar", self.projects(), self.vault, [self.home / "nonvis"], NOW,
+        return story.refresh_project("sampleapp", self.projects(), self.vault, [self.home / "nonvis"], NOW,
                                      store_root=self.store_root, transport=story_test.Recording(reply or TOLD))
 
-    def inputs(self, project="sidebar"):
+    def inputs(self, project="sampleapp"):
         return radio.gather_stories(project, self.projects(), self.vault, [self.home / "nonvis"],
                                     now=NOW, store_root=self.store_root, home=self.home)
 
@@ -370,7 +370,7 @@ class InputsCase(FixtureCase):
         self.fx.tell()
         inp = self.fx.inputs()
         self.assertEqual((inp["project"], inp["label"], inp["sessions"], inp["told"], inp["active"]),
-                         ("sidebar", "2026-10-17", 1, 1, True))
+                         ("sampleapp", "2026-10-17", 1, 1, True))
         self.assertEqual(inp["since"][:19], "2026-10-16T15:00:00")              # today in KST
         self.assertEqual([o["kind"] for o in inp["outputs"]], ["commit", "push", "note"])
         self.assertEqual(inp["why"], "1 session(s), 2 decision(s), 3 thing(s) came out")
@@ -381,7 +381,7 @@ class InputsCase(FixtureCase):
             self.assertNotIn(gone, inp)
 
     def test_no_session_today_is_inactive(self):
-        inp = self.fx.inputs("meridian")
+        inp = self.fx.inputs("sampleidle")
         self.assertEqual((inp["active"], inp["sessions"], inp["decisions"], inp["outputs"]), (False, 0, [], []))
 
 
@@ -409,14 +409,14 @@ def L(section, text, *refs):
     return {"section": section, "text": text, "refs": list(refs)}
 
 
-FULL = [L("open", "Sang, here's Sidebar for Saturday, October 17: one session."),
+FULL = [L("open", "Sang, here's SampleApp for Saturday, October 17: one session."),
         L("thread", "A short session on the safety of chat: the gate was wired in, merged and walked."),
         L("decision", "You put the safety check first, in your words: put the safety check first. It led to the merge.",
           "D1", "O1"),
         L("calls", "Claude kept v0.5.0 as the default for now.", "D2"),
         L("came_out", "One commit merged the gate, it was pushed, and the gate's build log was updated.", "O1", "O2", "O3"),
         L("waiting", "Listen to the radio, and ship v0.6 as the default.", "W1", "W2"),
-        L("signoff", "That's Sidebar today. Good night.")]
+        L("signoff", "That's SampleApp today. Good night.")]
 
 
 def on_air(ep):
@@ -468,7 +468,7 @@ class RecapCase(FixtureCase):
         self.assertEqual(next(l["speaker"] for l in ep["lines"] if l["kind"] == "waiting"), "host")
 
     def test_a_missed_decision_of_sangs_and_a_missed_open_item_are_appended_verbatim(self):
-        lines = [L("open", "Sang, here's Sidebar."),
+        lines = [L("open", "Sang, here's SampleApp."),
                  L("thread", "The gate was wired in; you chose it first.", "D1"),   # a thread line does not count
                  L("came_out", "The gate merged.", "O1"),
                  L("waiting", "Listen to the radio.", "W1"),
@@ -494,7 +494,7 @@ class RecapCase(FixtureCase):
                  L("thread", "The gate went in.")]
         ep, _ = self.recap(lines)
         self.assertEqual([(l["kind"], l["text"]) for l in on_air(ep)],
-                         [("open", "Sang, here's Sidebar for Saturday, October 17."), ("thread", "The gate went in."),
+                         [("open", "Sang, here's SampleApp for Saturday, October 17."), ("thread", "The gate went in."),
                           ("decision", "You put the safety check first."), ("waiting", "Both items wait."),
                           ("signoff", "Good night.")])
         self.assertTrue(on_air(ep)[0]["appended"])                                  # the program's own open line
@@ -508,14 +508,14 @@ class RecapCase(FixtureCase):
         self.assertEqual(ep["appended"], {"decisions": ["D1"], "open": ["W1", "W2"]})
 
     def test_no_hand_over_no_doubt_no_id_reaches_the_air(self):
-        lines = [L("open", "Sang, here's Sidebar. Let's hear from the specialists."),
+        lines = [L("open", "SAMPLE open line. Let's hear from the specialists."),
                  L("thread", "The gate moved first (D1). Builder, what changed today? It was merged [O1]."),
                  L("came_out", "One commit merged the gate. That is not proven yet.", "O1"),
                  L("decision", "You put the safety check first.", "D1"), L("waiting", "Both wait.", "W1", "W2"),
                  L("signoff", "Over to you, Builder. Good night.")]
         ep, _ = self.recap(lines)
         said = [l["text"] for l in on_air(ep)]
-        self.assertEqual(said[:3], ["Sang, here's Sidebar.", "The gate moved first. It was merged.", "You put the safety check first."])
+        self.assertEqual(said[:3], ["SAMPLE open line.", "The gate moved first. It was merged.", "You put the safety check first."])
         self.assertIn("One commit merged the gate.", said)
         self.assertEqual(said[-1], "Good night.")
         self.assertTrue(any("dropped" in x and "Let's hear" in x for x in ep["log"]))
@@ -534,10 +534,10 @@ class RecapCase(FixtureCase):
         self.assertIn("D2. [09:55 KST] Keep v0.5.0 as the default for now", user)
         self.assertIn("W2. ship v0.6 as default", user)
         self.assertIn(TOLD["big_picture"], user)
-        self.assertIn("[commit in sidebar] %s" % MERGE, user)
-        self.assertIn('[note "Sidebar/57 - The Violence Gate Wired In (Build Log, 2026-10-17)", edited today] updated', user)
+        self.assertIn("[commit in sampleapp] %s" % MERGE, user)
+        self.assertIn('[note "SampleApp/57 - SAMPLE Gate Wired In (Build Log, 2026-10-17)", edited today] updated', user)
         # #136: git and the notes say more happened today than the session did; only the story reaches the recap.
-        for git_or_notes in ("GIT-ONLY-COMMIT", "old sidebar work", "V1 violence gate candidate", "ZEBRA-NOTE-DIFF",
+        for git_or_notes in ("GIT-ONLY-COMMIT", "old sampleapp work", "SAMPLE gate candidate", "ZEBRA-NOTE-DIFF",
                              "BRIEFING-OWED-ROW", "Rooms (Design", "31 green", "TESTED"):
             self.assertNotIn(git_or_notes, system + user)
         self.assertEqual(radio.recap_style(Path(self.tmp.name) / "nowhere"), "")
@@ -582,10 +582,10 @@ class NoteAndVoiceCase(FixtureCase):
 
     def test_the_script_is_markdown_ready_to_paste(self):
         """QR-19: script.md is the export: frontmatter, the voices, the script by section with what each line covers."""
-        t = radio.script_md(self.ep, self.cast, {"kind": "recap", "title": "Sidebar (2026-10-17)",
+        t = radio.script_md(self.ep, self.cast, {"kind": "recap", "title": "SampleApp (2026-10-17)",
                                                  "created": "2026-10-17T05:00:00Z"}, spend="spend: $0.01 = …")
         fm = t.split("---")[1]
-        for k in ('title: "Sidebar (2026-10-17)"', "date: 2026-10-17", "tags: [quorum, radio, recap, sidebar]", "summary:"):
+        for k in ('title: "SampleApp (2026-10-17)"', "date: 2026-10-17", "tags: [quorum, radio, recap, sampleapp]", "summary:"):
             self.assertIn(k, fm)
         self.assertIn("calls: 1 (the script, one call, effort medium)", t)
         self.assertIn("inputs: the day's stories (1 of 1 session(s) told; no git log, no note diffs)", t)
@@ -656,19 +656,19 @@ class CliCase(FixtureCase):
                               env=env, capture_output=True, text=True)
 
     def episodes(self):
-        return [m for m in self.fx.store.list(NOW) if m["title"] != "Sidebar (2026-10-15)"]
+        return [m for m in self.fx.store.list(NOW) if m["title"] != "SampleApp (2026-10-15)"]
 
     def test_a_recap_with_no_stories_makes_them_first_with_no_claude_on_path(self):
         """#136 + §6.1/§6.5: the stories are made first (fake model), then the episode; no `claude` anywhere."""
         bare = "/usr/bin:/bin"
         self.assertIsNone(shutil.which('claude', path=bare))
         self.assertFalse((self.fx.store_root / "stories").exists())
-        p = self.cli("sidebar", "--fake", "--no-voice", path=bare)
+        p = self.cli("sampleapp", "--fake", "--no-voice", path=bare)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue((self.fx.store_root / "stories" / "5e551000-0000-0000-0000-0000000000aa.json").exists())
         [m] = self.episodes()
         self.assertEqual((m["kind"], m["project"], m["title"], m["status"], m["kept"], m["calls"]),
-                         ("recap", "sidebar", "Sidebar (2026-10-17)", "unvoiced", False, 1))
+                         ("recap", "sampleapp", "SampleApp (2026-10-17)", "unvoiced", False, 1))
         self.assertEqual(m["spend"], "spend: $0.0000 = recap 1 call $0.0000 + story checks 1 call(s) $0.0000 "
                                      "(the fake model: nothing was sent)")
         self.assertNotIn("with", m)
@@ -677,7 +677,7 @@ class CliCase(FixtureCase):
         for name in ("Chronicler", "Architect", "Builder", "Operator"):
             self.assertIn(name, md)
         self.assertIn("1 of 1 session(s) told", md)
-        self.assertIn("stories: checking 1 session(s) of sidebar first", p.stderr)
+        self.assertIn("stories: checking 1 session(s) of sampleapp first", p.stderr)
         self.assertFalse((self.fx.config / "anthropic-spend.json").exists())        # the fake spends nothing
 
     def test_one_model_call_per_recap(self):
@@ -694,10 +694,10 @@ class CliCase(FixtureCase):
         quiet = io.StringIO()
         try:
             with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-                self.assertEqual(radio.main(["sidebar", "--fake", "--no-voice"]), 0)
+                self.assertEqual(radio.main(["sampleapp", "--fake", "--no-voice"]), 0)
                 self.assertEqual(calls, ["story", "recap"])
                 calls.clear()
-                self.assertEqual(radio.main(["sidebar", "--fake", "--no-voice"]), 0)    # the stories are up to date
+                self.assertEqual(radio.main(["sampleapp", "--fake", "--no-voice"]), 0)    # the stories are up to date
                 self.assertEqual(calls, ["recap"])
         finally:
             model_api.call = real
@@ -708,7 +708,7 @@ class CliCase(FixtureCase):
                     os.environ[k] = v
 
     def test_events_stream_each_line_then_done(self):
-        p = self.cli("sidebar", "--fake", "--no-voice", "--events")
+        p = self.cli("sampleapp", "--fake", "--no-voice", "--events")
         self.assertEqual(p.returncode, 0, p.stderr)
         ev = [json.loads(x) for x in p.stdout.splitlines()]
         self.assertEqual((ev[0]["event"], ev[0]["kind"]), ("started", "recap"))
@@ -726,45 +726,45 @@ class CliCase(FixtureCase):
         self.assertEqual(sorted(self.episodes()[0]["timings"]), ["script", "stories", "total"])
 
     def test_nothing_today_refuses_at_zero_cost(self):
-        p = self.cli("meridian", "--no-voice")       # not --fake: a model call would fail the test env
+        p = self.cli("sampleidle", "--no-voice")       # not --fake: a model call would fail the test env
         self.assertEqual(p.returncode, 1)
-        self.assertIn("nothing on meridian today", p.stderr)
+        self.assertIn("nothing on sampleidle today", p.stderr)
         self.assertEqual(self.episodes(), [])
         self.assertFalse((self.fx.config / "anthropic-spend.json").exists())
 
     def test_an_inactive_project_is_refused(self):
         f = self.fx.vault / "06_Metadata" / "quorum-projects.json"
         d = json.loads(f.read_text())
-        d["projects"]["sidebar"]["active"] = False
+        d["projects"]["sampleapp"]["active"] = False
         f.write_text(json.dumps(d))
-        p = self.cli("sidebar", "--fake", "--no-voice")
+        p = self.cli("sampleapp", "--fake", "--no-voice")
         self.assertEqual(p.returncode, 2)
         self.assertIn("inactive", p.stderr)
 
     def test_inputs_prints_todays_stories_as_json(self):
         self.fx.tell()
-        p = self.cli("inputs", "sidebar")
+        p = self.cli("inputs", "sampleapp")
         self.assertEqual(p.returncode, 0, p.stderr)
         o = json.loads(p.stdout)
-        self.assertEqual((o["project"], o["since"][:19], o["told"]), ("sidebar", "2026-10-16T15:00:00", 1))
+        self.assertEqual((o["project"], o["since"][:19], o["told"]), ("sampleapp", "2026-10-16T15:00:00", 1))
 
     def test_the_operator_invite_is_gone(self):
         """#137: what waits on Sang is always in the script."""
-        p = self.cli("sidebar", "--fake", "--no-voice", "--with", "operator")
+        p = self.cli("sampleapp", "--fake", "--no-voice", "--with", "operator")
         self.assertEqual(p.returncode, 2)
         self.assertIn("--with was removed", p.stderr)
         self.assertEqual(self.episodes(), [])
 
     def test_today_only(self):
-        for args in (["sidebar", "week"], ["sidebar", "yesterday"], ["sidebar", "2026-10-15"],
-                     ["sidebar", "--since", "2026-10-16T00:00:00Z"], ["sidebar", "--until", "2026-10-16T00:00:00Z"]):
+        for args in (["sampleapp", "week"], ["sampleapp", "yesterday"], ["sampleapp", "2026-10-15"],
+                     ["sampleapp", "--since", "2026-10-16T00:00:00Z"], ["sampleapp", "--until", "2026-10-16T00:00:00Z"]):
             p = self.cli(*args, "--fake", "--no-voice")
             self.assertEqual(p.returncode, 2, args)
             self.assertIn("Today only", p.stderr)
         self.assertEqual(self.episodes(), [])
 
     def test_brainstorm_and_tonight_are_gone(self):
-        p = self.cli("brainstorm", "sidebar", "Should the gate run first?")
+        p = self.cli("brainstorm", "sampleapp", "Should the gate run first?")
         self.assertEqual(p.returncode, 2)
         self.assertIn("removed", p.stderr)
         p = self.cli("tonight")
@@ -772,7 +772,7 @@ class CliCase(FixtureCase):
         self.assertIn("quorum radio <project>", p.stderr)
         p = self.cli("dance")
         self.assertEqual(p.returncode, 2)
-        self.assertIn("sidebar", p.stderr)
+        self.assertIn("sampleapp", p.stderr)
 
 
 class SpokenCase(unittest.TestCase):
@@ -781,18 +781,18 @@ class SpokenCase(unittest.TestCase):
         self.assertEqual(radio.spoken("The gate moved (D1, O3). It merged [O1]. Let's hear from the Builder.", dropped),
                          "The gate moved. It merged.")
         self.assertEqual(dropped, ["Let's hear from the Builder."])
-        self.assertEqual(radio.spoken("Line one (the opener) stays. P14 waits on **you**."),
-                         "Line one (the opener) stays. P14 waits on you.")
+        self.assertEqual(radio.spoken("Line one (the opener) stays. SAMPLE-X9 waits on **you**."),
+                         "Line one (the opener) stays. SAMPLE-X9 waits on you.")
         self.assertEqual(radio.spoken("Architect, over to you."), "")
         self.assertEqual(radio.spoken("Over to you, Builder. Good night."), "Good night.")
         kept = "Radio moved over to the API. The settings panel went, and the desks of the team stay."
         self.assertEqual(radio.spoken(kept), kept)                          # content, not a hand-over
 
     def test_the_verbatim_lines(self):
-        self.assertEqual(radio.decision_line({"text": "No editor", "quote": "we don't need editor"}),
-                         'You decided: No editor. In your words: "we don\'t need editor".')
-        self.assertEqual(radio.decision_line({"text": "Desk first.", "quote": None}), "You decided: Desk first.")
-        self.assertEqual(radio.open_line({"text": "Sang walks the Domain tab."}), "Still open: Sang walks the Domain tab.")
+        self.assertEqual(radio.decision_line({"text": "SAMPLE-D1 no widget", "quote": "we don't need the widget"}),
+                         'You decided: SAMPLE-D1 no widget. In your words: "we don\'t need the widget".')
+        self.assertEqual(radio.decision_line({"text": "SAMPLE-D2 first.", "quote": None}), "You decided: SAMPLE-D2 first.")
+        self.assertEqual(radio.open_line({"text": "SAMPLE-W1: walk the sample tab."}), "Still open: SAMPLE-W1: walk the sample tab.")
         self.assertEqual(radio.spoken_day("2026-11-28"), "Saturday, November 28")
 
 

@@ -52,6 +52,9 @@ tooling that spends no model tokens:
   quorum story <project> [--refresh]
       Today's work on a project, told from its Claude Code sessions (scripts/story.py).
       Radio and Story call the Anthropic API on Quorum's own key (scripts/model_api.py).
+  quorum terms lookup|list|add|remove <project> [<term>]
+      A project's ids where its own notes define them, and Story's list of them
+      (scripts/terms.py, run as a subprocess; $0).
   quorum web start|stop|status|logs|dev
       Radio Studio, the React front over a 127.0.0.1 API (scripts/web_ctl.py).
   quorum overnight <project> | list | score [project]
@@ -72,6 +75,7 @@ REPO = Path(__file__).resolve().parent.parent
 SPEND_SCRIPT = REPO / "scripts" / "spend_readout.py"
 RADIO_SCRIPT = REPO / "scripts" / "radio.py"
 STORY_SCRIPT = REPO / "scripts" / "story.py"
+TERMS_SCRIPT = REPO / "scripts" / "terms.py"
 
 RETIRED = {"ask", "converse", "knower", "init", "search", "agent", "vault",
            "brainstorm", "autopilot", "run", "status"}
@@ -129,6 +133,10 @@ USAGE = """usage: quorum <command> [options]
                   big picture, decisions (who decided), what came out; --refresh
                   checks each session first, sending only what is new since the
                   last check (nothing new = no call)
+  terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
+                  a project's ids (P3, D17, Notes/34 …) where that project's notes
+                  define them: the name given there, the note and line, the
+                  passage, the newest uses; the list Story marks ($0)
   web start [--fake] | stop | status | logs [-f] | dev | build
                   Radio Studio on http://127.0.0.1:4747: Story, Recap, Projects,
                   Roles, Agent (the key, the model, this month's spend)
@@ -922,6 +930,11 @@ def cmd_story(args):
     return subprocess.call([sys.executable, str(STORY_SCRIPT)] + list(args))
 
 
+def cmd_terms(args):
+    """Terms runs in its own process like story: the core never imports it."""
+    return subprocess.call([sys.executable, str(TERMS_SCRIPT)] + list(args))
+
+
 def cmd_web(args):
     """Radio Studio's start/stop (QR-23), in its own process like radio."""
     return subprocess.call([sys.executable, str(REPO / "scripts" / "web_ctl.py")] + list(args))
@@ -976,6 +989,8 @@ def main(argv):
         return cmd_radio(rest)
     if sub == "story":
         return cmd_story(rest)
+    if sub == "terms":
+        return cmd_terms(rest)
     if sub == "web":
         return cmd_web(rest)
     if sub == "study":

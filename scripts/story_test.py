@@ -450,16 +450,16 @@ class CheckCase(Base):
         self.assertIsNone(self.fx.view("sidebar")["sessions"][0]["story"])   # nothing landed; the next check starts over
 
     def test_an_edited_note_never_shows_its_old_summary(self):
-        """11-28: "00 - Concept" read its old summary ("empty at creation") after an edit. An edited note says what
+        """11-28: an edited note read its old summary after the edit. An edited note says what
         changed (the model is asked for a line for every note) or only "Updated: <title>"; only a note the session
         made may be told by its summary."""
         fx = self.fx
-        fx.note("01_Projects/Sidebar/00 - Concept.md", "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\n")
+        fx.note("01_Projects/Sidebar/00 - Concept.md", "---\nsummary: \"OLD-SUMMARY SAMPLE\"\n---\n# C\n\nOld.\n")
         fx.commit("2026-10-16T11:00:00Z")
         t = fx.session(fx.vault)
-        t.prompt("rewrite the concept for the specialist", ts(1))
+        t.prompt("SAMPLE: rewrite the concept", ts(1))
         p = fx.note("01_Projects/Sidebar/00 - Concept.md",
-                    "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\n")
+                    "---\nsummary: \"OLD-SUMMARY SAMPLE\"\n---\n# C\n\nOld.\nSAMPLE-ADDED line one.\n")
         t.tool("Edit", {"file_path": str(p)}, ts(1, 1))
         n = fx.note("01_Projects/Sidebar/62 - Fresh Design.md", "---\nsummary: \"FRESH-SUMMARY the new design\"\n---\n# F\n")
         t.tool("Write", {"file_path": str(n)}, ts(1, 2))
@@ -478,19 +478,19 @@ class CheckCase(Base):
         # The model's line wins; a later check shows it as the line so far and may replace it.
         t.prompt("and a second pass", ts(2))
         fx.note("01_Projects/Sidebar/00 - Concept.md",
-                "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\nDesk first.\n")
+                "---\nsummary: \"OLD-SUMMARY SAMPLE\"\n---\n# C\n\nOld.\nSAMPLE-ADDED line one.\nSAMPLE-ADDED line two.\n")
         t.tool("Edit", {"file_path": str(p)}, ts(2, 1))
-        rec = Recording({"big_picture": "bp", "output_lines": [{"ref": "00 - Concept", "text": "Now leads with the specialist."}]})
+        rec = Recording({"big_picture": "bp", "output_lines": [{"ref": "00 - Concept", "text": "SAMPLE-LINE: the concept changed."}]})
         fx.refresh("sidebar", rec)
         notes = {o["ref"]: o["text"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"}
-        self.assertEqual(notes["01_Projects/Sidebar/00 - Concept.md"], "Now leads with the specialist.")
+        self.assertEqual(notes["01_Projects/Sidebar/00 - Concept.md"], "SAMPLE-LINE: the concept changed.")
         t.prompt("a third pass", ts(3))
         fx.note("01_Projects/Sidebar/00 - Concept.md",
-                "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\nDesk first.\nZ.\n")
+                "---\nsummary: \"OLD-SUMMARY SAMPLE\"\n---\n# C\n\nOld.\nSAMPLE-ADDED line one.\nSAMPLE-ADDED line two.\nZ.\n")
         t.tool("Edit", {"file_path": str(p)}, ts(3, 1))
         rec = Recording({"big_picture": "bp"})
         fx.refresh("sidebar", rec)
-        self.assertIn("line so far: Now leads with the specialist.", rec.prompts[0])
+        self.assertIn("line so far: SAMPLE-LINE: the concept changed.", rec.prompts[0])
 
     def test_housekeeping_notes_never_come_out_and_are_never_sent(self):
         """A note map, the repo catalog and any "Auto-generated" note are housekeeping, not what came out."""

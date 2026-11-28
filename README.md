@@ -34,6 +34,7 @@ quorum hook --replay [--sessions N] [--show N] [--json]
 quorum radio <project> [--fake] [--no-voice] [--events]
 quorum radio inputs <project>
 quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
+quorum terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
 quorum web start [--fake] [--port N] [--no-open] | stop | status | logs [-f] | dev [--fake] | build
 quorum overnight <project> [--dry-run] [--events] | overnight list | overnight score [project]
 quorum version
@@ -318,6 +319,33 @@ sessions, for an owner who wants the high-level view, not the code.
   follows the store's 7 days. `--refresh` checks first; without it `quorum story`
   is a $0 read.
 
+## Terms
+
+A story's ids (P3, D17, QR-2, #12, Notes/34 …) are looked up **per project**, when
+the owner asks (`scripts/terms.py`; Story's **Look up a term**, or `quorum terms
+lookup <project> <term>`):
+
+- **Lookup ($0, code).** The vault index's search, bounded to the project's vault
+  folders, hands over the notes that use the term (a bounded scan of those folders
+  when the index shows no definition). A definition site is found by its shape,
+  strongest first: a table row whose first cell starts with the bold term
+  (`| **P3 · The first walk** |`), a note title that starts with it
+  (`P3 Design — …`), a heading that starts with it (`## D17 · …`), a bold
+  `**term**` then `—`, `:` or `·`, and last a row whose first cell is the bare id
+  (`| C4 | … |`); ties go to the newest note. The name is the text after the term
+  there. The answer is the name, the note, section and line, the passage itself
+  (the row, the heading's section, the title note's summary) and the newest notes
+  that use it; not defined → the notes that use it most. A folder ref (`Notes/34`)
+  is that note. An id matches as a whole token, by case (P3 is not p3, nor inside
+  P30 or MP3).
+- **The list** is state the owner made: `.quorum/radio/terms/<project>.json`
+  (add re-runs the lookup; remove drops the term and its explanation; no sweep).
+  Story marks each listed term wherever the project's stories use it; a click
+  opens its card.
+- **Simple / More detail** is ONE call (effort `low`, schema `{simple, detailed,
+  related}`) over the passage and the three newest uses, kept in the term's entry
+  under the sha256 of what it read: remade only when that changes. Under the cap.
+
 ## The model and the key
 
 `scripts/model_api.py` (stdlib, `urllib`) is Radio and Story's one door to a model:
@@ -335,8 +363,8 @@ sent. Actual costs from each reply's `usage` go to
 (one rate table in the repo). `quorum overnight` is different: an agent session
 with tools, it keeps the `claude` CLI.
 
-The stdlib core never imports radio, story or the model door: the CLI runs them
-as subprocesses, and the TTS lives in the sidecar.
+The stdlib core never imports radio, story, terms or the model door: the CLI runs
+them as subprocesses, and the TTS lives in the sidecar.
 
 ## Radio Studio
 
@@ -355,7 +383,10 @@ voice. It is never a login item and never restarts itself.
   both, relayed over SSE; cancel deletes a partial episode), the agent (`GET /
   PUT /api/agent`, `POST /api/agent/check` lists the key's models with no
   tokens, `DELETE /api/agent/key`; the key is never returned), projects (list,
-  check, add, edit, (de)activate) and roles. It binds 127.0.0.1 only and refuses
+  check, add, edit, (de)activate), roles and terms (`GET /api/terms?project=`,
+  `POST /api/terms/lookup` ($0, adds nothing), `POST /api/terms` (add),
+  `POST /api/terms/explain` (one short call, synchronous; 402 at the cap),
+  `DELETE /api/terms/<project>/<term>`). It binds 127.0.0.1 only and refuses
   a foreign `Host` or `Origin` (the Vite dev origin is allowed).
 - **The app** (`radio-web/`, Vite + React + TypeScript, Tailwind, Radix
   primitives, TanStack Query; exact pins, `package-lock.json` tracked,
@@ -443,6 +474,7 @@ scripts/lint.py            quorum lint (and its tests)
 scripts/curate.py          quorum curate (and its tests)
 scripts/radio.py           quorum radio: today's inputs from the stories, the one-call script, its voices and coverage, the export, the voice job (and its tests)
 scripts/story.py           quorum story: today's sessions of a project, incremental checks, the story (and its tests)
+scripts/terms.py           quorum terms: a project's ids looked up in its own notes, the list, the cached explain (and its tests)
 scripts/model_api.py       the Anthropic Messages API on Quorum's own key: the cap, the ledger, the fake (and its tests)
 scripts/radio_store.py     the per-host episode store (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)

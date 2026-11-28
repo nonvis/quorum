@@ -127,16 +127,16 @@ class WebCase(unittest.TestCase):
         s, o = self.j("GET", "/api/projects")
         self.assertEqual(s, 200)
         ids = [p["id"] for p in o["projects"]]
-        self.assertIn("sidebar", ids)
+        self.assertIn("sampleapp", ids)
         self.assertTrue(all("active" in p for p in o["projects"]))
-        s, c = self.j("POST", "/api/projects/check", {"id": "sidebar", "name": "S", "notes": ["01_Projects/Sidebar/13 - *.md"],
-                                                       "folders": ["01_Projects/Sidebar"], "repos": [], "concept": []})
+        s, c = self.j("POST", "/api/projects/check", {"id": "sampleapp", "name": "S", "notes": ["01_Projects/SampleApp/13 - *.md"],
+                                                       "folders": ["01_Projects/SampleApp"], "repos": [], "concept": []})
         self.assertEqual(s, 200)
         self.assertTrue(any("already exists" in e for e in c["errors"]))
-        s, r = self.j("PATCH", "/api/projects/meridian", {"active": False})
+        s, r = self.j("PATCH", "/api/projects/sampleidle", {"active": False})
         self.assertEqual(s, 200, r)
-        self.assertFalse(next(p for p in self.j("GET", "/api/projects")[1]["projects"] if p["id"] == "meridian")["active"])
-        self.j("PATCH", "/api/projects/meridian", {"active": True})
+        self.assertFalse(next(p for p in self.j("GET", "/api/projects")[1]["projects"] if p["id"] == "sampleidle")["active"])
+        self.j("PATCH", "/api/projects/sampleidle", {"active": True})
         s, r = self.j("PATCH", "/api/projects/nope", {"active": True})
         self.assertEqual(s, 404)
 
@@ -144,10 +144,10 @@ class WebCase(unittest.TestCase):
         s, o = self.j("GET", "/api/projects/candidates")
         self.assertEqual(s, 200)
         self.assertIn("repos", o)
-        self.assertNotIn("01_Projects/Sidebar", o["folders"])            # taken
-        s, d = self.j("POST", "/api/projects/derive", {"folder": "01_Projects/Sidebar"})
+        self.assertNotIn("01_Projects/SampleApp", o["folders"])            # taken
+        s, d = self.j("POST", "/api/projects/derive", {"folder": "01_Projects/SampleApp"})
         self.assertEqual(s, 200, d)
-        self.assertEqual(d["spec"]["id"], "sidebar")
+        self.assertEqual(d["spec"]["id"], "sampleapp")
         self.assertTrue(any("already" in e for e in d["check"]["errors"]))
         self.assertEqual(self.j("POST", "/api/projects/derive", {})[0], 400)
 
@@ -162,10 +162,10 @@ class WebCase(unittest.TestCase):
     def test_stories_read_then_refresh_as_a_job(self):
         for f in (self.fx.store_root / "stories").glob("*.json"):
             f.unlink()
-        s, v = self.j("GET", "/api/stories?project=sidebar")
+        s, v = self.j("GET", "/api/stories?project=sampleapp")
         self.assertEqual(s, 200, v)
         self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
-        self.assertEqual((v["project"], v["name"], v["day"]), ("sidebar", "Sidebar", "2026-10-17"))
+        self.assertEqual((v["project"], v["name"], v["day"]), ("sampleapp", "SampleApp", "2026-10-17"))
         self.assertEqual(set(v["spend"]), {"month", "usd", "cap_usd"})
         self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (20.0, {"present": True}))
         [sess] = v["sessions"]
@@ -175,45 +175,45 @@ class WebCase(unittest.TestCase):
                          ("5e551000", None, None, None))
         self.assertTrue(sess["first_prompt"].startswith("put the safety check first"))
         self.assertGreater(sess["pending"], 0)
-        job, ev = self.generate({"project": "sidebar"}, "/api/stories/refresh")
+        job, ev = self.generate({"project": "sampleapp"}, "/api/stories/refresh")
         kinds = [e["event"] for e in ev]
         self.assertEqual((kinds[0], kinds[-2], kinds[-1]), ("started", "done", "exit"))
-        self.assertEqual((ev[0]["kind"], ev[0]["project"], ev[-1]["code"]), ("story", "sidebar", 0))
+        self.assertEqual((ev[0]["kind"], ev[0]["project"], ev[-1]["code"]), ("story", "sampleapp", 0))
         [se] = [e for e in ev if e["event"] == "session"]
         self.assertEqual((se["id"], se["changed"], se["cost_usd"]), (sess["id"], True, 0.0))
         self.assertEqual(set(se["added"]), {"decisions", "outputs"})
         self.assertIn("story", [j["kind"] for j in self.j("GET", "/api/jobs")[1]["jobs"]])
-        [sess] = self.j("GET", "/api/stories?project=sidebar")[1]["sessions"]
+        [sess] = self.j("GET", "/api/stories?project=sampleapp")[1]["sessions"]
         st = sess["story"]
         self.assertEqual(set(st), {"big_picture", "now", "decisions", "outputs", "open"})
         self.assertEqual(sess["pending"], 0)
         self.assertEqual(sess["last_check_usd"], 0.0)
         self.assertTrue(all(set(o) == {"kind", "text", "ref", "at", "new"} for o in st["outputs"]))
         self.assertTrue(all(set(d) == {"text", "by", "quote", "at", "new"} for d in st["decisions"]))
-        job, ev = self.generate({"project": "sidebar", "session": sess["id"]}, "/api/stories/refresh")
+        job, ev = self.generate({"project": "sampleapp", "session": sess["id"]}, "/api/stories/refresh")
         self.assertEqual([e for e in ev if e["event"] == "session"][0]["changed"], False)   # nothing new: no call
 
     def test_stories_refusals(self):
-        for q in ("", "?project=nope", "?project=bastion-x"):
+        for q in ("", "?project=nope", "?project=samplepartner-x"):
             s, o = self.j("GET", "/api/stories" + q)
             self.assertEqual((s, set(o)), (400, {"error"}), q)
-        self.j("PATCH", "/api/projects/meridian", {"active": False})
+        self.j("PATCH", "/api/projects/sampleidle", {"active": False})
         try:
-            self.assertEqual(self.j("GET", "/api/stories?project=meridian")[0], 400)          # inactive
-            self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "meridian"})[0], 400)
+            self.assertEqual(self.j("GET", "/api/stories?project=sampleidle")[0], 400)          # inactive
+            self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "sampleidle"})[0], 400)
         finally:
-            self.j("PATCH", "/api/projects/meridian", {"active": True})
+            self.j("PATCH", "/api/projects/sampleidle", {"active": True})
         self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "nope"})[0], 400)
-        self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "sidebar", "session": "../x"})[0], 400)
+        self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "sampleapp", "session": "../x"})[0], 400)
 
     def test_one_job_at_a_time_for_recaps_and_stories(self):
-        job = self.app._start("story", "sidebar", [sys.executable, "-c", "import time; time.sleep(20)"])
+        job = self.app._start("story", "sampleapp", [sys.executable, "-c", "import time; time.sleep(20)"])
         try:
-            for path, body in (("/api/generate", {"project": "sidebar"}), ("/api/stories/refresh", {"project": "sidebar"})):
+            for path, body in (("/api/generate", {"project": "sampleapp"}), ("/api/stories/refresh", {"project": "sampleapp"})):
                 s, o = self.j("POST", path, body)
                 self.assertEqual((s, set(o)), (409, {"error"}), path)
             running = self.j("GET", "/api/health")[1]["running"]
-            self.assertEqual([(r["kind"], r["project"], r["done"]) for r in running], [("story", "sidebar", False)])
+            self.assertEqual([(r["kind"], r["project"], r["done"]) for r in running], [("story", "sampleapp", False)])
             self.assertTrue({"id", "kind", "project", "started", "done"} <= set(running[0]))
         finally:
             self.j("POST", "/api/jobs/%s/cancel" % job.id)
@@ -257,7 +257,7 @@ class WebCase(unittest.TestCase):
     # ── episodes ───────────────────────────────────────────────────────────
 
     def test_generate_a_recap_then_play_keep_export_and_delete(self):
-        job, ev = self.generate({"project": "sidebar"})
+        job, ev = self.generate({"project": "sampleapp"})
         kinds = [e["event"] for e in ev]
         self.assertEqual((kinds[0], ev[0]["kind"]), ("started", "recap"))
         self.assertIn("line", kinds)
@@ -285,7 +285,7 @@ class WebCase(unittest.TestCase):
         """The tuning loop: vote on a recap line, read it on the role page that shapes it, edit the role. A one-call
         script (#137) is shaped by the host role's `## Recap` section alone: its votes are the host's; an older
         episode's votes stay with their speakers."""
-        job, ev = self.generate({"project": "sidebar"})
+        job, ev = self.generate({"project": "sampleapp"})
         eid = ev[0]["id"]
         sc = self.j("GET", "/api/episodes/%s" % eid)[1]["script"]
         self.assertEqual(sc["format"], "script")
@@ -305,7 +305,7 @@ class WebCase(unittest.TestCase):
         fb = next(x for x in role["feedback"] if x["episode"] == eid)
         self.assertEqual((fb["note"], fb["excerpt"]), ("say the repo", line["text"]))
         st = __import__("radio_store").Store(self.fx.store_root)
-        old = st.new("recap", "sidebar", NOW, {"title": "Sidebar (old panel)", "status": "unvoiced"})
+        old = st.new("recap", "sampleapp", NOW, {"title": "SampleApp (old panel)", "status": "unvoiced"})
         st.write_script(old, {"v": 5, "lines": [{"i": 0, "speaker": "host", "kind": "ask", "text": "What changed?", "on_air": True},
                                                 {"i": 1, "speaker": "builder", "kind": "answer", "text": "I know X.", "on_air": True}]}, "# x\n")
         s, f = self.j("POST", "/api/episodes/%s/feedback" % old, {"target": "line", "n": 1, "vote": "up"})
@@ -323,8 +323,8 @@ class WebCase(unittest.TestCase):
         self.assertEqual(self.j("DELETE", "/api/episodes/%s/feedback/%s" % (eid, fid))[0], 200)
 
     def test_generate_refusals(self):
-        for body in ({"project": "nope"}, {"kind": "brainstorm", "project": "sidebar", "question": "Gate first?"},
-                     {"project": "sidebar", "range": "week"}, {"project": "sidebar", "question": "why?"}):
+        for body in ({"project": "nope"}, {"kind": "brainstorm", "project": "sampleapp", "question": "Gate first?"},
+                     {"project": "sampleapp", "range": "week"}, {"project": "sampleapp", "question": "why?"}):
             s, o = self.j("POST", "/api/generate", body)
             self.assertEqual((s, set(o)), (400, {"error"}), body)
 
@@ -332,7 +332,7 @@ class WebCase(unittest.TestCase):
         """#137: the Operator's invite is gone (what waits on Sang is always in the script); an old browser tab that
         still sends `with` gets its recap, not a 400."""
         for w in (["operator"], ["builder"], "x"):
-            job, ev = self.generate({"project": "sidebar", "with": w})
+            job, ev = self.generate({"project": "sampleapp", "with": w})
             self.assertEqual(ev[-1], dict(ev[-1], event="exit", code=0), w)
             argv = self.app.jobs[job].proc.args
             self.assertNotIn("--with", argv)
@@ -343,14 +343,14 @@ class WebCase(unittest.TestCase):
             self.assertEqual(self.j(m, p, {} if m == "POST" else None)[0], 404, p)
 
     def test_a_refused_recap_ends_its_job_with_the_reason(self):
-        job, ev = self.generate({"project": "meridian"})
+        job, ev = self.generate({"project": "sampleidle"})
         self.assertEqual(ev[-1]["event"], "exit")
         self.assertNotEqual(ev[-1]["code"], 0)
-        self.assertTrue(any(e["event"] == "error" and "nothing on meridian" in e["message"] for e in ev))
+        self.assertTrue(any(e["event"] == "error" and "nothing on sampleidle" in e["message"] for e in ev))
 
     def test_audio_is_served_with_ranges(self):
         st = __import__("radio_store").Store(self.fx.store_root)
-        eid = st.new("recap", "quorum", NOW, {"title": "Quorum (2026-10-17)", "status": "ready"})
+        eid = st.new("recap", "sampletool", NOW, {"title": "SampleTool (2026-10-17)", "status": "ready"})
         st.audio_path(eid).write_bytes(bytes(range(256)) * 4)
         s, h, b = self.req("GET", "/api/episodes/%s/audio" % eid)
         self.assertEqual((s, len(b), h["Accept-Ranges"]), (200, 1024, "bytes"))

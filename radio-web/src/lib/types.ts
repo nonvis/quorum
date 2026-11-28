@@ -309,3 +309,67 @@ export interface AgentSave {
   key?: string;
   model?: string;
 }
+
+// ── Terms (#139): a project's ids, looked up in its own notes, listed, explained ────────────────
+
+/** A definition site's shape (strongest first), or `note` for a folder ref (Notes/34) that names the note. */
+export type TermKind = 'row' | 'title' | 'heading' | 'bold' | 'cell' | 'note';
+
+export interface TermMention {
+  path: string;
+  title: string;
+  /** The note as the vault says it: "Notes/10". */
+  ref: string;
+  line: number;
+  text: string;
+  updated?: string | null;
+  /** How many lines of the note use the term. */
+  count?: number;
+}
+
+/** What a lookup found ($0): the name and where the project's notes define it, or that they never do. */
+export interface TermLookup {
+  term: string;
+  project: string;
+  project_name: string;
+  found: boolean;
+  name: string | null;
+  path: string | null;
+  title: string | null;
+  ref: string | null;
+  line: number | null;
+  kind: TermKind | null;
+  section: string | null;
+  /** The defining row, section or summary itself (≤ ~1,500 tokens). */
+  passage: string;
+  /** Newest uses first; when not defined, the notes that use it most. */
+  mentions: TermMention[];
+  source?: 'index' | 'scan';
+}
+
+/** A term on a project's list, with its kept explanation (null until Simple / More detail is pressed). */
+export interface Term extends Omit<TermLookup, 'project' | 'project_name' | 'source'> {
+  added_at: string;
+  simple: string | null;
+  detailed: string | null;
+  related: string[];
+  explained_at: string | null;
+  cost_usd: number | null;
+}
+
+export interface TermList {
+  project: string;
+  terms: Term[];
+}
+
+export interface TermExplained {
+  term: string;
+  simple: string;
+  detailed: string;
+  related: string[];
+  /** $0 when the kept explanation was returned (its passage had not changed). */
+  cost_usd: number;
+  cached: boolean;
+  model?: string | null;
+  explained_at?: string | null;
+}

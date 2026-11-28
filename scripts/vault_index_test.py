@@ -38,10 +38,10 @@ class IndexCase(unittest.TestCase):
         self.mem = root / "memory"
         self.vault.mkdir()
         self.mem.mkdir()
-        note(self.vault / "01_Projects" / "Quorum" / "15 - Briefing.md",
+        note(self.vault / "01_Projects" / "SampleTool" / "15 - Briefing.md",
              "The rolling briefing. See [[06 - Decision Log]] and [[Spend Readout|the readout]].",
-             title="Briefing", summary='"Where Quorum is"', tags="[quorum, briefing]")
-        note(self.vault / "01_Projects" / "Quorum" / "06 - Decision Log.md",
+             title="Briefing", summary='"Where SampleTool is"', tags="[sampletool, briefing]")
+        note(self.vault / "01_Projects" / "SampleTool" / "06 - Decision Log.md",
              "Decision 95: dormant. Links back to [[15 - Briefing#State]].",
              title="Decision Log")
         note(self.vault / "03_Resources" / "Oracle Staleness.md",
@@ -49,12 +49,12 @@ class IndexCase(unittest.TestCase):
         note(self.vault / ".obsidian" / "skip.md", "obsidian config oracle")
         note(self.vault / "node_modules" / "pkg" / "README.md", "oracle vendored")
         note(self.mem / "feedback_close_ritual.md",
-             "Paste the spend line. Related: [[project_quorum_status]].",
+             "Paste the spend line. Related: [[project_sampletool_status]].",
              name="feedback-close-ritual",
              description='"Session close ritual: briefing + spend line"',
              metadata="")
-        note(self.mem / "project_quorum_status.md", "Quorum is parked.",
-             name="project_quorum_status", description='"Quorum status"')
+        note(self.mem / "project_sampletool_status.md", "SampleTool is parked.",
+             name="project_sampletool_status", description='"SampleTool status"')
         self.db = Path(self.tmp.name) / "index.db"
         self.idx = vi.Index(self.db, self.vault, self.mem)
         self.idx.refresh()
@@ -72,9 +72,9 @@ class IndexCase(unittest.TestCase):
         self.assertEqual((st["vault"], st["memory"]), (3, 2))
 
     def test_frontmatter_title_summary_tags_are_read(self):
-        d = self.idx.doc("vault:01_Projects/Quorum/15 - Briefing.md")
+        d = self.idx.doc("vault:01_Projects/SampleTool/15 - Briefing.md")
         self.assertEqual((d["title"], d["summary"], d["tags"]),
-                         ("Briefing", "Where Quorum is", "quorum briefing"))
+                         ("Briefing", "Where SampleTool is", "sampletool briefing"))
 
     def test_memory_description_is_its_summary(self):
         d = self.idx.doc("memory:feedback_close_ritual.md")
@@ -94,7 +94,7 @@ class IndexCase(unittest.TestCase):
         note(self.vault / "Mentions.md", "the briefing is mentioned here once")
         self.idx.refresh()
         self.assertEqual(self.paths(self.idx.search("briefing"))[0],
-                         "vault:01_Projects/Quorum/15 - Briefing.md")
+                         "vault:01_Projects/SampleTool/15 - Briefing.md")
 
     def test_search_matches_a_prefix(self):
         self.assertIn("vault:03_Resources/Oracle Staleness.md",
@@ -110,7 +110,7 @@ class IndexCase(unittest.TestCase):
 
     def test_search_any_term_matches_but_more_terms_rank_higher(self):
         hits = self.paths(self.idx.search("oracle briefing rolling"))
-        self.assertEqual(hits[0], "vault:01_Projects/Quorum/15 - Briefing.md")
+        self.assertEqual(hits[0], "vault:01_Projects/SampleTool/15 - Briefing.md")
         self.assertIn("vault:03_Resources/Oracle Staleness.md", hits)
 
     def test_search_puts_an_archived_note_after_a_live_one(self):
@@ -132,8 +132,19 @@ class IndexCase(unittest.TestCase):
                          ["memory:live_lease.md", "memory:archive/old_lease.md"])
 
     def test_search_can_filter_by_source(self):
-        hits = self.idx.search("quorum", source="memory")
+        hits = self.idx.search("sampletool", source="memory")
         self.assertTrue(hits and all(p.startswith("memory:") for p in self.paths(hits)))
+
+    def test_search_can_be_bound_to_folders(self):
+        # Terms (#139): a project's lookup searches its own folders only; a folder is a whole path
+        # segment ("01_Projects/Sample" is not "01_Projects/SampleTool").
+        self.assertIn("vault:03_Resources/Oracle Staleness.md", self.paths(self.idx.search("oracle")))
+        self.assertEqual(self.idx.search("oracle", folders=["01_Projects/SampleTool"]), [])
+        hits = self.idx.search("briefing", folders=["01_Projects/SampleTool/"])
+        self.assertTrue(hits and all(p.startswith("vault:01_Projects/SampleTool/") for p in self.paths(hits)))
+        self.assertEqual(self.idx.search("briefing", folders=["01_Projects/Sample"]), [])
+        self.assertEqual(self.paths(self.idx.search("stale", folders=["03_Resources", "01_Projects/SampleTool"])),
+                         ["vault:03_Resources/Oracle Staleness.md"])
 
     def test_search_never_returns_excluded_dirs(self):
         self.assertNotIn("vault:.obsidian/skip.md", self.paths(self.idx.search("oracle")))
@@ -141,7 +152,7 @@ class IndexCase(unittest.TestCase):
     # -- links ------------------------------------------------------------
     def test_outgoing_links_resolve_by_file_name_dropping_alias_and_heading(self):
         out = self.idx.links("15 - Briefing")["outgoing"]
-        self.assertIn(("06 - Decision Log", "vault:01_Projects/Quorum/06 - Decision Log.md"),
+        self.assertIn(("06 - Decision Log", "vault:01_Projects/SampleTool/06 - Decision Log.md"),
                       [(o["target"], o["path"]) for o in out])
 
     def test_an_unresolved_link_is_kept_with_no_path(self):
@@ -151,26 +162,26 @@ class IndexCase(unittest.TestCase):
     def test_backlinks_come_from_the_link_table(self):
         back = self.idx.links("06 - Decision Log")["backlinks"]
         self.assertEqual([b["path"] for b in back],
-                         ["vault:01_Projects/Quorum/15 - Briefing.md"])
+                         ["vault:01_Projects/SampleTool/15 - Briefing.md"])
 
     def test_a_shared_name_resolves_to_the_note_beside_the_linker(self):
         note(self.vault / "01_Projects" / "Crucible" / "06 - Decision Log.md", "Crucible's log.")
         self.idx.refresh()
-        out = self.idx.links("vault:01_Projects/Quorum/15 - Briefing.md")["outgoing"]
-        self.assertIn(("06 - Decision Log", "vault:01_Projects/Quorum/06 - Decision Log.md"),
+        out = self.idx.links("vault:01_Projects/SampleTool/15 - Briefing.md")["outgoing"]
+        self.assertIn(("06 - Decision Log", "vault:01_Projects/SampleTool/06 - Decision Log.md"),
                       [(o["target"], o["path"]) for o in out])
         back = self.idx.links("vault:01_Projects/Crucible/06 - Decision Log.md")["backlinks"]
         self.assertEqual(back, [])
 
     def test_a_shared_name_prefers_the_nearest_folder_then_a_path_in_the_link(self):
         note(self.vault / "01_Projects" / "Crucible" / "02 - Decisions.md", "c")
-        note(self.vault / "01_Projects" / "Permafrost" / "02 - Decisions.md", "p")
-        note(self.vault / "01_Projects" / "Permafrost" / "MVP" / "40 - Run.md",
+        note(self.vault / "01_Projects" / "SampleTwo" / "02 - Decisions.md", "p")
+        note(self.vault / "01_Projects" / "SampleTwo" / "MVP" / "40 - Run.md",
              "See [[02 - Decisions]] and [[Crucible/02 - Decisions|theirs]].")
         self.idx.refresh()
         out = self.idx.links("40 - Run")["outgoing"]
         self.assertEqual([o["path"] for o in out],
-                         ["vault:01_Projects/Permafrost/02 - Decisions.md",
+                         ["vault:01_Projects/SampleTwo/02 - Decisions.md",
                           "vault:01_Projects/Crucible/02 - Decisions.md"])
 
     def test_a_note_in_the_linkers_folder_beats_one_in_a_subfolder(self):
@@ -184,7 +195,7 @@ class IndexCase(unittest.TestCase):
 
     def test_memory_links_resolve_to_memory_files(self):
         out = self.idx.links("feedback_close_ritual")["outgoing"]
-        self.assertEqual([o["path"] for o in out], ["memory:project_quorum_status.md"])
+        self.assertEqual([o["path"] for o in out], ["memory:project_sampletool_status.md"])
 
     # -- freshness --------------------------------------------------------
     def test_a_changed_file_is_reindexed_on_refresh(self):
@@ -198,7 +209,7 @@ class IndexCase(unittest.TestCase):
         self.assertEqual(self.idx.search("Hermes"), [])
 
     def test_a_deleted_file_leaves_the_index_and_its_links(self):
-        (self.vault / "01_Projects" / "Quorum" / "15 - Briefing.md").unlink()
+        (self.vault / "01_Projects" / "SampleTool" / "15 - Briefing.md").unlink()
         r = self.idx.refresh()
         self.assertEqual(r["removed"], 1)
         self.assertEqual(self.idx.links("06 - Decision Log")["backlinks"], [])
@@ -247,7 +258,7 @@ class MentionsCase(unittest.TestCase):
                           if re.search(r"[0-9]", self.sha[:n]) and re.search(r"[a-f]", self.sha[:n]))
         git(self.repo, "worktree", "add", "-q", str(self.home / "nonvis" / "alpha-wt"))
         (self.home / "nonvis" / "datadir").mkdir()
-        inner = self.home / "projects" / "fluid" / "fluid-pkgs"
+        inner = self.home / "projects" / "samplethird" / "samplethird-pkgs"
         inner.mkdir(parents=True)
         git(inner, "init", "-q")
         self.vault = self.home / "vault"
@@ -256,7 +267,7 @@ class MentionsCase(unittest.TestCase):
              title="A")
         note(self.vault / "B.md",
              "The worktree ~/nonvis/alpha-wt/scripts/run.py and ~/nonvis/datadir/x and "
-             "~/nonvis/gone/y and ~/projects/fluid/fluid-pkgs/README.md. Decision #98.",
+             "~/nonvis/gone/y and ~/projects/samplethird/samplethird-pkgs/README.md. Decision #98.",
              title="B")
         note(self.vault / "C.md", "Edit `scripts/run.py` only.", title="C")
         (self.vault / "06_Metadata").mkdir()
@@ -285,7 +296,7 @@ class MentionsCase(unittest.TestCase):
         self.assertEqual((r["remote"], r["allowed"]), ("git@github.com:me/alpha.git", True))
 
     def test_a_repo_one_level_under_a_parent_dir_is_found(self):
-        r = self.repos()["fluid-pkgs"]
+        r = self.repos()["samplethird-pkgs"]
         self.assertEqual((r["status"], r["allowed"]), ("repo", False))
 
     def test_absent_and_non_git_roots_are_recorded_not_dropped(self):
@@ -307,10 +318,10 @@ class MentionsCase(unittest.TestCase):
 
     def test_a_removed_repo_becomes_absent(self):
         import shutil
-        shutil.rmtree(self.home / "projects" / "fluid")
+        shutil.rmtree(self.home / "projects" / "samplethird")
         self.idx.refresh()
         st = {r["name"]: r["status"] for r in self.idx.repos()}
-        self.assertNotEqual(st.get("fluid-pkgs"), "repo")
+        self.assertNotEqual(st.get("samplethird-pkgs"), "repo")
 
     def test_a_dot_named_path_is_not_a_repo(self):
         """~/nonvis/.host-busy-alpha is a lock file, not a missing repo."""
@@ -364,26 +375,26 @@ class HookCase(unittest.TestCase):
         self.vault = root / "vault"
         self.mem = root / "mem"
         self.mem.mkdir()
-        (self.mem / "MEMORY_PERMAFROST.md").write_text(
-            "---\nname: permafrost-index\ndescription: Permafrost's memory index\n---\n\nhooks\n")
-        note(self.vault / "01_Projects" / "Permafrost" / "28 - Briefing.md", "where it is",
-             title="Briefing", summary='"Where Permafrost is"')
-        note(self.vault / "01_Projects" / "Permafrost" / "07 - Litestream Restore.md",
-             "The restore drill: stop writers before litestream restores the WAL segments.",
-             title="Litestream Restore", summary='"How the restore drill runs"')
-        note(self.vault / "01_Projects" / "Partners" / "Samsung" / "21 - Bastion Briefing.md",
-             "listener", title="Bastion Briefing", summary='"Where Bastion is"')
+        (self.mem / "MEMORY_SAMPLETWO.md").write_text(
+            "---\nname: sampletwo-index\ndescription: SampleTwo's memory index\n---\n\nhooks\n")
+        note(self.vault / "01_Projects" / "SampleTwo" / "28 - Briefing.md", "where it is",
+             title="Briefing", summary='"Where SampleTwo is"')
+        note(self.vault / "01_Projects" / "SampleTwo" / "07 - SAMPLE Restore Drill.md",
+             "SAMPLE: stop writers before the restore replays the WAL segments.",
+             title="SAMPLE Restore Drill", summary='"How the SAMPLE drill runs"')
+        note(self.vault / "01_Projects" / "Partners" / "SampleCo" / "21 - SampleProj Briefing.md",
+             "listener", title="SampleProj Briefing", summary='"Where SampleProj is"')
         note(self.vault / "01_Projects" / "Old" / "00 - Old.md", "old", title="Old")
-        note(self.vault / "Action Queue" / "94 - Loqua asks.md", "asks", title="Loqua asks",
+        note(self.vault / "Action Queue" / "94 - SAMPLE asks.md", "asks", title="SAMPLE asks",
              summary='"Every open ask"')
-        note(self.vault / "Archive" / "Permafrost" / "07 - Old Restore.md", "old", title="Old")
+        note(self.vault / "Archive" / "SampleTwo" / "07 - Old Restore.md", "old", title="Old")
         (self.vault / "06_Metadata").mkdir()
         (self.vault / "06_Metadata" / "quorum-projects.json").write_text(json.dumps({
             "v": 1, "projects": {
-                "permafrost": {"name": "Permafrost", "folders": ["01_Projects/Permafrost"],
-                               "notes": ["01_Projects/Permafrost/28 - *.md"]},
-                "bastion": {"name": "Bastion", "folders": ["01_Projects/Partners/Samsung"],
-                            "notes": ["01_Projects/Partners/Samsung/21 - *.md"]},
+                "sampletwo": {"name": "SampleTwo", "folders": ["01_Projects/SampleTwo"],
+                               "notes": ["01_Projects/SampleTwo/28 - *.md"]},
+                "sampleproj": {"name": "SampleProj", "folders": ["01_Projects/Partners/SampleCo"],
+                            "notes": ["01_Projects/Partners/SampleCo/21 - *.md"]},
                 "old": {"name": "Old", "folders": ["01_Projects/Old"],
                         "notes": ["01_Projects/Old/00 - *.md"], "active": False}}}))
 
@@ -407,52 +418,52 @@ class HookCase(unittest.TestCase):
         return out["additionalContext"]
 
     def test_naming_a_project_injects_its_memory_index_then_briefing(self):
-        c = self.context(self.hook("let's work on permafrost"))
-        self.assertIn("memory:MEMORY_PERMAFROST.md — Permafrost's memory index", c)
-        self.assertIn("28 - Briefing.md — Where Permafrost is", c)
-        self.assertLess(c.index("MEMORY_PERMAFROST"), c.index("28 - Briefing"))
-        self.assertNotIn("Litestream", c)
+        c = self.context(self.hook("let's work on sampletwo"))
+        self.assertIn("memory:MEMORY_SAMPLETWO.md — SampleTwo's memory index", c)
+        self.assertIn("28 - Briefing.md — Where SampleTwo is", c)
+        self.assertLess(c.index("MEMORY_SAMPLETWO"), c.index("28 - Briefing"))
+        self.assertNotIn("SAMPLE Restore Drill", c)
 
     def test_a_projects_folder_name_names_it_too(self):
-        self.assertIn("21 - Bastion Briefing.md",
-                      self.context(self.hook("for samsung project, how is the listener?")))
+        self.assertIn("21 - SampleProj Briefing.md",
+                      self.context(self.hook("for sampleco project, how is the listener?")))
 
     def test_a_word_that_only_contains_the_name_is_no_mention(self):
-        self.assertEqual(self.context(self.hook("permafrosty mornings")), "")
+        self.assertEqual(self.context(self.hook("sampletwoy mornings")), "")
 
     def test_a_project_named_past_the_first_ten_words_is_a_passing_mention(self):
         self.assertEqual(self.context(self.hook(
-            "let's remove the unused volumes, it seems safe, then deploy to the permafrost box")), "")
-        self.assertIn("07 - Litestream Restore.md", self.context(self.hook(
-            "let's remove the unused volumes, it seems safe, then see permafrost/07")))
+            "let's remove the unused volumes, it seems safe, then deploy to the sampletwo box")), "")
+        self.assertIn("07 - SAMPLE Restore Drill.md", self.context(self.hook(
+            "let's remove the unused volumes, it seems safe, then see sampletwo/07")))
 
     def test_topic_words_without_a_project_inject_nothing(self):
         self.assertEqual(self.context(self.hook(
-            "how does the litestream restore drill handle the WAL segments?")), "")
+            "how does the sample restore drill handle the WAL segments?")), "")
 
     def test_an_inactive_project_injects_nothing(self):
         self.assertEqual(self.context(self.hook("anything left on old?")), "")
 
     def test_a_project_named_only_in_pasted_text_injects_nothing(self):
         self.assertEqual(self.context(self.hook(
-            "<pasted_content id=\"a\">permafrost deploy log</pasted_content> what now?")), "")
+            "<pasted_content id=\"a\">sampletwo deploy log</pasted_content> what now?")), "")
 
     def test_a_folder_and_number_injects_that_note(self):
-        c = self.context(self.hook("see permafrost/07 and AQ/94"))
-        self.assertIn("07 - Litestream Restore.md", c)
-        self.assertIn("94 - Loqua asks.md", c)
+        c = self.context(self.hook("see sampletwo/07 and AQ/94"))
+        self.assertIn("07 - SAMPLE Restore Drill.md", c)
+        self.assertIn("94 - SAMPLE asks.md", c)
         self.assertNotIn("Archive/", c)
 
     def test_a_note_is_injected_once_per_session(self):
-        self.assertIn("28 - Briefing", self.context(self.hook("let's work on permafrost")))
-        self.assertEqual(self.context(self.hook("back to permafrost")), "")
+        self.assertIn("28 - Briefing", self.context(self.hook("let's work on sampletwo")))
+        self.assertEqual(self.context(self.hook("back to sampletwo")), "")
         self.assertIn("28 - Briefing",
-                      self.context(self.hook("permafrost again", session="sess-2")))
+                      self.context(self.hook("sampletwo again", session="sess-2")))
 
     def test_the_context_is_capped(self):
-        refs = " ".join("permafrost/%02d" % i for i in range(30, 60))
+        refs = " ".join("sampletwo/%02d" % i for i in range(30, 60))
         for i in range(30, 60):
-            note(self.vault / "01_Projects" / "Permafrost" / ("%02d - N.md" % i), "n",
+            note(self.vault / "01_Projects" / "SampleTwo" / ("%02d - N.md" % i), "n",
                  title="N", summary='"' + "x" * 400 + '"')
         c = self.context(self.hook(refs))
         self.assertLessEqual(c.count("\n- "), 5)
@@ -460,21 +471,21 @@ class HookCase(unittest.TestCase):
 
     def test_a_harness_message_is_not_a_prompt(self):
         for tag in ("task-notification", "system-reminder"):
-            p = "<%s> permafrost done </%s>" % (tag, tag)
+            p = "<%s> sampletwo done </%s>" % (tag, tag)
             self.assertEqual(self.context(self.hook(p)), "", tag)
 
     def test_no_projects_file_injects_nothing(self):
         (self.vault / "06_Metadata" / "quorum-projects.json").unlink()
-        self.assertEqual(self.context(self.hook("let's work on permafrost")), "")
+        self.assertEqual(self.context(self.hook("let's work on sampletwo")), "")
 
     def test_off_switch(self):
-        p = self.hook("let's work on permafrost", {"QUORUM_HOOK": "off"})
+        p = self.hook("let's work on sampletwo", {"QUORUM_HOOK": "off"})
         self.assertEqual((p.returncode, p.stdout), (0, ""))
 
     def test_bad_input_or_no_vault_exits_0_silently(self):
         p = self.hook(None, raw="not json")
         self.assertEqual((p.returncode, p.stdout), (0, ""))
-        p = self.hook("permafrost", {"QUORUM_VAULT": str(self.vault / "nope")})
+        p = self.hook("sampletwo", {"QUORUM_VAULT": str(self.vault / "nope")})
         self.assertEqual((p.returncode, p.stdout), (0, ""))
         self.assertFalse((self.vault / "nope").exists())
 
@@ -486,24 +497,24 @@ class HookCase(unittest.TestCase):
     def test_hook_off_persists_until_on_and_status_says_which(self):
         self.toggle("off")
         self.assertIn("off", self.toggle("status").stdout)
-        self.assertEqual(self.context(self.hook("let's work on permafrost")), "")
+        self.assertEqual(self.context(self.hook("let's work on sampletwo")), "")
         self.toggle("on")
         self.assertIn("on", self.toggle("status").stdout)
-        self.assertIn("28 - Briefing", self.context(self.hook("let's work on permafrost")))
+        self.assertIn("28 - Briefing", self.context(self.hook("let's work on sampletwo")))
 
     def test_an_off_call_is_logged_as_off_without_hits(self):
         self.toggle("off")
-        self.hook("let's work on permafrost")
-        self.hook("let's work on permafrost", {"QUORUM_HOOK": "off"})
+        self.hook("let's work on sampletwo")
+        self.hook("let's work on sampletwo", {"QUORUM_HOOK": "off"})
         self.toggle("on")
-        self.hook("let's work on permafrost")
+        self.hook("let's work on sampletwo")
         lines = [json.loads(l) for l in
                  (self.vault / ".quorum" / "hook.log").read_text().splitlines()]
         self.assertEqual([(l["mode"], len(l["hits"]) > 0) for l in lines],
                          [("off", False), ("off", False), ("on", True)])
 
     def test_every_call_is_logged_for_the_readout(self):
-        self.hook("let's work on permafrost")
+        self.hook("let's work on sampletwo")
         self.hook("push")
         lines = [json.loads(l) for l in
                  (self.vault / ".quorum" / "hook.log").read_text().splitlines()]

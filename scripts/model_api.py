@@ -393,13 +393,15 @@ def list_models(key=None, transport=None):
 
 
 def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None, purpose="", transport=None, now=None,
-         fake_reply=None):
+         fake_reply=None, fake=None):
     """One Messages API call. Returns {"text", "json", "usage", "cost_usd", "model"}; raises CapReached
     (nothing sent) or ModelError. No temperature, top_p or top_k is ever sent. `fake_reply(request)` writes
     the reply's text when the fake answers (QUORUM_MODEL_FAKE=1, no transport given); it is never called
-    otherwise."""
+    otherwise. `fake` (True | False) overrides that for an in-process caller (Radio Studio's fake mode):
+    True answers with the fake whatever the transport, False is the real door even under the env."""
     model = model or get_model()
-    fake = transport is None and _fake_env()
+    if fake is None:
+        fake = transport is None and _fake_env()
     if fake:
         tr = (lambda *a: fake_transport(*a, reply=fake_reply)) if fake_reply else fake_transport
     else:

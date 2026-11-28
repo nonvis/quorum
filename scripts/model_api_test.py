@@ -296,6 +296,19 @@ class FakeCase(Base):
         r = model_api.call("s", "u", schema=schema, transport=t, fake_reply=must_not_send)
         self.assertEqual(r["json"], {"lines": ["real"]})
 
+    def test_an_in_process_caller_can_ask_for_the_fake_without_the_env(self):
+        # Radio Studio's fake mode (Terms' explain runs in the server's own process: no env to set per request).
+        schema = {"type": "object", "properties": {"simple": {"type": "string"}}}
+        r = model_api.call("s", "u", schema=schema, fake=True, transport=must_not_send)
+        self.assertEqual((r["json"], r["cost_usd"]), ({"simple": "fake simple"}, 0.0))
+        r = model_api.call("s", "u", schema=schema, fake=True, fake_reply=lambda req: json.dumps({"simple": "mine"}))
+        self.assertEqual(r["json"], {"simple": "mine"})
+        self.assertFalse((self.dir / "anthropic-spend.json").exists())
+        self.assertFalse((self.dir / "anthropic.key").exists())
+        os.environ["QUORUM_MODEL_FAKE"] = "1"                    # fake=False is the real door, even under the env
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", schema=schema, fake=False, transport=must_not_send)      # no key: nothing sent
+
 
 if __name__ == "__main__":
     unittest.main()

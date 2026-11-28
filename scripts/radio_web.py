@@ -5,8 +5,10 @@ and the built React app (radio-web/dist).
   python3 scripts/radio_web.py [--port 4747] [--fake]
 
 Episodes come from the per-host store (radio_store), projects from the vault
-(radio_projects), stories from scripts/story.py (#133), the key, model and spend
-from scripts/model_api.py (#131, #135; the key is never returned). A recap runs
+(radio_projects), stories from scripts/story.py (#133), a project's terms from
+scripts/terms.py (#139: looked up $0, listed in the store, explained in one
+short call), the key, model and spend from scripts/model_api.py (#131, #135; the key
+is never returned). A recap runs
 `radio.py <project> --events` and a story refresh `story.py refresh <project>
 --events` as a child process, one job at a time; their JSON lines are relayed
 over SSE. Started and stopped by `quorum web start|stop` (scripts/web_ctl.py);
@@ -37,6 +39,7 @@ import radio  # noqa: E402
 import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
 import story  # noqa: E402
+import terms  # noqa: E402
 
 DIST = REPO / "radio-web" / "dist"
 DEFAULT_PORT = 4747
@@ -45,7 +48,8 @@ JOB_KEEP = 50
 # What leaves the Mac (#135): the condensed transcript (story.py's limits) and the added lines of the vault notes.
 SENT_LINE = ("Story and Recap send these to Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
              "used with their short arguments and the first 200 characters of each tool's output, subagents' reports, "
-             "and the lines added to the vault notes a session wrote. Source code and whole files are not sent.")
+             "and the lines added to the vault notes a session wrote. A term's Simple / More detail sends the passage "
+             "that defines it and the lines of up to three notes that use it. Source code and whole files are not sent.")
 
 
 class HttpError(Exception):
@@ -239,6 +243,57 @@ class App:
                 raise HttpError(400, "not a session id: %r" % sid)
             argv += ["--session", sid]
         return self._start("story", pid, argv + ["--events"] + (["--fake"] if self.fake else []))
+
+    # ── terms (#139): a project's ids, looked up ($0), listed, explained ──
+    def _term_body(self, body):
+        pid = body.get("project")
+        projects = self._active(pid)
+        term = body.get("term")
+        if not isinstance(term, str):
+            raise HttpError(400, "a term is needed")
+        return pid, projects, term
+
+    def term_list(self, pid):
+        self._active(pid)
+        return terms.list_terms(pid, self.store.root)
+
+    def term_lookup(self, body):
+        pid, projects, term = self._term_body(body)
+        try:
+            return terms.lookup(pid, term, self.vault, projects)
+        except ValueError as e:
+            raise HttpError(400, str(e))
+
+    def term_add(self, body):
+        pid, projects, term = self._term_body(body)
+        try:
+            return terms.add(pid, term, self.vault, self.store.root, projects, now=self.now())
+        except ValueError as e:
+            raise HttpError(400, str(e))
+
+    def term_explain(self, body):
+        """One short call, synchronous; $0 when what it would read is what the kept explanation read."""
+        pid, projects, term = self._term_body(body)
+        try:
+            return terms.explain(pid, term, self.vault, self.store.root, projects, transport=self._transport(),
+                                 fake=True if self.fake else None, now=self.now())
+        except KeyError:
+            raise HttpError(404, "%s is not on %s's terms: add it first" % (term.strip(), projects[pid]["name"]))
+        except ValueError as e:
+            raise HttpError(400, str(e))
+        except model_api.CapReached as e:
+            raise HttpError(402, str(e))
+        except model_api.ModelError as e:
+            raise HttpError(502, model_api._scrub(e))
+
+    def term_remove(self, pid, term):
+        self._active(pid)
+        try:
+            return terms.remove(pid, term, self.store.root)
+        except ValueError as e:
+            raise HttpError(400, str(e))
+        except KeyError:
+            raise HttpError(404, "%s is not on %s's terms" % (term, pid))
 
     # ── the agent (#135): key, model, spend; the key never leaves ─────────────
     def _transport(self):
@@ -435,6 +490,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, a.stories((q.get("project") or [None])[0]))
         if parts == ["stories", "refresh"] and m == "POST":
             return self._send(202, {"job": a.refresh(self._json_body()).id})
+        if parts[:1] == ["terms"]:
+            return self._terms(parts[1:], m, q)
         if parts == ["agent"] and m == "GET":
             return self._send(200, a.agent())
         if parts == ["agent"] and m == "PUT":
@@ -526,6 +583,20 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, str(e), errors=e.errors)
         except KeyError as e:
             raise HttpError(404, "no project %s" % e)
+        raise HttpError(404, "no such API")
+
+    def _terms(self, rest, m, q):
+        a = self.app
+        if not rest and m == "GET":
+            return self._send(200, a.term_list((q.get("project") or [None])[0]))
+        if not rest and m == "POST":
+            return self._send(200, a.term_add(self._json_body()))
+        if rest == ["lookup"] and m == "POST":
+            return self._send(200, a.term_lookup(self._json_body()))
+        if rest == ["explain"] and m == "POST":
+            return self._send(200, a.term_explain(self._json_body()))
+        if len(rest) >= 2 and m == "DELETE":          # a term with a slash (Notes/34) may come unescaped
+            return self._send(200, a.term_remove(rest[0], "/".join(rest[1:])))
         raise HttpError(404, "no such API")
 
     def _episodes(self, rest, m, q):

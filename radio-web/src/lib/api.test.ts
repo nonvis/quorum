@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from './api';
-import type { Agent, Stories } from './types';
+import type { Agent, Stories, TermList, TermLookup } from './types';
 
 interface Sent {
   url: string;
@@ -149,6 +149,69 @@ describe('agent', () => {
     await api.checkKey('sk-ant-secret');
     await api.saveAgent({ key: 'sk-ant-secret' });
     expect(sent.every((s) => !s.url.includes('sk-ant'))).toBe(true);
+  });
+});
+
+const LOOKUP: TermLookup = {
+  term: 'P3', project: 'sample', project_name: 'Sample Project', found: true, name: 'SAMPLE lantern step',
+  path: '01_Projects/Sample/Plans/10 - SAMPLE Plan.md', title: 'SAMPLE Plan', ref: 'Plans/10', line: 12, kind: 'row',
+  section: '5 · SAMPLE phases', passage: 'Phase: **P3 · SAMPLE lantern step**',
+  mentions: [{ path: '01_Projects/Sample/Logs/34 - SAMPLE Log.md', title: 'SAMPLE Log', ref: 'Logs/34', line: 6, text: 'SAMPLE: P3 ran.' }],
+  source: 'index',
+};
+const LIST: TermList = {
+  project: 'sample',
+  terms: [{
+    term: 'P3', found: true, name: 'SAMPLE lantern step', path: LOOKUP.path, title: 'SAMPLE Plan', ref: 'Plans/10', line: 12,
+    kind: 'row', section: '5 · SAMPLE phases', passage: LOOKUP.passage, mentions: LOOKUP.mentions, added_at: '2026-11-28T12:00:00Z',
+    simple: null, detailed: null, related: [], explained_at: null, cost_usd: null,
+  }],
+};
+
+describe('terms', () => {
+  it('reads a project’s list', async () => {
+    const sent = serve(() => ({ body: LIST }));
+    const r = await api.terms('sample');
+    expect(sent[0]).toMatchObject({ url: '/api/terms?project=sample', method: 'GET', body: undefined });
+    expect(r.terms[0].name).toBe('SAMPLE lantern step');
+  });
+
+  it('looks a term up without adding it, then adds it', async () => {
+    const sent = serve((s) => ({ body: s.url === '/api/terms/lookup' ? LOOKUP : LIST }));
+    expect((await api.lookupTerm('sample', 'P3')).ref).toBe('Plans/10');
+    expect((await api.addTerm('sample', 'P3')).terms).toHaveLength(1);
+    expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([
+      ['POST', '/api/terms/lookup', { project: 'sample', term: 'P3' }],
+      ['POST', '/api/terms', { project: 'sample', term: 'P3' }],
+    ]);
+    expect(sent[0].headers).toEqual({ 'Content-Type': 'application/json' });
+  });
+
+  it('explains a listed term in one call', async () => {
+    const sent = serve(() => ({ body: { term: 'P3', simple: 's', detailed: 'd', related: ['D17'], cost_usd: 0.012, cached: false } }));
+    const r = await api.explainTerm('sample', 'P3');
+    expect([r.simple, r.detailed, r.related, r.cost_usd, r.cached]).toEqual(['s', 'd', ['D17'], 0.012, false]);
+    expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([['POST', '/api/terms/explain', { project: 'sample', term: 'P3' }]]);
+  });
+
+  it('removes a term by its escaped id, a slash or a hash kept inside it', async () => {
+    const sent = serve(() => ({ body: { project: 'sample', terms: [] } }));
+    await api.removeTerm('sample', 'P3');
+    await api.removeTerm('sample', 'Notes/34');
+    await api.removeTerm('sample', '#12');
+    expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([
+      ['DELETE', '/api/terms/sample/P3', undefined],
+      ['DELETE', '/api/terms/sample/Notes%2F34', undefined],
+      ['DELETE', '/api/terms/sample/%2312', undefined],
+    ]);
+  });
+
+  it('brings the cap back as the server’s error', async () => {
+    serve(() => ({ status: 402, body: { error: "this month's cap is $20.00: nothing was sent" } }));
+    const e = await api.explainTerm('sample', 'P3').catch((x) => x);
+    expect(e).toBeInstanceOf(ApiError);
+    expect(e.status).toBe(402);
+    expect(e.message).toContain('nothing was sent');
   });
 });
 

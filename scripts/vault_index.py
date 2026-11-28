@@ -399,10 +399,11 @@ class Index:
         r = self.db.execute("SELECT * FROM docs WHERE path=?", (path,)).fetchone()
         return dict(r) if r else None
 
-    def search(self, text, limit=8, source=None):
+    def search(self, text, limit=8, source=None, folders=None):
         """Ranked by how many query terms a doc covers, then live before archived,
         then bm25 — a short title hit on one term must not outrank a doc that
-        matches most of the query."""
+        matches most of the query. `folders` (vault-relative) bounds it to the
+        vault notes under them (a project's folders, for Terms)."""
         terms = query_terms(text)
         if not terms:
             return []
@@ -415,6 +416,13 @@ class Index:
         if source:
             sql += " AND d.source = ?"
             args.append(source)
+        if folders is not None:
+            roots = ["vault:%s/" % f.strip("/") for f in folders if f.strip("/")]
+            if not roots:
+                return []
+            sql += " AND (%s)" % " OR ".join("substr(d.path, 1, ?) = ?" for _ in roots)
+            for r in roots:
+                args += [len(r), r]
         sql += " ORDER BY score LIMIT ?"
         args.append(max(limit * 10, 50))
         pats = [re.compile(r"(?<!\w)" + re.escape(t)) for t in terms]

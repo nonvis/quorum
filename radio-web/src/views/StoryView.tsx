@@ -12,6 +12,7 @@ import {
   type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
+import { projectTerms } from '@/lib/terms';
 import type { OutputKind, SessionChecked, Story, StoryOutput, StorySession } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -19,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Tip } from '@/components/ui/tooltip';
 import { Elapsed, Empty, LiveDot, OnAir, ProjectTile } from '@/components/bits';
+import { Marked, TermCard, TermsPanel, useTermExplain, type TermMarks } from '@/components/Terms';
 
 const OUTPUT_ICON: Record<OutputKind, typeof FileText> = {
   note: FileText,
@@ -55,6 +57,13 @@ export function StoryView() {
   const results: Record<string, SessionChecked> = mine ? sj.results : {};
   const blocked = checking || recapOn || noKey;
   const name = data?.name ?? active.find((p) => p.id === pid)?.name ?? pid ?? '';
+  // Terms (#139): the project's own list, marked in its stories; a mark opens the term's card.
+  const termsQ = useQuery({ queryKey: ['terms', pid], queryFn: () => api.terms(pid!), enabled: !!pid });
+  const termList = termsQ.data && termsQ.data.project === pid ? termsQ.data : null;
+  const ex = useTermExplain(pid);
+  const [card, setCard] = useState<{ project: string; term: string } | null>(null);
+  const cardTerm = card && card.project === pid ? card.term : null;
+  const marks: TermMarks = { terms: projectTerms(termList, pid), open: (term) => pid && setCard({ project: pid, term }) };
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 px-4 py-6">
@@ -89,6 +98,27 @@ export function StoryView() {
             <ProjectTile key={p.id} p={p} on={p.id === pid} onClick={() => pick(p.id)} />
           ))}
         </div>
+      )}
+
+      {pid && (
+        <TermsPanel
+          project={pid}
+          name={name}
+          list={termList}
+          loading={termsQ.isLoading}
+          ex={ex}
+          onOpen={(term) => setCard({ project: pid, term })}
+        />
+      )}
+      {pid && (
+        <TermCard
+          project={pid}
+          name={name}
+          term={cardTerm}
+          entry={termList?.terms.find((t) => t.term === cardTerm) ?? null}
+          ex={ex}
+          onClose={() => setCard(null)}
+        />
       )}
 
       {sj.phase !== 'idle' && mine && <RunPanel run={sj} sessions={sessions} onDismiss={sj.dismiss} />}
@@ -138,6 +168,7 @@ export function StoryView() {
               disabled={blocked}
               spinning={checking && mine && (sj.session === s.id || !sj.session)}
               noKey={noKey}
+              marks={marks}
               onRefresh={() => pid && sj.refresh(pid, s.id)}
             />
           ))}
@@ -190,13 +221,14 @@ function RunPanel({ run, sessions, onDismiss }: { run: StoryRun; sessions: Story
 }
 
 function SessionCard({
-  s, result, disabled, spinning, noKey, onRefresh,
+  s, result, disabled, spinning, noKey, marks, onRefresh,
 }: {
   s: StorySession;
   result: SessionChecked | null;
   disabled: boolean;
   spinning: boolean;
   noKey: boolean;
+  marks: TermMarks;
   onRefresh: () => void;
 }) {
   const cost = checkText(s, result);
@@ -225,7 +257,7 @@ function SessionCard({
       </div>
 
       {s.story ? (
-        <StoryBody story={s.story} live={s.live} />
+        <StoryBody story={s.story} live={s.live} marks={marks} />
       ) : (
         <p className="mt-4 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-fg">
           {noKey ? 'Not told yet — add your key on Agent to tell it.' : 'Not told yet — Refresh tells it.'}
@@ -251,17 +283,21 @@ function NewMark() {
   return <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">new</Badge>;
 }
 
-function StoryBody({ story, live }: { story: Story; live: boolean }) {
+function StoryBody({ story, live, marks }: { story: Story; live: boolean; marks: TermMarks }) {
   const groups = groupOutputs(story.outputs);
   return (
     <div className="mt-4 space-y-5">
       <section>
         <Heading>Big picture</Heading>
-        <p className="text-sm leading-relaxed">{story.big_picture}</p>
+        <p className="text-sm leading-relaxed">
+          <Marked text={story.big_picture} marks={marks} />
+        </p>
         {live && story.now && (
           <div className="mt-2 rounded-lg bg-ok/10 px-3 py-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-ok">Right now</div>
-            <p className="text-sm leading-relaxed">{story.now}</p>
+            <p className="text-sm leading-relaxed">
+              <Marked text={story.now} marks={marks} />
+            </p>
           </div>
         )}
       </section>
@@ -279,12 +315,14 @@ function StoryBody({ story, live }: { story: Story; live: boolean }) {
                     <Badge variant={d.by === 'you' ? 'accent' : 'outline'} className="mt-0.5 shrink-0">
                       {d.by === 'you' ? 'you' : 'Claude'}
                     </Badge>
-                    <span className="min-w-0 flex-1 text-sm leading-snug">{d.text}</span>
+                    <span className="min-w-0 flex-1 text-sm leading-snug">
+                      <Marked text={d.text} marks={marks} />
+                    </span>
                     {d.new && <NewMark />}
                   </div>
                   {d.by === 'you' && d.quote && (
                     <blockquote className="mt-1.5 border-l-2 border-accent/40 pl-2 text-xs italic leading-relaxed text-muted-fg">
-                      “{d.quote}”
+                      “<Marked text={d.quote} marks={marks} />”
                     </blockquote>
                   )}
                 </li>
@@ -308,7 +346,7 @@ function StoryBody({ story, live }: { story: Story; live: boolean }) {
                     </div>
                     <ul className="space-y-1">
                       {list.map((o, k) => (
-                        <OutputItem key={k} o={o} kind={kind} />
+                        <OutputItem key={k} o={o} kind={kind} marks={marks} />
                       ))}
                     </ul>
                   </div>
@@ -326,7 +364,9 @@ function StoryBody({ story, live }: { story: Story; live: boolean }) {
             {story.open.map((t, k) => (
               <li key={k} className="flex gap-2">
                 <span className="mt-2 size-1.5 shrink-0 rounded-full bg-accent" />
-                {t}
+                <span>
+                  <Marked text={t} marks={marks} />
+                </span>
               </li>
             ))}
           </ul>
@@ -336,7 +376,7 @@ function StoryBody({ story, live }: { story: Story; live: boolean }) {
   );
 }
 
-function OutputItem({ o, kind }: { o: StoryOutput; kind: OutputKind }) {
+function OutputItem({ o, kind, marks }: { o: StoryOutput; kind: OutputKind; marks: TermMarks }) {
   const box = cn('rounded-lg px-3 py-1.5', o.new ? 'bg-accent-soft/50' : 'bg-muted/40');
   if (kind === 'note' || kind === 'file')
     return (
@@ -347,12 +387,18 @@ function OutputItem({ o, kind }: { o: StoryOutput; kind: OutputKind }) {
           </Tip>
           {o.new && <NewMark />}
         </div>
-        {o.ref && o.text && <p className="mt-0.5 text-sm leading-snug text-muted-fg">{o.text}</p>}
+        {o.ref && o.text && (
+          <p className="mt-0.5 text-sm leading-snug text-muted-fg">
+            <Marked text={o.text} marks={marks} />
+          </p>
+        )}
       </li>
     );
   return (
     <li className={cn(box, 'flex items-start gap-2')}>
-      <span className="min-w-0 flex-1 text-sm leading-snug">{o.text}</span>
+      <span className="min-w-0 flex-1 text-sm leading-snug">
+        <Marked text={o.text} marks={marks} />
+      </span>
       {o.ref && <code className="shrink-0 font-mono text-[11px] text-muted-fg">{kind === 'commit' ? o.ref.slice(0, 8) : o.ref}</code>}
       {o.new && <NewMark />}
     </li>
