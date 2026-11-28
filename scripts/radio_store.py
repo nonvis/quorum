@@ -4,7 +4,9 @@
 The root is ~/nonvis/quorum/.quorum/radio (QUORUM_RADIO_STORE overrides). An
 episode is unkept when made; an unkept one is deleted 7 days after it was made,
 swept whenever the store is listed (no timer). Keep makes it permanent; delete
-is immediate. Python stdlib only.
+is immediate. The day's stories live beside the episodes, in <root>/stories/
+(scripts/story.py), and follow the same 7 days. New episodes are recaps; a
+brainstorm kept before 2026-11-28 (#132) still lists and plays. Python stdlib only.
 """
 import json
 import os
@@ -16,7 +18,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 KST = timezone(timedelta(hours=9))
 KEEP_DAYS = 7
-KINDS = ("recap", "brainstorm")
+KINDS = ("recap",)            # what is made now; ID_RE still reads a kept brainstorm (#132)
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ID_RE = re.compile(r"^\d{8}-\d{6}-(recap|brainstorm)-[a-z0-9][a-z0-9-]{0,39}(-\d+)?$")
 
@@ -111,7 +113,7 @@ class Store:
         return json.loads(p.read_text()) if p.exists() else []
 
     def add_feedback(self, i, f, now=None):
-        """👍/👎 + an optional note on a room turn or a broadcast line (the tuning loop)."""
+        """👍/👎 + an optional note on a recap line (the tuning loop; a kept brainstorm's room-turn votes stay readable)."""
         if f.get("target") not in ("turn", "line") or not isinstance(f.get("n"), int) or f.get("vote") not in ("up", "down") \
                 or not PROJECT_RE.match(str(f.get("speaker") or "")):
             raise ValueError("feedback needs target turn|line, an integer n, a speaker and vote up|down")
@@ -126,19 +128,6 @@ class Store:
     def remove_feedback(self, i, fid):
         fb = [x for x in self.feedback(i) if x["id"] != fid]
         self._write(self._dir(i) / "feedback.json", json.dumps(fb, indent=1, ensure_ascii=False))
-
-    TEXTS = ("room.md",)
-
-    def write_text(self, i, name, text):
-        if name not in self.TEXTS:
-            raise KeyError(name)
-        self._write(self._dir(i) / name, text)
-
-    def text(self, i, name):
-        if name not in self.TEXTS:
-            raise KeyError(name)
-        p = self._dir(i) / name
-        return p.read_text() if p.exists() else None
 
     def audio(self, i):
         p = self._dir(i) / "audio.mp3"

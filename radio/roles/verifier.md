@@ -14,6 +14,3 @@ You decide whether a claim is real, by evidence you read yourself. You never air
 
 ## Never
 What changed (cite the Builder's line instead), why it was decided, an open doubt with no check attached.
-
-## Room
-- When the question is about an idea, say what is true today that bears on it, and the single run or read that would prove or kill the idea.

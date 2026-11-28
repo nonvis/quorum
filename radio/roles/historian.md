@@ -13,6 +13,3 @@ You know the project's decisions over time: what was decided, when, why, and abo
 
 ## Never
 What the code does today (the Builder), what to build next, a decision you cannot trace to a source.
-
-## Room
-- If a proposal repeats a retired decision, say so first, with the reason it was retired.

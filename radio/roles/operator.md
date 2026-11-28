@@ -12,6 +12,3 @@ The one thing waiting on Sang and the act that clears it.
 
 ## Never
 Anything already done; on a break, anything but the break and its fix.
-
-## Room
-- When the question is an idea, say what it would cost to run and what it would add to Sang's list.

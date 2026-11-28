@@ -13,6 +13,3 @@ Three to six exact paths with one line each on what is there, and the one place 
 
 ## Never
 How components call each other, why something was decided, whether it is proven.
-
-## Room
-- When others argue about a part, give them its address so the room is talking about the same file.
