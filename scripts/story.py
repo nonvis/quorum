@@ -7,15 +7,17 @@
       Check the project's sessions (or one): each check reads a session file from where the last
       one stopped and sends the model the story so far plus only the new part; nothing new, no call.
 
-A session is a main transcript ~/.claude/projects/*/<id>.jsonl (not subagents/) written today
-(KST midnight → now), not run from ~/.cache/quorum. It belongs to a project when its cwd is inside
-one of the project's repos (a worktree counts as its repo), or today it wrote (Write / Edit /
-NotebookEdit, or `git add`) under the project's repos or vault folders. A vault session that
-touched two projects shows under both: one story. What its subagents (<id>/subagents/*.jsonl) wrote
-counts as its own: the paths they wrote (membership, the note deltas), their commits and pushes (what
-came out); they are scanned from a byte offset of their own, and never is a subagent's prompt, reply or
-tool output sent (its report, in the parent's transcript, is). A session is live when it or one of its
-subagents was written to in the last 10 minutes.
+A session is a main transcript ~/.claude/projects/*/<id>.jsonl (not subagents/) with a record today
+(KST midnight → now) in it or in one of its subagents' files, not run from ~/.cache/quorum. It
+belongs to a project when its cwd is inside one of the project's repos (a worktree counts as its
+repo), or today it wrote (Write / Edit / NotebookEdit, or `git add`) under the project's repos or
+vault folders. A vault session that touched two projects shows under both: one story. What its
+subagents (<id>/subagents/*.jsonl) wrote counts as its own: the paths they wrote (membership, the
+note deltas), their commits and pushes (what came out); they are scanned from a byte offset of their
+own, and never is a subagent's prompt, reply or tool output sent (its report, in the parent's
+transcript, is). A parent with no record today whose subagent has one is today's, starting at that
+subagent's first record of the day. A session is live when it or one of its subagents was written to
+in the last 10 minutes.
 
 The story has three parts: the big picture (+ what it is doing now), the decisions (who decided:
 Sang, quoted from his own prompt, or Claude on its own) and what came out. What came out is found
@@ -242,8 +244,8 @@ def subagent_files(main_path, cutoff=None):
 
 
 def _scan_sub(path, e, midnight, until=None):
-    """A subagent file's bytes after e["offset"] (complete lines only): only the paths it wrote today and its last
-    record's time. Nothing it said is kept: a subagent's writes are its parent's, its words are not."""
+    """A subagent file's bytes after e["offset"] (complete lines only): only the paths it wrote today and its first
+    and last records' times. Nothing it said is kept: a subagent's writes are its parent's, its words are not."""
     with open(path, "rb") as f:
         f.seek(e["offset"])
         data = f.read()
@@ -261,6 +263,8 @@ def _scan_sub(path, e, midnight, until=None):
         ts = r.get("timestamp") or ""
         if not ts or ts[:19] < midnight or (until and ts[:19] >= until):
             continue
+        if not e.get("first"):
+            e["first"] = ts
         e["last"] = ts
         if r.get("type") == "assistant":
             for b in (r.get("message") or {}).get("content") or []:
@@ -273,7 +277,9 @@ def _scan_sub(path, e, midnight, until=None):
 
 class Sessions:
     """Today's main transcripts and their meta, cached per (path, size, mtime) in <stories>/.scan.json; each main
-    file's subagent files are cached the same way, and what they wrote counts as the parent's."""
+    file's subagent files are cached the same way, and what they wrote counts as the parent's. A main file with no
+    record today is today's when one of its subagents has one (a parent quiet since yesterday, its subagent still
+    writing): it starts at that subagent's first record of the day."""
 
     def __init__(self, store_root=None, home=None, now=None, vault=None):
         self.dir = stories_dir(store_root)
@@ -305,8 +311,8 @@ class Sessions:
                     stt = f.stat()
                 except OSError:
                     continue
-                if stt.st_mtime < cutoff:
-                    continue
+                if stt.st_mtime < cutoff and not subagent_files(f, cutoff):
+                    continue                               # neither it nor a subagent of it written today
                 key = str(f)
                 e = self.cache.get(key)
                 if not e or e.get("size", 0) > stt.st_size:
@@ -320,13 +326,17 @@ class Sessions:
                     e["size"], e["mtime"] = stt.st_size, stt.st_mtime
                     self.cache[key] = e
                     dirty = True
-                if e["start"] is None or (e["cwd"] and _inside(_real(e["cwd"]), skip)):
+                if e["cwd"] and _inside(_real(e["cwd"]), skip):
                     continue
                 subs, sub_dirty = self._subs(f, cutoff)
                 dirty = dirty or sub_dirty
+                firsts = [x.get("first") or x["last"] for x in subs.values() if x["last"]]
+                if e["start"] is None and not firsts:
+                    continue                               # no record today, in it or in a subagent of it
                 newest = max([stt.st_mtime] + [x["mtime"] for x in subs.values()])
                 last = max([e["last"] or ""] + [x["last"] or "" for x in subs.values()]) or None
-                out.append(dict(e, id=f.stem, path=key, last=last, own_writes=e["writes"],
+                out.append(dict(e, id=f.stem, path=key, started=e["started"] or min(firsts), last=last,
+                                own_writes=e["writes"],
                                 writes=sorted(set(e["writes"]).union(*[x["writes"] for x in subs.values()])),
                                 subs={k: x["size"] for k, x in subs.items()},
                                 live=self.now.timestamp() - newest < LIVE_SECONDS))
@@ -345,7 +355,8 @@ class Sessions:
             key = str(g)
             e = self.cache.get(key)
             if not e or e.get("size", 0) > stt.st_size:
-                e = {"sub": True, "size": 0, "mtime": 0, "offset": 0, "last": None, "cwd": None, "writes": []}
+                e = {"sub": True, "size": 0, "mtime": 0, "offset": 0, "first": None, "last": None, "cwd": None,
+                     "writes": []}
             if e["size"] != stt.st_size or e["mtime"] != stt.st_mtime:
                 try:
                     _scan_sub(g, e, self.midnight)
@@ -1447,7 +1458,7 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
     elif not offset_ok(path, st, size):
         log("story %s: the file changed under the last check; rebuilt from today's start" % sid[:8])
         kept = st.get("projects")
-        st, rebuilt = new_state(day, sess["start"] or 0), True
+        st, rebuilt = new_state(day, sess["start"] if sess.get("start") is not None else size), True
         if isinstance(kept, list):
             st["projects"] = kept
     if catalog is not None:
@@ -1567,7 +1578,7 @@ def session_view(s, st, detail=False, vault=None):
                                   **({k: o.get(k) for k in DETAIL_OUTPUT} if detail else {}))
                              for o in shown_outputs(st, vault)],
                  "open": list(st["story"]["open"])}
-    offset = st["offset"] if st else (s["start"] or 0)
+    offset = st["offset"] if st else (s["start"] if s.get("start") is not None else s["size"])
     seen = (st or {}).get("subs") or {}
     sub_pending = 0
     for g, gsize in (s.get("subs") or {}).items():          # a subagent's bytes not checked yet count too

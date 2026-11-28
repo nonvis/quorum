@@ -82,8 +82,8 @@ describe('what came out', () => {
   });
 
   it('shortens a note’s path to its folder and name', () => {
-    expect(notePath('01_Projects/Quorum/35 - Story.md')).toBe('Quorum/35 - Story');
-    expect(notePath('Quorum/35.md')).toBe('Quorum/35');
+    expect(notePath('01_Projects/Sample/Notes/35 - Story.md')).toBe('Notes/35 - Story');
+    expect(notePath('Notes/35.md')).toBe('Notes/35');
     expect(notePath('README.md')).toBe('README');
   });
 });
@@ -110,17 +110,17 @@ describe('the last pick', () => {
   it('is remembered per browser', () => {
     const s = memory();
     expect(readPick(s)).toBeNull();
-    writePick('quorum', s);
-    expect(s.getItem(PICK_KEY)).toBe('quorum');
-    expect(readPick(s)).toBe('quorum');
+    writePick('sampletool', s);
+    expect(s.getItem(PICK_KEY)).toBe('sampletool');
+    expect(readPick(s)).toBe('sampletool');
   });
 
   it('never throws when storage does, or when there is none', () => {
-    expect(() => writePick('quorum', memory(true))).not.toThrow();
+    expect(() => writePick('sampletool', memory(true))).not.toThrow();
     expect(readPick(memory(true))).toBeNull();
     expect(readPick(null)).toBeNull();
     expect(readPick()).toBeNull(); // node: no localStorage
-    expect(() => writePick('quorum')).not.toThrow();
+    expect(() => writePick('sampletool')).not.toThrow();
   });
 
   it('falls back to the first active project', () => {
@@ -133,19 +133,19 @@ describe('the last pick', () => {
 });
 
 describe('a refresh, from its events', () => {
-  const play = (evs: StoryEvent[], from: StoryRun = { ...IDLE_RUN, phase: 'starting', project: 'quorum' }) =>
+  const play = (evs: StoryEvent[], from: StoryRun = { ...IDLE_RUN, phase: 'starting', project: 'sampletool' }) =>
     evs.reduce(reduceRun, from);
 
   it('runs, checks each session, ends', () => {
     const r = play([
-      { event: 'started', kind: 'story', project: 'quorum' },
-      { event: 'log', text: 'session 7717196f: 3.1K new tokens' },
+      { event: 'started', kind: 'story', project: 'sampletool' },
+      { event: 'log', text: 'session 5e551000: 3.1K new tokens' },
       { event: 'session', id: 's1', changed: true, cost_usd: 0.02, added: { decisions: 1, outputs: 2 } },
       { event: 'session', id: 's2', changed: false, cost_usd: 0, added: { decisions: 0, outputs: 0 } },
     ]);
     expect(r.phase).toBe('running');
     expect(runBusy(r.phase)).toBe(true);
-    expect(r.logs).toEqual(['session 7717196f: 3.1K new tokens']);
+    expect(r.logs).toEqual(['session 5e551000: 3.1K new tokens']);
     expect(Object.keys(r.results)).toEqual(['s1', 's2']);
     const end = play([{ event: 'done', cost_usd: 0.02 }, { event: 'exit', code: 0 }], r);
     expect(end.phase).toBe('done');
@@ -155,7 +155,7 @@ describe('a refresh, from its events', () => {
 
   it('fails with the error it was told', () => {
     const r = play([
-      { event: 'started', kind: 'story', project: 'quorum' },
+      { event: 'started', kind: 'story', project: 'sampletool' },
       { event: 'error', message: 'the month’s cap is reached' },
       { event: 'exit', code: 1 },
     ]);
@@ -165,10 +165,10 @@ describe('a refresh, from its events', () => {
 
   it('starts over when a reconnect sends the job again', () => {
     const r = play([
-      { event: 'started', kind: 'story', project: 'quorum' },
+      { event: 'started', kind: 'story', project: 'sampletool' },
       { event: 'log', text: 'one' },
       { event: 'session', id: 's1', changed: true, cost_usd: 0.01, added: { decisions: 1, outputs: 0 } },
-      { event: 'started', kind: 'story', project: 'quorum' },
+      { event: 'started', kind: 'story', project: 'sampletool' },
       { event: 'log', text: 'one' },
     ]);
     expect(r.logs).toEqual(['one']);

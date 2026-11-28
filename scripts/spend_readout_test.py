@@ -597,7 +597,7 @@ class SpendReadoutCase(unittest.TestCase):
 
     # -- 7. --session: one main transcript + its own subagents, nothing else --
     # Why: a close line written for one project's session counted every session
-    # in the cwd's window — on 2026-10-02 the Loqua and Permafrost close lines,
+    # in the cwd's window — on 2026-10-02 two projects' close lines,
     # four minutes apart, each carried the other's turns. The session is the
     # scope, so the window may be omitted and defaults to the session's records.
 

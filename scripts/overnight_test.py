@@ -16,8 +16,8 @@ sys.path.insert(0, str(HERE))
 import overnight  # noqa: E402
 
 NOW = datetime(2026, 10, 29, 13, 0, tzinfo=timezone.utc)      # 22:00 KST, 10-29
-RUN_PROMPT = "01_Projects/Quorum/30 - Run Prompt — The Overnight.md"
-LEDGER = "01_Projects/Quorum/31 - Overnight Ledger.md"
+RUN_PROMPT = "01_Projects/SampleTool/30 - Run Prompt — The Overnight.md"
+LEDGER = "01_Projects/SampleTool/31 - Overnight Ledger.md"
 
 
 def git(d, *args):
@@ -31,36 +31,36 @@ class Case(unittest.TestCase):
         root = Path(self.tmp.name)
         self.vault = root / "vault"
         (self.vault / "06_Metadata").mkdir(parents=True)
-        (self.vault / "01_Projects" / "Quorum").mkdir(parents=True)
-        (self.vault / "01_Projects" / "Permafrost").mkdir(parents=True)
-        (self.vault / "01_Projects" / "Meridian").mkdir(parents=True)
+        (self.vault / "01_Projects" / "SampleTool").mkdir(parents=True)
+        (self.vault / "01_Projects" / "SampleTwo").mkdir(parents=True)
+        (self.vault / "01_Projects" / "SampleThird").mkdir(parents=True)
         (self.vault / "00_Inbox").mkdir()
         (self.vault / "Action Queue").mkdir()
         projects = {
             "v": 1,
             "overnight": {"run_prompt": RUN_PROMPT, "ledger": LEDGER},
             "projects": {
-                "permafrost": {"name": "Permafrost", "notes": ["01_Projects/Permafrost/28 - *.md"],
-                               "folders": ["01_Projects/Permafrost"], "repos": ["permafrost"], "active": True},
-                "meridian": {"name": "Meridian", "notes": ["01_Projects/Meridian/08 - *.md"],
-                             "folders": ["01_Projects/Meridian"], "repos": ["meridian"], "active": True},
-                "crucible": {"name": "Crucible", "notes": [], "folders": ["01_Projects/Crucible"],
-                             "repos": [], "active": False},
+                "sampletwo": {"name": "SampleTwo", "notes": ["01_Projects/SampleTwo/28 - *.md"],
+                              "folders": ["01_Projects/SampleTwo"], "repos": ["sampletwo"], "active": True},
+                "samplethird": {"name": "SampleThird", "notes": ["01_Projects/SampleThird/08 - *.md"],
+                                "folders": ["01_Projects/SampleThird"], "repos": ["samplethird"], "active": True},
+                "sampleoff": {"name": "SampleOff", "notes": [], "folders": ["01_Projects/SampleOff"],
+                              "repos": [], "active": False},
             },
         }
         (self.vault / "06_Metadata" / "quorum-projects.json").write_text(json.dumps(projects))
         (self.vault / RUN_PROMPT).write_text(
             "---\ntitle: Run Prompt — The Overnight\n---\n# The Overnight\n\n## §0 Walls\n\n"
-            "## Project: permafrost\n\nwalls and gap sources for Permafrost\n\n## §5 The morning\n")
+            "## Project: sampletwo\n\nwalls and gap sources for SampleTwo\n\n## §5 The morning\n")
         (self.vault / LEDGER).write_text(
             "---\ntitle: Overnight Ledger\n---\n# Overnight Ledger\n\n"
             "| Night | Project | Draft | Lane | Verdict | Landed |\n|---|---|---|---|---|---|\n"
-            "| 2026-10-28 n1 | permafrost | Inbox/00 PII posture | research | Keep | Research/16 |\n"
-            "| 2026-10-28 n1 | permafrost | Inbox/01 mainnet facts | research | Keep | Research/17 |\n"
-            "| 2026-10-29 n3 | permafrost | Inbox/00 EDPB sources | depth | Discard | — |\n"
-            "| 2026-10-29 n3 | permafrost | Inbox/03 buyer shape | research |  |  |\n"
-            "| 2026-10-30 n4 | meridian | Inbox/00 ITCH attribution | research | Keep | Research/00 |\n")
-        (self.vault / "01_Projects" / "Permafrost" / "28 - Briefing.md").write_text("# PF\n")
+            "| 2026-10-28 n1 | sampletwo | Inbox/00 SAMPLE draft A | research | Keep | Research/16 |\n"
+            "| 2026-10-28 n1 | sampletwo | Inbox/01 SAMPLE draft B | research | Keep | Research/17 |\n"
+            "| 2026-10-29 n3 | sampletwo | Inbox/00 SAMPLE draft C | depth | Discard | — |\n"
+            "| 2026-10-29 n3 | sampletwo | Inbox/03 SAMPLE draft D | research |  |  |\n"
+            "| 2026-10-30 n4 | samplethird | Inbox/00 SAMPLE draft E | research | Keep | Research/00 |\n")
+        (self.vault / "01_Projects" / "SampleTwo" / "28 - Briefing.md").write_text("# S2\n")
         git(self.vault, "init", "-q", "-b", "main")
         git(self.vault, "add", "-A")
         git(self.vault, "commit", "-qm", "init")
@@ -73,23 +73,23 @@ class Case(unittest.TestCase):
 
 class PlanTest(Case):
     def test_a_project_resolves_to_its_appendix(self):
-        p = overnight.plan(self.vault, "permafrost")
-        self.assertEqual(p["name"], "Permafrost")
+        p = overnight.plan(self.vault, "sampletwo")
+        self.assertEqual(p["name"], "SampleTwo")
         self.assertEqual(p["run_prompt"], RUN_PROMPT)
         self.assertEqual(p["ledger"], LEDGER)
-        self.assertEqual(p["folders"], ["01_Projects/Permafrost"])
+        self.assertEqual(p["folders"], ["01_Projects/SampleTwo"])
         self.assertTrue(p["run_prompt_path"].is_file())
 
     def test_no_appendix_no_night(self):
         with self.assertRaises(overnight.OvernightError) as cm:
-            overnight.plan(self.vault, "meridian")
-        self.assertIn("## Project: meridian", str(cm.exception))
+            overnight.plan(self.vault, "samplethird")
+        self.assertIn("## Project: samplethird", str(cm.exception))
 
     def test_unknown_and_inactive_projects_are_refused(self):
         with self.assertRaises(overnight.OvernightError):
             overnight.plan(self.vault, "nope")
         with self.assertRaises(overnight.OvernightError):
-            overnight.plan(self.vault, "crucible")
+            overnight.plan(self.vault, "sampleoff")
 
     def test_the_projects_file_must_name_the_run_prompt(self):
         f = self.vault / "06_Metadata" / "quorum-projects.json"
@@ -97,13 +97,13 @@ class PlanTest(Case):
         del d["overnight"]
         f.write_text(json.dumps(d))
         with self.assertRaises(overnight.OvernightError) as cm:
-            overnight.plan(self.vault, "permafrost")
+            overnight.plan(self.vault, "sampletwo")
         self.assertIn("overnight", str(cm.exception))
 
 
 class CommandTest(Case):
     def test_the_command_runs_headless_from_the_vault_with_the_walls_denied(self):
-        p = overnight.plan(self.vault, "permafrost")
+        p = overnight.plan(self.vault, "sampletwo")
         r = overnight.Runner()
         cmd = r.command(p, self.vault, "0123abcd-0000-4000-8000-000000000000")
         self.assertEqual(cmd[:2], [r.claude, "-p"])
@@ -125,56 +125,56 @@ class CommandTest(Case):
         # A host's `.claude/settings.local.json` (a bare "Bash" on the MSI, `scripts/pf up *`) and the user's
         # `~/.claude/settings.json` (a bare "Bash", "Write", "Edit" on the Mac) collect allows from hand sessions;
         # loaded into the night, they outrank the walls ALLOWED was written to be.
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault, "0123abcd-0000-4000-8000-000000000000")
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault, "0123abcd-0000-4000-8000-000000000000")
         self.assertIn("--setting-sources", cmd)
         self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "project")  # the vault's hooks + tracked allows
 
     def test_the_effort_is_set_by_the_verb_not_the_users_settings(self):
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault, "0123abcd-0000-4000-8000-000000000000")
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault, "0123abcd-0000-4000-8000-000000000000")
         self.assertIn("--effort", cmd)
         self.assertEqual(cmd[cmd.index("--effort") + 1], overnight.EFFORT)
 
     def test_a_night_never_starts_a_night_or_a_model_verb(self):
         # Bash(quorum:*) is for lookups, lint and curate; the run prompt quotes `quorum overnight <project>` itself.
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault, "0123abcd-0000-4000-8000-000000000000")
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault, "0123abcd-0000-4000-8000-000000000000")
         denied = cmd[cmd.index("--disallowedTools") + 1].split(",")
         for t in ("Bash(quorum overnight:*)", "Bash(quorum radio:*)", "Bash(quorum web:*)"):
             self.assertIn(t, denied)
 
     def test_textutil_is_allowed_to_read_a_docx_or_saved_html_into_scratch(self):
-        # Permafrost n6 (11-01) and Sidebar n3 (11-03) on the Mac: subagents asked for `textutil -convert txt`
+        # Two nights on the Mac (n6 11-01, n3 11-03): subagents asked for `textutil -convert txt`
         # ten times to read a .docx or a saved HTML page and were refused each time; a converter writing into
         # scratch is curl -o's shape, and the walls on where a night writes are prose either way.
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault, "0123abcd-0000-4000-8000-000000000000")
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault, "0123abcd-0000-4000-8000-000000000000")
         self.assertIn("Bash(textutil:*)", cmd[cmd.index("--allowedTools") + 1].split(","))
 
     def test_openssl_x509_is_allowed_to_read_a_cert_but_no_other_openssl_verb(self):
-        # Permafrost n7 (11-07, the MSI): a subagent asked for `openssl x509 -noout -subject -issuer -dates` on two
+        # Night n7 (11-07, the MSI): a subagent asked for `openssl x509 -noout -subject -issuer -dates` on two
         # downloaded attestation certs four times and was refused each time, then parsed the PEMs in Python. x509
         # reads a cert; a bare openssl:* would add s_client, enc and req.
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault, "0123abcd-0000-4000-8000-000000000000")
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault, "0123abcd-0000-4000-8000-000000000000")
         allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
         self.assertIn("Bash(openssl x509:*)", allowed)
         self.assertEqual([t for t in allowed if t.startswith("Bash(openssl")], ["Bash(openssl x509:*)"])
 
     def test_repo_history_is_allowed_by_exact_path_never_a_bare_git_c(self):
         roots = Path(self.tmp.name) / "roots"
-        (roots / "a" / "permafrost" / ".git").mkdir(parents=True)
+        (roots / "a" / "sampletwo" / ".git").mkdir(parents=True)
         (roots / "b" / "notarepo").mkdir(parents=True)
-        p = {"repos": ["permafrost", "notarepo", "missing"]}
+        p = {"repos": ["sampletwo", "notarepo", "missing"]}
         got = overnight.repo_allows(p, roots=(str(roots / "a"), str(roots / "b")))
-        repo = roots / "a" / "permafrost"
-        # Sidebar's 10-31 night: a subagent was refused `git -C <repo> status` and `git -C <repo> grep`, read the
+        repo = roots / "a" / "sampletwo"
+        # A 10-31 night: a subagent was refused `git -C <repo> status` and `git -C <repo> grep`, read the
         # refusals as "Bash denied" and skipped `quorum where` — status and grep join log and show.
         self.assertEqual(got, ["Bash(git -C %s %s:*)" % (repo, v) for v in ("log", "show", "status", "grep")])
-        allowed = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault,
+        allowed = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault,
                                              "0123abcd-0000-4000-8000-000000000000")
         self.assertNotIn("Bash(git -C:*)", allowed[allowed.index("--allowedTools") + 1].split(","))
 
     def test_the_vaults_own_status_and_history_are_allowed_by_exact_path(self):
-        # Night 2 (Meridian, 10-30) was refused `git -C <vault> status -sb` four times: only a bare `git status` was on
+        # Night 2 (10-30) was refused `git -C <vault> status -sb` four times: only a bare `git status` was on
         # the list. The vault's read verbs by its exact path; a bare `git -C` would let a repo's checkout past DENIED.
-        allowed = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault,
+        allowed = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault,
                                              "0123abcd-0000-4000-8000-000000000000")
         allowed = allowed[allowed.index("--allowedTools") + 1].split(",")
         for verb in ("status", "log", "show", "diff"):
@@ -183,8 +183,8 @@ class CommandTest(Case):
         self.assertFalse([a for a in allowed if a.startswith("Bash(git -C %s checkout" % self.vault)])
 
     def test_the_scratch_dir_is_the_one_added_dir_never_a_repo(self):
-        scratch = Path(self.tmp.name) / "store" / "permafrost" / "2026-10-29-scratch"
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault,
+        scratch = Path(self.tmp.name) / "store" / "sampletwo" / "2026-10-29-scratch"
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault,
                                          "0123abcd-0000-4000-8000-000000000000", scratch=scratch)
         self.assertEqual(cmd.count("--add-dir"), 1)
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(scratch))
@@ -195,10 +195,10 @@ class CommandTest(Case):
         # "Read-only file system", github.com:22 has no DNS, scratch and the vault (cwd) take writes, `quorum where`
         # refreshes a repo index, curl gets its 200, `git push --dry-run` reaches GitHub, and a commit in cwd lands.
         roots = Path(self.tmp.name) / "roots"
-        for name in ("permafrost", "sidebar"):
+        for name in ("sampletwo", "sampleapp"):
             (roots / "a" / name / ".git").mkdir(parents=True)
-        (self.vault / "06_Metadata" / "quorum-repos.txt").write_text("# repos\npermafrost\nsidebar  # ui\nmissing\n")
-        scratch = Path(self.tmp.name) / "store" / "permafrost" / "2026-10-29-scratch"
+        (self.vault / "06_Metadata" / "quorum-repos.txt").write_text("# repos\nsampletwo\nsampleapp  # ui\nmissing\n")
+        scratch = Path(self.tmp.name) / "store" / "sampletwo" / "2026-10-29-scratch"
         s = overnight.sandbox_settings(self.vault, scratch, roots=(str(roots / "a"),))["sandbox"]
         self.assertIs(s["enabled"], True)
         self.assertIs(s["failIfUnavailable"], True)          # no bubblewrap = no night, never an unwalled one
@@ -206,17 +206,17 @@ class CommandTest(Case):
         self.assertIs(s["autoAllowBashIfSandboxed"], False)  # ALLOWED stays the gate; the sandbox is a second wall
         # Every allowlisted repo's index (a lookup from the vault refreshes them all), never a working tree.
         self.assertEqual(s["filesystem"]["allowWrite"],
-                         [str(scratch), str(roots / "a" / "permafrost" / ".quorum"), str(roots / "a" / "sidebar" / ".quorum")])
+                         [str(scratch), str(roots / "a" / "sampletwo" / ".quorum"), str(roots / "a" / "sampleapp" / ".quorum")])
         self.assertEqual(s["excludedCommands"], ["git push", "git pull"])  # SSH to GitHub needs a direct socket
         self.assertEqual(s["network"]["allowedDomains"], ["*"])  # curl is the gap lanes' fetcher (174 in one night)
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault,
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault,
                                          "0123abcd-0000-4000-8000-000000000000", scratch=scratch)
         self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]), overnight.sandbox_settings(self.vault, scratch))
 
     def test_write_and_edit_reach_only_the_vault_and_the_scratch(self):
         # A bare "Write" / "Edit" reached any path; the probe's Write into a repo was refused once scoped.
-        scratch = Path(self.tmp.name) / "store" / "permafrost" / "2026-10-29-scratch"
-        cmd = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault,
+        scratch = Path(self.tmp.name) / "store" / "sampletwo" / "2026-10-29-scratch"
+        cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault,
                                          "0123abcd-0000-4000-8000-000000000000", scratch=scratch)
         allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
         self.assertNotIn("Write", allowed)
@@ -224,17 +224,17 @@ class CommandTest(Case):
         for tool in ("Write", "Edit"):
             self.assertIn("%s(/%s/**)" % (tool, os.path.abspath(self.vault)), allowed)
             self.assertIn("%s(/%s/**)" % (tool, os.path.abspath(scratch)), allowed)
-        bare = overnight.Runner().command(overnight.plan(self.vault, "permafrost"), self.vault,
+        bare = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault,
                                           "0123abcd-0000-4000-8000-000000000000")
         bare = bare[bare.index("--allowedTools") + 1].split(",")
         self.assertEqual([a for a in bare if a.startswith(("Write", "Edit"))],
                          ["Write(/%s/**)" % os.path.abspath(self.vault), "Edit(/%s/**)" % os.path.abspath(self.vault)])
 
     def test_the_prompt_names_the_note_the_appendix_and_the_session(self):
-        p = overnight.plan(self.vault, "permafrost")
+        p = overnight.plan(self.vault, "sampletwo")
         text = overnight.user_prompt(p, "0123abcd-0000-4000-8000-000000000000", NOW)
         self.assertIn(RUN_PROMPT, text)
-        self.assertIn("## Project: permafrost", text)
+        self.assertIn("## Project: sampletwo", text)
         self.assertIn("0123abcd", text)
         self.assertIn("2026-10-29 22:00 KST", text)
         self.assertNotIn("Sang is asleep", text)                # the note says what it is; the prompt only starts it
@@ -243,29 +243,29 @@ class CommandTest(Case):
 class NightTest(Case):
     def test_a_night_records_its_drafts_report_cost_and_session(self):
         events = []
-        row = overnight.run(self.vault, "permafrost", self.runner, self.store, NOW, on_event=events.append)
-        self.assertEqual(row["project"], "permafrost")
+        row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW, on_event=events.append)
+        self.assertEqual(row["project"], "sampletwo")
         self.assertEqual(row["date"], "2026-10-29")
         self.assertEqual(row["status"], "done")
         self.assertEqual(row["drafts"], ["00_Inbox/00 - Research draft — A (2026-10-29).md",
                                          "00_Inbox/01 - Depth draft — B (2026-10-29).md"])
-        self.assertEqual(row["report"], "Action Queue/99 - Morning report — overnight, night 4: Permafrost (2026-10-29).md")
+        self.assertEqual(row["report"], "Action Queue/99 - Morning report — overnight, night 4: SampleTwo (2026-10-29).md")
         self.assertAlmostEqual(row["cost"], 12.5)
         self.assertEqual(row["tools"], 4)
         self.assertEqual(len(row["session"]), 36)
         self.assertEqual(row["run_prompt"], RUN_PROMPT)
         self.assertEqual(self.runner.calls[0]["cwd"], str(self.vault))
-        self.assertIn("## Project: permafrost", self.runner.calls[0]["prompt"])
-        saved = self.store.night("permafrost", "2026-10-29")
+        self.assertIn("## Project: sampletwo", self.runner.calls[0]["prompt"])
+        saved = self.store.night("sampletwo", "2026-10-29")
         self.assertEqual(saved["session"], row["session"])
         self.assertEqual([e["event"] for e in events][:2], ["started", "tool"])
         self.assertEqual(events[-1]["event"], "done")
 
     def test_a_night_gets_its_own_scratch_named_in_the_prompt_and_removed_when_done(self):
         # Night 2 put its scratch under ~/.claude/projects/<session>/ (refused: a sensitive path), then /tmp by hand.
-        row = overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
+        row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
         call = self.runner.calls[0]
-        scratch = self.store.scratch("permafrost", "2026-10-29")
+        scratch = self.store.scratch("sampletwo", "2026-10-29")
         self.assertEqual(call["scratch"], str(scratch))
         self.assertTrue(call["scratch_existed"])
         self.assertIn(str(scratch), call["prompt"])
@@ -276,62 +276,62 @@ class NightTest(Case):
     def test_a_failed_night_keeps_its_scratch_for_the_rerun(self):
         self.runner.fail = "claude -p exit 1: boom"
         with self.assertRaises(overnight.OvernightError):
-            overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
-        self.assertTrue(self.store.scratch("permafrost", "2026-10-29").is_dir())
+            overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
+        self.assertTrue(self.store.scratch("sampletwo", "2026-10-29").is_dir())
 
     def test_a_draft_copied_in_by_bash_counts_another_projects_does_not(self):
         def draft(name, project, date):
             (self.vault / "00_Inbox" / name).write_text(
-                '---\ntitle: "x"\ntags: [%s, research, overnight-draft]\nstatus: "DRAFT — overnight %s (Quorum/30)"\n---\n# x\n'
+                '---\ntitle: "x"\ntags: [%s, research, overnight-draft]\nstatus: "DRAFT — overnight %s (SampleTool/30)"\n---\n# x\n'
                 % (project, date), encoding="utf-8")
-        draft("10 - Research draft — copied (2026-10-29).md", "permafrost", "2026-10-29")
-        draft("11 - Research draft — other project (2026-10-29).md", "meridian", "2026-10-29")
-        draft("12 - Research draft — last night (2026-10-28).md", "permafrost", "2026-10-28")
-        row = overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
+        draft("10 - Research draft — copied (2026-10-29).md", "sampletwo", "2026-10-29")
+        draft("11 - Research draft — other project (2026-10-29).md", "samplethird", "2026-10-29")
+        draft("12 - Research draft — last night (2026-10-28).md", "sampletwo", "2026-10-28")
+        row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
         self.assertEqual(row["drafts"], ["00_Inbox/00 - Research draft — A (2026-10-29).md",
                                          "00_Inbox/01 - Depth draft — B (2026-10-29).md",
                                          "00_Inbox/10 - Research draft — copied (2026-10-29).md"])
 
     def test_a_done_night_refuses_a_second_run_the_same_day(self):
-        overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
+        overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
         with self.assertRaises(overnight.OvernightError) as cm:
-            overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
+            overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
         self.assertIn("2026-10-29", str(cm.exception))
         self.assertEqual(len(self.runner.calls), 1)
 
     def test_a_failed_night_is_recorded_and_may_be_rerun(self):
         self.runner.fail = "claude -p exit 1: boom"
         with self.assertRaises(overnight.OvernightError):
-            overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
-        row = self.store.night("permafrost", "2026-10-29")
+            overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
+        row = self.store.night("sampletwo", "2026-10-29")
         self.assertEqual(row["status"], "error")
         self.assertIn("boom", row["error"])
         self.runner.fail = None
-        row = overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
+        row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
         self.assertEqual(row["status"], "done")
 
     def test_dry_run_prints_and_writes_nothing(self):
-        row = overnight.run(self.vault, "permafrost", self.runner, self.store, NOW, dry_run=True)
+        row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW, dry_run=True)
         self.assertEqual(row["status"], "dry-run")
         self.assertEqual(self.runner.calls, [])
         self.assertEqual(self.store.nights(), [])
-        self.assertFalse(self.store.scratch("permafrost", "2026-10-29").exists())
+        self.assertFalse(self.store.scratch("sampletwo", "2026-10-29").exists())
         self.assertIn("--add-dir", row["command"])
 
     def test_list_is_newest_first_across_projects(self):
-        overnight.run(self.vault, "permafrost", self.runner, self.store, NOW)
-        (self.vault / RUN_PROMPT).write_text((self.vault / RUN_PROMPT).read_text() + "\n## Project: meridian\n\nx\n")
-        overnight.run(self.vault, "meridian", self.runner, self.store, NOW.replace(day=30))
+        overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
+        (self.vault / RUN_PROMPT).write_text((self.vault / RUN_PROMPT).read_text() + "\n## Project: samplethird\n\nx\n")
+        overnight.run(self.vault, "samplethird", self.runner, self.store, NOW.replace(day=30))
         rows = self.store.nights()
-        self.assertEqual([(r["project"], r["date"]) for r in rows], [("meridian", "2026-10-30"), ("permafrost", "2026-10-29")])
+        self.assertEqual([(r["project"], r["date"]) for r in rows], [("samplethird", "2026-10-30"), ("sampletwo", "2026-10-29")])
 
 
 class ContextTest(Case):
     def test_todays_commits_under_the_project_folders(self):
-        self.assertEqual(overnight.commits_since(self.vault, ["01_Projects/Permafrost"], "2000-01-01T00:00:00+09:00"), 1)
+        self.assertEqual(overnight.commits_since(self.vault, ["01_Projects/SampleTwo"], "2000-01-01T00:00:00+09:00"), 1)
         # git's date parser treats a year >= 2100 as "now" and returns everything; 2099 is a real future
-        self.assertEqual(overnight.commits_since(self.vault, ["01_Projects/Permafrost"], "2099-01-01T00:00:00+09:00"), 0)
-        self.assertEqual(overnight.commits_since(self.vault, ["01_Projects/Meridian"], "2000-01-01T00:00:00+09:00"), 0)
+        self.assertEqual(overnight.commits_since(self.vault, ["01_Projects/SampleTwo"], "2099-01-01T00:00:00+09:00"), 0)
+        self.assertEqual(overnight.commits_since(self.vault, ["01_Projects/SampleThird"], "2000-01-01T00:00:00+09:00"), 0)
 
     def test_kst_midnight(self):
         self.assertEqual(overnight.kst_midnight(NOW).isoformat(), "2026-10-29T00:00:00+09:00")
@@ -341,15 +341,15 @@ class ContextTest(Case):
 class ScoreTest(Case):
     def test_score_reads_the_ledger_per_project(self):
         s = overnight.score(self.vault, LEDGER)
-        self.assertEqual(s["permafrost"], {"drafted": 4, "kept": 2, "discarded": 1, "pending": 1,
+        self.assertEqual(s["sampletwo"], {"drafted": 4, "kept": 2, "discarded": 1, "pending": 1,
                                            "by_lane": {"research": {"drafted": 3, "kept": 2, "discarded": 0, "pending": 1},
                                                        "depth": {"drafted": 1, "kept": 0, "discarded": 1, "pending": 0}}})
-        self.assertEqual(s["meridian"]["kept"], 1)
-        self.assertEqual(overnight.score(self.vault, LEDGER, "meridian").keys(), {"meridian"})
+        self.assertEqual(s["samplethird"]["kept"], 1)
+        self.assertEqual(overnight.score(self.vault, LEDGER, "samplethird").keys(), {"samplethird"})
 
     def test_a_missing_ledger_scores_nothing(self):
         with self.assertRaises(overnight.OvernightError):
-            overnight.score(self.vault, "01_Projects/Quorum/99 - nope.md")
+            overnight.score(self.vault, "01_Projects/SampleTool/99 - nope.md")
 
 
 class CliTest(Case):
@@ -369,24 +369,24 @@ class CliTest(Case):
         self.assertIn("quorum overnight <project>", r.stderr)
 
     def test_a_fake_night_through_the_cli_with_events(self):
-        r = self.cli("permafrost", "--events")
+        r = self.cli("sampletwo", "--events")
         self.assertEqual(r.returncode, 0, r.stderr)
         evs = [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
         self.assertEqual(evs[0]["event"], "started")
-        self.assertEqual(evs[0]["project"], "permafrost")
+        self.assertEqual(evs[0]["project"], "sampletwo")
         self.assertEqual(evs[-1]["event"], "done")
         self.assertEqual(evs[-1]["drafts"], 2)
         r = self.cli("list")
-        self.assertIn("permafrost", r.stdout)
+        self.assertIn("sampletwo", r.stdout)
         self.assertIn("2026-10-29", r.stdout)
         r = self.cli("score")
-        self.assertIn("permafrost", r.stdout)
+        self.assertIn("sampletwo", r.stdout)
         self.assertIn("2/4", r.stdout)
 
     def test_no_appendix_is_an_error_naming_the_heading(self):
-        r = self.cli("meridian")
+        r = self.cli("samplethird")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("## Project: meridian", r.stderr)
+        self.assertIn("## Project: samplethird", r.stderr)
 
 
 if __name__ == "__main__":

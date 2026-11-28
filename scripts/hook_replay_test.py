@@ -39,18 +39,18 @@ class ReplayCase(unittest.TestCase):
         self.vault = self.home / "vault"
         self.mem = self.home / "mem"
         self.mem.mkdir(parents=True)
-        (self.mem / "MEMORY_PERMAFROST.md").write_text(
-            "---\nname: pf\ndescription: Permafrost's memory index\n---\n\nhooks\n")
-        pf = self.vault / "01_Projects" / "Permafrost"
-        note(pf / "28 - Briefing.md", "where it is", title="Briefing")
-        note(pf / "07 - Litestream Restore.md", "litestream restores the WAL",
+        (self.mem / "MEMORY_SAMPLETWO.md").write_text(
+            "---\nname: s2\ndescription: SampleTwo's memory index\n---\n\nhooks\n")
+        s2 = self.vault / "01_Projects" / "SampleTwo"
+        note(s2 / "28 - Briefing.md", "where it is", title="Briefing")
+        note(s2 / "07 - Litestream Restore.md", "litestream restores the WAL",
              title="Litestream Restore")
         note(self.vault / "Action Queue" / "94 - Asks.md", "asks", title="Asks")
         (self.vault / "06_Metadata").mkdir()
         (self.vault / "06_Metadata" / "quorum-projects.json").write_text(json.dumps({
-            "v": 1, "projects": {"permafrost": {
-                "name": "Permafrost", "folders": ["01_Projects/Permafrost"],
-                "notes": ["01_Projects/Permafrost/28 - *.md"]}}}))
+            "v": 1, "projects": {"sampletwo": {
+                "name": "SampleTwo", "folders": ["01_Projects/SampleTwo"],
+                "notes": ["01_Projects/SampleTwo/28 - *.md"]}}}))
         # Every note enters the vault's history on 2026-10-01.
         when = dict(os.environ, GIT_AUTHOR_DATE="2026-10-01T00:00:00Z",
                     GIT_COMMITTER_DATE="2026-10-01T00:00:00Z")
@@ -60,15 +60,15 @@ class ReplayCase(unittest.TestCase):
         munged = "".join("-" if c in "/." else c for c in str(self.vault))
         self.tdir = self.home / ".claude" / "projects" / munged
         self.tdir.mkdir(parents=True)
-        self.lit = pf / "07 - Litestream Restore.md"
+        self.lit = s2 / "07 - Litestream Restore.md"
         # These prompts come after the notes' first commit.
         (self.tdir / "s1.jsonl").write_text("\n".join([
-            prompt("2099-01-01T00:00:00Z", "let's work on permafrost"),
-            read("2099-01-01T00:00:05Z", self.mem / "MEMORY_PERMAFROST.md"),
-            prompt("2099-01-01T00:01:00Z", "permafrost again"),
+            prompt("2099-01-01T00:00:00Z", "let's work on sampletwo"),
+            read("2099-01-01T00:00:05Z", self.mem / "MEMORY_SAMPLETWO.md"),
+            prompt("2099-01-01T00:01:00Z", "sampletwo again"),
             json.dumps({"type": "user", "timestamp": "2099-01-01T00:01:30Z", "toolUseResult": {},
                         "message": {"content": [{"type": "tool_result", "content": "x"}]}}),
-            prompt("2099-01-01T00:01:40Z", "<task-notification>permafrost/07</task-notification>"),
+            prompt("2099-01-01T00:01:40Z", "<task-notification>sampletwo/07</task-notification>"),
             prompt("2099-01-01T00:02:00Z", "push"),
             read("2099-01-01T00:02:09Z", self.lit),
             read("2099-01-01T00:02:10Z", self.home / "elsewhere.md"),
@@ -98,7 +98,7 @@ class ReplayCase(unittest.TestCase):
         self.assertEqual((s["precision"], s["coverage"]), (0.5, 0.5))
 
     def test_a_note_already_shown_in_the_session_is_not_shown_again(self):
-        t = [t for t in self.run_replay()["turns"] if t["prompt"] == "permafrost again"][0]
+        t = [t for t in self.run_replay()["turns"] if t["prompt"] == "sampletwo again"][0]
         self.assertEqual(t["hits"], [])
 
     def test_harness_messages_and_tool_results_are_no_prompts(self):
@@ -112,39 +112,39 @@ class ReplayCase(unittest.TestCase):
 
     def test_a_note_rewritten_after_the_prompt_still_counts_from_its_first_commit(self):
         (self.tdir / "s2.jsonl").write_text("\n".join([
-            prompt("2026-10-10T00:00:00Z", "see permafrost/07"),
+            prompt("2026-10-10T00:00:00Z", "see sampletwo/07"),
             read("2026-10-10T00:00:05Z", self.lit),
         ]) + "\n")
         t2 = [t for t in self.run_replay()["turns"] if t["session"] == "s2"][0]
-        self.assertEqual(t2["right"], ["vault:01_Projects/Permafrost/07 - Litestream Restore.md"])
+        self.assertEqual(t2["right"], ["vault:01_Projects/SampleTwo/07 - Litestream Restore.md"])
 
     def test_a_note_read_earlier_in_the_session_is_not_needed_again(self):
         # A re-read (before an Edit, after a compaction) is a note the session
         # already has: no injection could have saved it.
-        brief = self.vault / "01_Projects" / "Permafrost" / "28 - Briefing.md"
+        brief = self.vault / "01_Projects" / "SampleTwo" / "28 - Briefing.md"
         (self.tdir / "s3.jsonl").write_text("\n".join([
-            prompt("2099-01-02T00:00:00Z", "let's work on permafrost"),
+            prompt("2099-01-02T00:00:00Z", "let's work on sampletwo"),
             read("2099-01-02T00:00:05Z", brief),
             prompt("2099-01-02T00:01:00Z", "update the briefing"),
             read("2099-01-02T00:01:05Z", brief),
             read("2099-01-02T00:01:06Z", self.lit),
         ]) + "\n")
         t = [t for t in self.run_replay()["turns"] if t["session"] == "s3"]
-        self.assertEqual(t[0]["needed"], ["vault:01_Projects/Permafrost/28 - Briefing.md"])
-        self.assertEqual(t[1]["needed"], ["vault:01_Projects/Permafrost/07 - Litestream Restore.md"])
+        self.assertEqual(t[0]["needed"], ["vault:01_Projects/SampleTwo/28 - Briefing.md"])
+        self.assertEqual(t[1]["needed"], ["vault:01_Projects/SampleTwo/07 - Litestream Restore.md"])
 
     def test_a_read_record_without_a_timestamp_is_no_earlier_read(self):
         # Transcripts carry untimed copies of tool calls; "" sorts before every prompt.
-        brief = self.vault / "01_Projects" / "Permafrost" / "28 - Briefing.md"
+        brief = self.vault / "01_Projects" / "SampleTwo" / "28 - Briefing.md"
         untimed = json.loads(read("x", brief))
         del untimed["timestamp"]
         (self.tdir / "s4.jsonl").write_text("\n".join([
-            prompt("2099-01-03T00:00:00Z", "let's work on permafrost"),
+            prompt("2099-01-03T00:00:00Z", "let's work on sampletwo"),
             read("2099-01-03T00:00:05Z", brief),
             json.dumps(untimed),
         ]) + "\n")
         t = [t for t in self.run_replay()["turns"] if t["session"] == "s4"][0]
-        self.assertIn("vault:01_Projects/Permafrost/28 - Briefing.md", t["right"])
+        self.assertIn("vault:01_Projects/SampleTwo/28 - Briefing.md", t["right"])
 
     def test_cli_replay_json(self):
         env = dict(os.environ, HOME=str(self.home), QUORUM_VAULT=str(self.vault),

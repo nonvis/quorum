@@ -30,26 +30,26 @@ function serve(reply: (s: Sent) => { status?: number; body?: unknown }) {
 afterEach(() => vi.unstubAllGlobals());
 
 const STORIES: Stories = {
-  project: 'quorum',
-  name: 'Quorum',
+  project: 'sampletool',
+  name: 'Sample Tool',
   day: '2026-11-28',
   sessions: [
     {
-      id: '7717196f-dee2-41b6-9acb-c7a9e86d5d6f',
-      short: '7717196f',
+      id: '5e551000-0000-4000-8000-000000000001',
+      short: '5e551000',
       started: '2026-11-28T09:12:00Z',
       last: '2026-11-28T10:40:00Z',
       live: true,
-      first_prompt: 'let us move Radio onto the API',
-      cwd: '/Users/x/nonvis/second-brain',
+      first_prompt: 'SAMPLE: move the radio onto the API',
+      cwd: '/Users/x/vault',
       checked_at: '2026-11-28T10:30:00Z',
       last_check_usd: 0.012,
       pending: true,
       story: {
         big_picture: 'Radio moves to the API.',
         now: 'Writing the Story view.',
-        decisions: [{ text: 'Radio calls the API', by: 'you', quote: 'we use API also', at: '2026-11-28T09:20:00Z', new: true }],
-        outputs: [{ kind: 'note', text: 'The design', ref: '01_Projects/Quorum/35 - Story.md', at: '2026-11-28T09:30:00Z', new: false }],
+        decisions: [{ text: 'Radio calls the API', by: 'you', quote: 'SAMPLE: call the API', at: '2026-11-28T09:20:00Z', new: true }],
+        outputs: [{ kind: 'note', text: 'The design', ref: '01_Projects/Sample/Notes/35 - Story.md', at: '2026-11-28T09:30:00Z', new: false }],
         open: ['the Python lane'],
       },
     },
@@ -69,9 +69,9 @@ const AGENT: Agent = {
 describe('stories', () => {
   it('reads one project’s day', async () => {
     const sent = serve(() => ({ body: STORIES }));
-    const r = await api.stories('quorum');
+    const r = await api.stories('sampletool');
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ url: '/api/stories?project=quorum', method: 'GET', body: undefined });
+    expect(sent[0]).toMatchObject({ url: '/api/stories?project=sampletool', method: 'GET', body: undefined });
     expect(r.sessions[0].story?.decisions[0].by).toBe('you');
     expect(r.spend.cap_usd).toBe(20);
   });
@@ -84,18 +84,18 @@ describe('stories', () => {
 
   it('refreshes a project, or one session, as a job', async () => {
     const sent = serve(() => ({ status: 202, body: { job: 'j1' } }));
-    expect(await api.refreshStories({ project: 'quorum' })).toEqual({ job: 'j1' });
-    await api.refreshStories({ project: 'quorum', session: 's1' });
+    expect(await api.refreshStories({ project: 'sampletool' })).toEqual({ job: 'j1' });
+    await api.refreshStories({ project: 'sampletool', session: 's1' });
     expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([
-      ['POST', '/api/stories/refresh', { project: 'quorum' }],
-      ['POST', '/api/stories/refresh', { project: 'quorum', session: 's1' }],
+      ['POST', '/api/stories/refresh', { project: 'sampletool' }],
+      ['POST', '/api/stories/refresh', { project: 'sampletool', session: 's1' }],
     ]);
     expect(sent[0].headers).toEqual({ 'Content-Type': 'application/json' });
   });
 
   it('says 409 when a job runs', async () => {
     serve(() => ({ status: 409, body: { error: 'a job is already running' } }));
-    const e = await api.refreshStories({ project: 'quorum' }).catch((x) => x);
+    const e = await api.refreshStories({ project: 'sampletool' }).catch((x) => x);
     expect(e).toBeInstanceOf(ApiError);
     expect(e.status).toBe(409);
     expect(e.message).toBe('a job is already running');
@@ -218,8 +218,8 @@ describe('terms', () => {
 describe('generate', () => {
   it('asks for today’s recap: a project, nothing else', async () => {
     const sent = serve(() => ({ status: 202, body: { job: 'g1' } }));
-    await api.generate({ project: 'quorum' });
-    expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([['POST', '/api/generate', { project: 'quorum' }]]);
+    await api.generate({ project: 'sampletool' });
+    expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([['POST', '/api/generate', { project: 'sampletool' }]]);
   });
 });
 
