@@ -1,28 +1,6 @@
-export type Kind = 'recap' | 'brainstorm';
-export type Status = 'generating' | 'editing' | 'voicing' | 'ready' | 'unvoiced' | 'failed';
-
-/** One turn of a brainstorm's room (QR-31): the host routing, a specialist answering or passing, the close. */
-export interface RoomTurn {
-  n: number;
-  speaker: string;
-  name?: string;
-  kind: 'route' | 'answer' | 'pass' | 'close';
-  to?: string;
-  prompt?: string;
-  text: string;
-  verdict?: string;
-  threads?: string[];
-}
-
-export interface Room {
-  question: string;
-  chosen: string[];
-  turns: RoomTurn[];
-  threads: string[];
-  calls: number;
-  cap: number;
-  sessions: Record<string, string>;
-}
+/** Episodes are recaps only (#132). */
+export type Kind = 'recap';
+export type Status = 'generating' | 'voicing' | 'ready' | 'unvoiced' | 'failed';
 
 export interface EpisodeMeta {
   id: string;
@@ -37,10 +15,6 @@ export interface EpisodeMeta {
   days_left: number | null;
   has_audio: boolean;
   label?: string;
-  range?: string;
-  question?: string;
-  specialties?: string[];
-  context?: string[];
   duration?: number;
   lines?: number;
   calls?: number;
@@ -85,12 +59,9 @@ export interface Script {
   kind?: Kind;
   lines: Line[];
   threads?: string[];
-  question?: string;
-  chosen?: string[];
   log?: string[];
   audio?: AudioTiming | null;
   calls?: { total: number; cap: number };
-  room?: Room;
 }
 
 export interface Project {
@@ -118,36 +89,22 @@ export interface SaveResult {
   project?: string;
 }
 
-export interface Specialty {
-  id: string;
-  name: string;
-  voice: string;
-  pan: string;
-  recap: boolean;
-  question: string | null;
-  angle: string | null;
-  default: boolean;
-}
-
-export interface CastInfo {
-  cast: Specialty[];
-  free_voices: string[];
-  pans: string[];
-}
-
 export interface Health {
   ok: boolean;
   fake: boolean;
   voice: boolean;
-  claude: boolean;
+  agent: { present: boolean };
   vault: string;
   store: string;
   running: JobView[];
 }
 
+/** A job on the server: a recap (an episode) or a story refresh. */
+export type JobKind = Kind | 'story';
+
 export interface JobView {
   id: string;
-  kind: Kind;
+  kind: JobKind;
   project: string;
   episode: string | null;
   done: boolean;
@@ -159,15 +116,16 @@ export type JobEvent =
   | { event: 'started'; id: string; kind: Kind; project: string }
   | { event: 'line'; line: Line }
   | { event: 'log'; text: string }
-  | { event: 'room'; turn: RoomTurn }
   | { event: 'status'; id: string; status: Status }
   | { event: 'done'; id: string; status: Status; duration?: number }
   | { event: 'error'; message: string; id?: string; status?: string }
   | { event: 'exit'; code: number };
 
-export type GenerateRequest =
-  | { kind: 'recap'; project: string; range: string; with?: string[] }
-  | { kind: 'brainstorm'; project: string; question: string; specialties: string[]; context: string[] };
+/** A recap of today (#136): no kind, no range; Operator joins only when invited. */
+export interface GenerateRequest {
+  project: string;
+  with?: string[];
+}
 
 export interface Candidate {
   repo: string;
@@ -209,7 +167,6 @@ export interface RoleFeedback extends Feedback {
   title: string;
   kind: Kind;
   excerpt: string;
-  replay_turn: number | null;
 }
 
 export interface Role {
@@ -220,10 +177,115 @@ export interface Role {
   committed?: string | null;
 }
 
-export interface Replay {
-  speaker: string;
-  turn: number;
-  old: string;
-  new: string;
-  cost: number;
+// ── Story (#133, #134): today's sessions of a project, told in three parts ────────────────────────────
+
+export interface StoryDecision {
+  text: string;
+  by: 'you' | 'claude';
+  /** Your words from the prompt, when you decided. */
+  quote?: string | null;
+  at?: string | null;
+  /** Added by the most recent check that added anything. */
+  new?: boolean;
+}
+
+export type OutputKind = 'note' | 'commit' | 'push' | 'server' | 'file';
+
+export interface StoryOutput {
+  kind: OutputKind;
+  /** What it is: a note's gist, a commit's subject, a server's line. */
+  text: string;
+  /** A note's path, a commit's sha, a push's remote, a server's address. */
+  ref?: string | null;
+  at?: string | null;
+  new?: boolean;
+}
+
+export interface Story {
+  big_picture: string;
+  /** What the session is doing right now (said for a live one). */
+  now?: string | null;
+  decisions: StoryDecision[];
+  outputs: StoryOutput[];
+  open: string[];
+}
+
+export interface StorySession {
+  id: string;
+  short: string;
+  started: string;
+  last: string;
+  /** Written to in the last 10 minutes. */
+  live: boolean;
+  first_prompt: string;
+  cwd: string;
+  checked_at: string | null;
+  last_check_usd: number | null;
+  /** Has content not yet told. */
+  pending: boolean;
+  story: Story | null;
+}
+
+export interface Spend {
+  month: string;
+  usd: number;
+  cap_usd: number;
+}
+
+export interface Stories {
+  project: string;
+  name: string;
+  day: string;
+  sessions: StorySession[];
+  spend: Spend;
+  agent: { present: boolean };
+}
+
+export interface StoryRefreshRequest {
+  project: string;
+  session?: string;
+}
+
+export interface SessionChecked {
+  id: string;
+  changed: boolean;
+  cost_usd: number;
+  added: { decisions: number; outputs: number };
+}
+
+export type StoryEvent =
+  | { event: 'started'; kind: 'story'; project: string }
+  | { event: 'log'; text: string }
+  | ({ event: 'session' } & SessionChecked)
+  | { event: 'error'; message: string }
+  | { event: 'done'; cost_usd: number }
+  | { event: 'exit'; code: number };
+
+// ── Agent (#135): Quorum's own Anthropic key, the model, the month's spend ───────────────────────────
+
+export interface AgentModel {
+  id: string;
+  name: string;
+  /** Dollars per million input tokens. */
+  in: number;
+  /** Dollars per million output tokens. */
+  out: number;
+}
+
+export interface Agent {
+  key: { present: boolean; tail: string | null; mode_ok: boolean };
+  model: string;
+  models: AgentModel[];
+  spend: Spend & { calls: number };
+  sent_line: string;
+}
+
+export interface AgentCheck {
+  ok: true;
+  models: AgentModel[];
+}
+
+export interface AgentSave {
+  key?: string;
+  model?: string;
 }

@@ -6,10 +6,12 @@ import { applyTheme, initialTheme, type Theme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { PlayerBar } from '@/components/PlayerBar';
 import { TopBar } from '@/components/TopBar';
-import { GenerateView } from '@/views/GenerateView';
+import { AgentView } from '@/views/AgentView';
 import { ListenView } from '@/views/ListenView';
 import { ProjectsView } from '@/views/ProjectsView';
+import { RecapView } from '@/views/RecapView';
 import { RolesView } from '@/views/RolesView';
+import { StoryView } from '@/views/StoryView';
 
 export function App() {
   const route = useRoute();
@@ -21,9 +23,11 @@ export function App() {
     <div className={cn('min-h-full', player.episode && 'pb-24')}>
       <TopBar route={route} theme={theme} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />
       {route.view === 'listen' && <ListenView id={route.id} />}
-      {route.view === 'generate' && <GenerateView />}
+      {route.view === 'story' && <StoryView />}
+      {route.view === 'recap' && <RecapView />}
       {route.view === 'projects' && <ProjectsView />}
       {route.view === 'roles' && <RolesView id={route.id} />}
+      {route.view === 'agent' && <AgentView />}
       <PlayerBar />
       <Toaster theme={theme} position="top-right" richColors closeButton />
     </div>

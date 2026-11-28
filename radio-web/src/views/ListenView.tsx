@@ -5,19 +5,18 @@ import { api } from '@/lib/api';
 import { bucket, clock, retention, when } from '@/lib/format';
 import { usePlayer } from '@/lib/player';
 import { go, href } from '@/lib/route';
-import type { EpisodeMeta, Kind } from '@/lib/types';
+import type { EpisodeMeta } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Empty, KindIcon, OnAir } from '@/components/bits';
+import { Empty, EpisodeIcon, OnAir } from '@/components/bits';
 import { EpisodeDetail } from './EpisodeDetail';
 
 const ORDER = ['Today', 'Yesterday', 'This week', 'Earlier'];
 
 export function ListenView({ id }: { id?: string }) {
   const q = useQuery({ queryKey: ['episodes'], queryFn: api.episodes, refetchInterval: 15_000 });
-  const [kind, setKind] = useState<Kind | 'all'>('all');
   const [project, setProject] = useState<string>('all');
   const [keptOnly, setKeptOnly] = useState(false);
 
@@ -27,7 +26,7 @@ export function ListenView({ id }: { id?: string }) {
     [eps],
   );
   const shown = eps.filter(
-    (e) => (kind === 'all' || e.kind === kind) && (project === 'all' || e.project === project) && (!keptOnly || e.kept),
+    (e) => (project === 'all' || e.project === project) && (!keptOnly || e.kept),
   );
   const groups = ORDER.map((b) => [b, shown.filter((e) => bucket(e.created) === b)] as const).filter(([, l]) => l.length);
 
@@ -35,11 +34,6 @@ export function ListenView({ id }: { id?: string }) {
     <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[380px_minmax(0,1fr)]">
       <aside className={cn('min-w-0 space-y-4', id && 'hidden lg:block')}>
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['all', 'recap', 'brainstorm'] as const).map((k) => (
-            <Chip key={k} on={kind === k} onClick={() => setKind(k)}>
-              {k === 'all' ? 'All' : k === 'recap' ? 'Recaps' : 'Brainstorms'}
-            </Chip>
-          ))}
           <Chip on={keptOnly} onClick={() => setKeptOnly(!keptOnly)}>
             <Star className="size-3" /> Kept
           </Chip>
@@ -65,10 +59,10 @@ export function ListenView({ id }: { id?: string }) {
         ) : shown.length === 0 ? (
           <Card>
             <Empty icon={<Headphones />} title={eps.length ? 'Nothing matches' : 'No episodes yet'}>
-              {eps.length ? 'Change the filters above.' : 'Generate a recap of a project’s day, or put one question to the room.'}
+              {eps.length ? 'Change the filters above.' : 'Make a recap of a project’s day: its stories, on air.'}
               {!eps.length && (
                 <div className="mt-4">
-                  <Button onClick={() => go({ view: 'generate' })}>Generate one</Button>
+                  <Button onClick={() => go({ view: 'recap' })}>Make one</Button>
                 </div>
               )}
             </Empty>
@@ -118,7 +112,7 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 function EpisodeRow({ e, selected }: { e: EpisodeMeta; selected: boolean }) {
   const p = usePlayer();
   const playing = p.episode?.id === e.id && p.playing;
-  const busy = e.status === 'generating' || e.status === 'editing' || e.status === 'voicing';
+  const busy = e.status === 'generating' || e.status === 'voicing';
   return (
     <a
       href={href({ view: 'listen', id: e.id })}
@@ -128,13 +122,8 @@ function EpisodeRow({ e, selected }: { e: EpisodeMeta; selected: boolean }) {
       )}
     >
       <div className="flex items-start gap-3">
-        <div
-          className={cn(
-            'mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg',
-            e.kind === 'brainstorm' ? 'bg-[var(--spk-architect)]/15 text-[var(--spk-architect)]' : 'bg-accent-soft text-accent',
-          )}
-        >
-          <KindIcon kind={e.kind} />
+        <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+          <EpisodeIcon />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">

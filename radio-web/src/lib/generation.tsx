@@ -2,20 +2,19 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api, ApiError } from './api';
-import type { GenerateRequest, JobEvent, Kind, Line, RoomTurn, Status } from './types';
+import { busyToast } from './storyjob';
+import type { GenerateRequest, JobEvent, Line, Status } from './types';
 
-export type Phase = 'idle' | 'starting' | 'generating' | 'editing' | 'voicing' | 'done' | 'failed' | 'cancelled';
+export type Phase = 'idle' | 'starting' | 'generating' | 'voicing' | 'done' | 'failed' | 'cancelled';
 
 export interface Generation {
   phase: Phase;
   job: string | null;
-  kind: Kind | null;
   project: string | null;
   title: string | null;
   episode: string | null;
   status: Status | null;
   lines: Line[];
-  room: RoomTurn[];
   logs: string[];
   error: string | null;
   startedAt: number | null;
@@ -28,8 +27,8 @@ interface Ctl extends Generation {
 }
 
 const IDLE: Generation = {
-  phase: 'idle', job: null, kind: null, project: null, title: null, episode: null, status: null,
-  lines: [], room: [], logs: [], error: null, startedAt: null,
+  phase: 'idle', job: null, project: null, title: null, episode: null, status: null,
+  lines: [], logs: [], error: null, startedAt: null,
 };
 const Ctx = createContext<Ctl | null>(null);
 
@@ -41,6 +40,12 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ['episodes'] });
   }, [qc]);
+  // A recap refreshes the project's stories first (#136) and spends on the key: both are re-read when it ends.
+  const after = useCallback(() => {
+    refresh();
+    void qc.invalidateQueries({ queryKey: ['stories'] });
+    void qc.invalidateQueries({ queryKey: ['agent'] });
+  }, [qc, refresh]);
 
   const attach = useCallback(
     (job: string) => {
@@ -51,8 +56,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         const ev = JSON.parse(m.data) as JobEvent;
         set((p) => {
           switch (ev.event) {
-            case 'started': // a reconnect replays the job from here
-              return { ...p, episode: ev.id, kind: ev.kind, project: ev.project, phase: 'generating', lines: [], room: [], logs: [] };
+            case 'started': // a reconnect gets the job's events again from here
+              return { ...p, episode: ev.id, project: ev.project, phase: 'generating', lines: [], logs: [] };
             case 'line': {
               const lines = p.lines.filter((l) => l.i !== ev.line.i);
               lines.push(ev.line);
@@ -61,10 +66,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
             }
             case 'log':
               return { ...p, logs: [...p.logs, ev.text].slice(-200) };
-            case 'room':
-              return { ...p, room: [...p.room.filter((t) => t.n !== ev.turn.n), ev.turn] };
             case 'status':
-              return { ...p, status: ev.status, phase: ev.status === 'voicing' || ev.status === 'editing' ? ev.status : p.phase };
+              return { ...p, status: ev.status, phase: ev.status === 'voicing' ? 'voicing' : p.phase };
             case 'done':
               return { ...p, status: ev.status, phase: 'done' };
             case 'error':
@@ -77,7 +80,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         if (ev.event === 'started' || ev.event === 'done') refresh();
         if (ev.event === 'exit') {
           src.close();
-          refresh();
+          after();
           if (ev.code === 0) toast.success('On air', { description: 'The episode is ready to play.' });
         }
       };
@@ -85,16 +88,16 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         if (src.readyState === EventSource.CLOSED) refresh();
       };
     },
-    [refresh],
+    [refresh, after],
   );
 
   // A page reload while a generation runs re-attaches to it.
   useEffect(() => {
     api.health().then((h) => {
-      const j = h.running[0];
+      const j = h.running.find((x) => x.kind === 'recap' && !x.done);
       if (j) {
-        set({ ...IDLE, phase: 'generating', job: j.id, kind: j.kind, project: j.project, episode: j.episode,
-              title: j.kind === 'recap' ? `${j.project} recap` : 'Brainstorm', startedAt: Date.parse(j.started) });
+        set({ ...IDLE, phase: 'generating', job: j.id, project: j.project, episode: j.episode,
+              title: `${j.project} · Today`, startedAt: Date.parse(j.started) });
         attach(j.id);
       }
     }).catch(() => undefined);
@@ -103,12 +106,17 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
 
   const start = useCallback<Ctl['start']>(
     async (req, title) => {
-      set({ ...IDLE, phase: 'starting', kind: req.kind, project: req.project, title, startedAt: Date.now() });
+      set({ ...IDLE, phase: 'starting', project: req.project, title, startedAt: Date.now() });
       try {
         const { job } = await api.generate(req);
         set((p) => ({ ...p, job, phase: 'generating' }));
         attach(job);
       } catch (e) {
+        if (e instanceof ApiError && e.status === 409) {
+          set(IDLE);
+          busyToast();
+          return;
+        }
         const msg = e instanceof ApiError ? e.message : String(e);
         set((p) => ({ ...p, phase: 'failed', error: msg }));
         toast.error('Could not start', { description: msg });
@@ -136,4 +144,4 @@ export function useGeneration(): Ctl {
   return c;
 }
 
-export const running = (p: Phase) => p === 'starting' || p === 'generating' || p === 'editing' || p === 'voicing';
+export const running = (p: Phase) => p === 'starting' || p === 'generating' || p === 'voicing';

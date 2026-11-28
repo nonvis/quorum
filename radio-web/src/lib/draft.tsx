@@ -1,27 +1,30 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { Kind } from './types';
 
-/** The Generate form, kept while you browse (and the question across reloads, per browser). */
+/** The Recap form, kept while you browse (and across reloads, per browser). A recap is always of today (#136). */
 export interface Draft {
-  kind: Kind;
   project: string | null;
-  range: string;
-  date: string;
-  invite: string[]; // QR-40: product / operator join a recap only when invited
-  question: string;
-  specialties: string[] | null; // null = the default four
-  context: string[];
+  invite: string[]; // QR-40: the Operator joins a recap only when invited
 }
 
-const DEFAULT: Draft = {
-  kind: 'recap', project: null, range: 'today', date: '', invite: [],
-  question: '', specialties: null, context: [],
-};
+/** Who can be invited to a recap. */
+export const INVITABLE = ['operator'];
+
+const DEFAULT: Draft = { project: null, invite: [] };
 const KEY = 'quorum-radio-draft';
+
+/** The stored draft, keeping only what the form still has (an older draft held more). */
+export function fromStored(raw: unknown): Partial<Draft> {
+  if (!raw || typeof raw !== 'object') return {};
+  const r = raw as Record<string, unknown>;
+  const out: Partial<Draft> = {};
+  if (typeof r.project === 'string') out.project = r.project;
+  if (Array.isArray(r.invite)) out.invite = r.invite.filter((x): x is string => typeof x === 'string' && INVITABLE.includes(x));
+  return out;
+}
 
 function stored(): Partial<Draft> {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Draft>;
+    return fromStored(JSON.parse(localStorage.getItem(KEY) ?? '{}'));
   } catch {
     return {};
   }

@@ -5,7 +5,7 @@ import { go } from '@/lib/route';
 import { speakerColor } from '@/lib/speakers';
 import { Button } from './ui/button';
 import { Slider } from './ui/slider';
-import { KindIcon } from './bits';
+import { EpisodeIcon } from './bits';
 
 export function PlayerBar() {
   const p = usePlayer();
@@ -32,7 +32,7 @@ export function PlayerBar() {
             className="flex w-full min-w-0 items-center gap-2 text-left text-sm"
             onClick={() => go({ view: 'listen', id: p.episode!.id })}
           >
-            <KindIcon kind={p.episode.kind} className="shrink-0 text-muted-fg" />
+            <EpisodeIcon className="shrink-0 text-muted-fg" />
             <span className="truncate font-medium">{p.episode.title}</span>
             {line && (
               <span className="hidden shrink-0 text-xs font-semibold md:inline" style={{ color: speakerColor(line.speaker) }}>

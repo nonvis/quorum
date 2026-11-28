@@ -1,10 +1,11 @@
 import type {
+  Agent,
+  AgentCheck,
+  AgentSave,
   Candidate,
   Feedback,
-  Replay,
   Role,
   RoleSummary,
-  CastInfo,
   Derived,
   EpisodeMeta,
   GenerateRequest,
@@ -13,6 +14,8 @@ import type {
   ProjectCheck,
   SaveResult,
   Script,
+  Stories,
+  StoryRefreshRequest,
 } from './types';
 
 export class ApiError extends Error {
@@ -32,7 +35,12 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    if (res.ok) throw new ApiError(res.status, 'the server sent something that is not JSON');
+  }
   if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.errors ?? []);
   return data as T;
 }
@@ -49,12 +57,6 @@ export const api = {
     return res.text();
   },
   scriptUrl: (id: string) => `/api/episodes/${id}/script.md?download=1`,
-  roomMd: async (id: string) => {
-    const res = await fetch(`/api/episodes/${id}/room.md`);
-    if (!res.ok) throw new ApiError(res.status, 'no room transcript');
-    return res.text();
-  },
-  roomUrl: (id: string) => `/api/episodes/${id}/room.md?download=1`,
   audioUrl: (id: string) => `/api/episodes/${id}/audio`,
   generate: (req: GenerateRequest) => call<{ job: string }>('POST', '/generate', req),
   cancel: (job: string) => call('POST', `/jobs/${job}/cancel`),
@@ -65,7 +67,6 @@ export const api = {
   addProject: (spec: Omit<Project, 'active'>) => call<SaveResult>('POST', '/projects', spec),
   setActive: (id: string, active: boolean) => call<SaveResult>('PATCH', `/projects/${id}`, { active }),
   editProject: (id: string, fields: Partial<Project>) => call<SaveResult>('PATCH', `/projects/${id}`, fields),
-  cast: () => call<CastInfo>('GET', '/cast'),
   feedback: (id: string) => call<{ feedback: Feedback[] }>('GET', `/episodes/${id}/feedback`).then((r) => r.feedback),
   vote: (id: string, f: { target: 'turn' | 'line'; n: number; vote: 'up' | 'down'; note?: string }) =>
     call<Feedback>('POST', `/episodes/${id}/feedback`, f),
@@ -73,8 +74,12 @@ export const api = {
   roles: () => call<{ roles: RoleSummary[] }>('GET', '/roles').then((r) => r.roles),
   role: (sid: string) => call<Role>('GET', `/roles/${sid}`),
   saveRole: (sid: string, text: string) => call<Role>('PUT', `/roles/${sid}`, { text }),
-  replay: (sid: string, episode: string, turn: number, text: string) =>
-    call<Replay>('POST', `/roles/${sid}/replay`, { episode, turn, text }),
-  addSpecialty: (s: { id: string; name: string; voice: string; pan: string; angle: string }) =>
-    call<CastInfo>('POST', '/cast', s),
+  // Story (#133): $0 to read; a refresh is a job (409 while any job runs), its events on /jobs/<id>/events.
+  stories: (project: string) => call<Stories>('GET', `/stories?project=${encodeURIComponent(project)}`),
+  refreshStories: (req: StoryRefreshRequest) => call<{ job: string }>('POST', '/stories/refresh', req),
+  // Agent (#135): the key goes in (check, save) and never comes back: only its tail.
+  agent: () => call<Agent>('GET', '/agent'),
+  checkKey: (key?: string) => call<AgentCheck>('POST', '/agent/check', key ? { key } : {}),
+  saveAgent: (body: AgentSave) => call<Agent>('PUT', '/agent', body),
+  removeKey: () => call<Agent>('DELETE', '/agent/key'),
 };
