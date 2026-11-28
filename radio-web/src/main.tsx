@@ -5,6 +5,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { DraftProvider } from '@/lib/draft';
 import { GenerationProvider } from '@/lib/generation';
 import { PlayerProvider } from '@/lib/player';
+import { StoryJobProvider } from '@/lib/storyjob';
 import { applyTheme, initialTheme } from '@/lib/theme';
 import { App } from './App';
 import './index.css';
@@ -20,7 +21,9 @@ createRoot(document.getElementById('root')!).render(
         <DraftProvider>
           <PlayerProvider>
             <GenerationProvider>
-              <App />
+              <StoryJobProvider>
+                <App />
+              </StoryJobProvider>
             </GenerationProvider>
           </PlayerProvider>
         </DraftProvider>

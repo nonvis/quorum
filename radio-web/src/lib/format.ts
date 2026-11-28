@@ -57,6 +57,14 @@ export function bucket(iso: string, now: Date = new Date()): string {
   return 'Earlier';
 }
 
-export function wordCount(s: string): number {
-  return s.trim() ? s.trim().split(/\s+/).length : 0;
+/** "14:05", in KST. */
+export function hm(iso: string): string {
+  return new Date(iso).toLocaleTimeString('en-GB', { timeZone: KST, hour: '2-digit', minute: '2-digit' });
+}
+
+/** When a session ran: "09:12–11:40", or "09:12" when it started and stopped in the same minute. */
+export function span(from: string, to: string): string {
+  const a = hm(from);
+  const b = hm(to);
+  return a === b ? a : `${a}–${b}`;
 }

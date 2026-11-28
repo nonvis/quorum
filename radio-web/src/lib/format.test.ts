@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeLine, bucket, clock, retention, when, wordCount } from './format';
+import { activeLine, bucket, clock, hm, retention, span, when } from './format';
 
 const NOW = new Date('2026-10-17T05:00:00Z'); // 14:00 KST
 
@@ -59,9 +59,10 @@ describe('bucket', () => {
   });
 });
 
-describe('wordCount', () => {
-  it('counts words', () => {
-    expect(wordCount('  ')).toBe(0);
-    expect(wordCount('Should the gate run first?')).toBe(5);
+describe('span', () => {
+  it('says when a session ran, in KST', () => {
+    expect(hm('2026-10-17T00:12:00Z')).toBe('09:12');
+    expect(span('2026-10-17T00:12:00Z', '2026-10-17T02:40:30Z')).toBe('09:12–11:40');
+    expect(span('2026-10-17T00:12:00Z', '2026-10-17T00:12:40Z')).toBe('09:12');
   });
 });

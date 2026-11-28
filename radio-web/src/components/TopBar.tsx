@@ -1,7 +1,9 @@
-import { Lightbulb, Moon, Radio, Sun, FolderKanban, Headphones, Users } from 'lucide-react';
+import { AudioLines, BookOpen, Bot, FolderKanban, Headphones, Moon, Radio, Sun, Users } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { running, useGeneration } from '@/lib/generation';
+import { runBusy } from '@/lib/story';
+import { useStoryJob } from '@/lib/storyjob';
 import { href, type Route } from '@/lib/route';
 import type { Theme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
@@ -12,15 +14,18 @@ import { OnAir } from './bits';
 
 const NAV = [
   { view: 'listen', label: 'Listen', icon: Headphones },
-  { view: 'generate', label: 'Generate', icon: Lightbulb },
-  { view: 'roles', label: 'Roles', icon: Users },
+  { view: 'story', label: 'Story', icon: BookOpen },
+  { view: 'recap', label: 'Recap', icon: AudioLines },
   { view: 'projects', label: 'Projects', icon: FolderKanban },
+  { view: 'roles', label: 'Roles', icon: Users },
+  { view: 'agent', label: 'Agent', icon: Bot },
 ] as const;
 
 export function TopBar({ route, theme, onTheme }: { route: Route; theme: Theme; onTheme: () => void }) {
   const g = useGeneration();
   const health = useQuery({ queryKey: ['health'], queryFn: api.health, staleTime: 30_000 });
   const live = running(g.phase);
+  const checking = runBusy(useStoryJob().phase);
   return (
     <header className="sticky top-0 z-30 border-b bg-bg/90 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4">
@@ -42,7 +47,8 @@ export function TopBar({ route, theme, onTheme }: { route: Route; theme: Theme; 
             >
               <I className="size-4" />
               <span className="hidden md:inline">{label}</span>
-              {view === 'generate' && live && <OnAir live />}
+              {view === 'recap' && live && <OnAir live />}
+              {view === 'story' && checking && <OnAir live />}
             </a>
           ))}
         </nav>
@@ -55,6 +61,13 @@ export function TopBar({ route, theme, onTheme }: { route: Route; theme: Theme; 
           {health.data && !health.data.voice && (
             <Tip content="No voice sidecar here (radio-voice + ffmpeg): episodes come out as scripts only.">
               <Badge variant="outline">no voice</Badge>
+            </Tip>
+          )}
+          {health.data?.agent && !health.data.agent.present && (
+            <Tip content="Story and Recap need your Anthropic key: add it on Agent.">
+              <a href={href({ view: 'agent' })}>
+                <Badge variant="outline">no key</Badge>
+              </a>
             </Tip>
           )}
           {health.isError && <Badge variant="danger">API down</Badge>}

@@ -3,7 +3,7 @@ import { ThumbsDown, ThumbsUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Feedback } from '@/lib/types';
 
-/** 👍 / 👎 on a room turn or a broadcast line; a 👎 asks what was off (the tuning loop). */
+/** 👍 / 👎 on a line of the script; a 👎 asks what was off (the tuning loop). */
 export function Vote({
   mine,
   onVote,
