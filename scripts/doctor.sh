@@ -23,7 +23,17 @@ done
 # Radio: the cast file is checked like code; the voice sidecar is optional (warn only).
 python3 -c "import sys; sys.path.insert(0, '$REPO_ROOT/scripts'); import radio; radio.load_cast()" 2>/dev/null \
     && ok "radio cast file + voice lock" || bad "radio/cast.json refused (python3 scripts/radio.py inputs says why)"
-command -v claude >/dev/null && ok "claude on PATH (radio, overnight)" || warn "claude not on PATH: radio and overnight need --fake"
+# Radio and Story call the Anthropic API on Quorum's own key (#131); the key file is checked, never printed.
+cfg="${QUORUM_CONFIG_DIR:-$HOME/.config/quorum}"
+if [ -s "$cfg/anthropic.key" ]; then
+    m=$(stat -f %Lp "$cfg/anthropic.key" 2>/dev/null || stat -c %a "$cfg/anthropic.key" 2>/dev/null)
+    d=$(stat -f %Lp "$cfg" 2>/dev/null || stat -c %a "$cfg" 2>/dev/null)
+    [ "$m" = 600 ] || [ "$m" = 400 ] && [ "$d" = 700 ] && ok "anthropic key on file ($cfg, 0$m in a 0$d folder)" \
+        || bad "anthropic key at $cfg/anthropic.key is mode 0$m in a 0$d folder: chmod 600 it, 700 the folder"
+else
+    warn "no anthropic key at $cfg/anthropic.key: Story and Recap need one (Radio Studio > Agent) or --fake"
+fi
+command -v claude >/dev/null && ok "claude on PATH (overnight)" || warn "claude not on PATH: overnight will not start"
 # Overnight: every Bash command of the night runs sandboxed, and the night will not start without it.
 if [ "$(uname -s)" = Linux ]; then
     command -v bwrap >/dev/null && command -v socat >/dev/null && ok "overnight sandbox (bubblewrap + socat)" \

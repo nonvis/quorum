@@ -31,11 +31,9 @@ quorum hook                      # Claude Code UserPromptSubmit hook (stdin JSON
 quorum hook on|off|status
 quorum hook --report [--since <ISO8601>] [--json]
 quorum hook --replay [--sessions N] [--show N] [--json]
-quorum radio <project> [today | yesterday | week | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD]
-             [--with operator] [--fake] [--no-voice] [--since <ISO8601>] [--until <ISO8601>]
-quorum radio brainstorm <project> "<one question>" [--with <id>,…] [--context <episode id>,…]
-             [--fake] [--no-voice] [--events]
-quorum radio inputs <project> [range] [--since <ISO8601>] [--until <ISO8601>]
+quorum radio <project> [--with operator] [--fake] [--no-voice] [--events]
+quorum radio inputs <project>
+quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
 quorum web start [--fake] [--port N] [--no-open] | stop | status | logs [-f] | dev [--fake] | build
 quorum overnight <project> [--dry-run] [--events] | overnight list | overnight score [project]
 quorum version
@@ -178,143 +176,162 @@ quorum version
 
 ## Radio
 
-`quorum radio <project>` is a short spoken recap of **one project's day** for its
-owner, run by hand (some projects get no work on a given day). The listener is
-the owner, so there is no screen or trust gate.
+`quorum radio <project>` is a short spoken recap of **one project's today** for
+its owner, run by hand (some projects get no work on a given day). The listener
+is the owner, so there is no screen or trust gate. It is told from the day's
+**stories** (`quorum story`, below), never from git logs or note diffs.
 
 - **The projects file** lives in the vault, `06_Metadata/quorum-projects.json`
   (so it syncs between hosts and the repo holds no vault paths). It maps each
   project to its briefing note(s), its vault folder(s), its concept note and its
   repos, plus `active` (an inactive project is refused and hidden, nothing
-  deleted). Radio reads the repos on this list by path (under `~/nonvis` or
-  `~/projects`), whatever the index allowlist says; a project may list none.
-  Radio Studio adds, edits and (de)activates projects: each path is checked, a
-  repo must be one of the owner's own `github.com/nonvis` repos (from its
-  remote URL) and joins the index allowlist, and each save commits exactly the
-  files it wrote, by pathspec, then pushes (a failed push is reported).
-- **The range** is `today` (the default: KST midnight → now), `yesterday`, `week`
-  (the last 7 days including today), a date, or `A..B` (inclusive, KST). A range
-  that ends before now is read as the vault's git held it then (`--since` /
-  `--until` set exact stamps). With no commit in the project's repos and no note
-  changed in its vault folders, it refuses at $0: `nothing on <project> today`.
-  A range longer than a day is a **digest**: the summaries of the notes changed,
-  the decision notes' added lines, commits per day with subjects grouped by theme,
-  and the transcripts of any daily episodes recorded in it; the Builder speaks in
-  at most 3 themes and the host opens with the arc of the period.
-- **`radio/cast.json`** (tracked) is the cast: a host and five specialties, the
+  deleted). Repos are found by name under `~/nonvis` or `~/projects`, whatever
+  the index allowlist says; a project may list none. Radio Studio adds, edits and
+  (de)activates projects: each path is checked, a repo must be one of the owner's
+  own `github.com/nonvis` repos (from its remote URL) and joins the index
+  allowlist, and each save commits exactly the files it wrote, by pathspec, then
+  pushes (a failed push is reported).
+- **Today only**: KST midnight → now. A range, a date, `--since` or `--until` is
+  refused ("Today only"). When no Claude Code session touched the project today
+  it refuses at $0: `nothing on <project> today`.
+- **Stories first.** A recap checks the project's sessions (incremental and
+  cheap: only what was written since the last check is sent; a story is made
+  where there is none), then reads the stories as they stand.
+- **`radio/cast.json`** (tracked) is the cast: a host and the specialties, the
   same for every project. Each answers **one question**, from **a slice of the
-  inputs no other specialty reads**, with a **never-says** list:
+  stories no other specialty reads**, with a **never-says** list:
 
   | Specialty | Its question | Its slice |
   |---|---|---|
-  | Builder | What actually changed today? | the window's commits and the code files they touched (a range: ≤ 3 themes + commits per day) |
-  | Verifier | Is that actually proven? | the evidence: build logs, walks, gates, tests changed today, the verification rules, and what it reads itself |
-  | Architect | What did we decide today, and what did it cost? | the lines design / ruling notes gained in the window (another project's decision note counts when those lines name this project, with its current summary/status), the briefing's §Rulings when it changed; a range gives dated items, one per note before a second |
-  | Product | Does a user notice any of it? | the diffs of user-facing files (docs, UI, CLI help), surface notes, the concept note; plus the window's merge subjects as context only (not citable) |
-  | Operator | What's waiting on the owner? | the briefing's Owed + Next rows, Action Queue items naming the project, spend lines |
+  | Chronicler | Where do things stand, and where did Sang leave off? | each session's big picture and what it is doing now |
+  | Builder | What actually changed today? | what came out: notes written in the vault, commits, pushes, servers started |
+  | Verifier | Is that actually proven? | the owner's verification rules, and what it reads itself |
+  | Architect | What did we decide today, and what did it cost? | the decisions, each with who decided (the owner, quoted, or Claude on its own) |
+  | Operator | What's waiting on the owner? | the open items |
 
-  Each specialty is bound to **one Kokoro voice and one stereo position for its
-  lifetime**; `radio/voices.lock` records every voice ever held, and the loader
-  refuses a duplicate voice, a voice outside Kokoro's English presets, a changed
-  voice for a locked id, and a retired id's voice for a new one. Only an owner
-  override changes a voice: an entry in the lock's `overrides` naming the id, the
-  voice it replaces and the ruling that made it (`QR-n`); the replaced voice stays
-  reserved. A cast edit without one fails.
-- **The episode.** The host opens with what the day was, then asks each
-  question in this order: what changed → is it real → what was decided → does
-  a user notice → what's waiting on the owner; then signs off. The host asks the
-  question itself, never the role's name; a specialty whose slice is empty is
-  not asked, and any may pass ("No opinion here"). An answer cites one source
-  id from its slice, says its kind aloud ("I know…", "My guess is…") and is at
-  most 300 characters; host questions at most 200; the sign-off is told its
-  limit. A sentence that echoes the prompt is dropped before air. A host
-  question is a question only (an optional short address like "Product," and one
-  interrogative sentence): a follow-up that restates a claim is re-asked once,
-  then replaced by "<Specialty>, can you say more about that?". A line that calls
-  something unmerged when a merge in the window names it is refused and re-asked
-  once, then dropped. The host's
-  opening gives the day's shape (counts + themes), never the news. One optional
-  follow-up before the Operator: the host may ask one specialty one more
-  question, only if the last answer was a sourced one (GR-8). 14 calls at most,
-  the last one the sign-off.
+  Product, the Historian and the Cartographer have no story slice and stay quiet
+  (they keep their voices). Each specialty is bound to **one Kokoro voice and one
+  stereo position for its lifetime**; `radio/voices.lock` records every voice
+  ever held, and the loader refuses a duplicate voice, a voice outside Kokoro's
+  English presets, a changed voice for a locked id, and a retired id's voice for
+  a new one. Only an owner override changes a voice: an entry in the lock's
+  `overrides` naming the id, the voice it replaces and the ruling that made it
+  (`QR-n`); the replaced voice stays reserved. A cast edit without one fails.
+- **The episode.** The host opens with the day's shape (sessions, decisions,
+  things that came out: counts, never the news), then asks each question in this
+  order: where things stand → what came out → is it real → what was decided →
+  what's waiting on the owner; then signs off. The host asks the question
+  itself, never the role's name; a specialty whose slice is empty is not asked,
+  and any may pass ("No opinion here"). An answer cites one source id from its
+  slice, says its kind aloud ("I know…", "My guess is…") and is at most 300
+  characters; host questions at most 200; the sign-off is told its limit. A
+  sentence that echoes the prompt is dropped before air. A host question is a
+  question only: a follow-up that restates a claim is re-asked once, then
+  replaced by "<Specialty>, can you say more about that?". A line that calls
+  something unmerged when a merge commit of the day names it is refused and
+  re-asked once, then dropped. One optional follow-up before the Operator, only
+  if the last answer was a sourced one (GR-8). 14 calls at most, the last one
+  the sign-off.
 - **The Verifier** reads before it speaks: one call asks for at most 4
   read-only reads — `git show` / `log` / `grep` / `branch --contains` in the
-  project's repos (a grep with no match is evidence: "(no matches)"), or a
-  note in its vault folders (no shell; revisions and paths validated; output
-  capped) — the program runs them, and a second call gives the verdict on the
-  Builder's line: "Proven: …" or "Not proven yet. The one check that settles it:
-  …". An open doubt never airs. The evidence must match the kind of claim: a
-  *change* (added / removed / renamed / merged) is settled by the repository; a
-  *works* claim (it works / passes / is live) needs a build, test or walk record
-  in a log note, and a "proven" resting on repository evidence alone is not aired. A claim found not proven is put back to its
-  speaker, who confirms, corrects or withdraws; a withdrawal stays on air and the
-  claim is marked withdrawn. The reads it ran are listed in the note.
+  project's repos (a grep with no match is evidence: "(no matches)"), or a note
+  in its vault folders (no shell; revisions and paths validated; output capped)
+  — the program runs them, and a second call gives the verdict on the Builder's
+  line: "Proven: …" or "Not proven yet. The one check that settles it: …". An
+  open doubt never airs. A *change* is settled by the repository; a *works*
+  claim needs a build, test or walk record in a note. A claim found not proven is
+  put back to its speaker, who confirms, corrects or withdraws; a withdrawal
+  stays on air and the claim is marked withdrawn.
 - **The Operator** is off by default. `--with operator` invites it, last before
-  the sign-off. It joins uninvited only when something broke in the window,
-  read from the lines the project's notes gained in the window: a `BROKEN:`
-  marker on a line (the reliable path), or, case-insensitively, a red gate or
-  walk, a service down *with a failure signal* (a stopped or down box alone is
-  routine), a balance under its FAIL floor, a deploy rolled back. A range counts
-  only the markers and red gate/walk records. Then it says only the break and the one act
-  that fixes it. The signal that fired is logged.
-- The model is `claude -p --model claude-sonnet-5-5` (no tools, safe mode), run
-  from `~/.cache/quorum/radio/session`, so `quorum spend --project
-  ~/.cache/quorum/radio/session` meters it; `--fake` uses a deterministic
-  stand-in. If the first call fails nothing is written.
+  the sign-off. It joins uninvited only when something broke, read from what the
+  stories say is happening now and still open: a `BROKEN:` marker, or,
+  case-insensitively, a red gate or walk, a service down *with a failure signal*,
+  a balance under its FAIL floor, a deploy rolled back. Then it says only the
+  break and the one act that fixes it.
+- **The model** is the Anthropic Messages API on Quorum's own key (below);
+  `--fake` uses deterministic stand-ins ($0, no key read). If the first call
+  fails nothing is kept. The episode's spend line is its calls' own costs (the
+  recap's and the story check's), from each reply's `usage` at list rates.
 - **The store.** Every episode goes to the per-host store
   `.quorum/radio/<id>/` in this checkout (`QUORUM_RADIO_STORE` overrides; never
   tracked): `meta.json`, `script.json` (the lines, their sources, the audio
-  timings), `script.md` (the export: the window or question, the vault rev, the
-  cast with each specialty's status, the script with sources, the Verifier's
-  reads, the program log, the calls and the spend line) and `audio.mp3`
-  (`--no-voice` skips it). The id is `YYYYMMDD-HHMMSS-<kind>-<project>` (KST). A
-  new episode is unkept; an unkept one is deleted 7 days after it was made,
-  swept whenever the store is listed (no timer). Keep makes it permanent; delete
-  is immediate. Nothing goes to the vault: the script is exported by hand.
-  `--events` prints one JSON object per line (`started`, `line`, `log`,
-  `status`, `done` or `error`) for the web.
-- **Brainstorm** (`quorum radio brainstorm <project> "<question>"`) is two layers.
-  The **room** (`scripts/radio_room.py`) is a real deliberation: a host and the
-  specialties named with `--with` (default: Builder, Verifier, Architect,
-  Product), each with **its own resumable `claude -p` session** (`--session-id`
-  on its first turn, `-r` after), model `claude-opus-5-5`, tools `Read,Grep,Glob`
-  only (`--safe-mode`, `--strict-mcp-config`, a per-call `--max-budget-usd`),
-  scoped by `--add-dir` to the project's repos and vault folders. Each specialty
-  starts from its own pointers (its slice of the question's `quorum q` / `quorum
-  repo q` hits and the briefing: Builder `code`, Verifier `evidence`, Architect
-  `decision`, Product `surface`), reads what else it needs, cites what it read,
-  labels guesses, and ends with `VERDICT:`; a later turn carries what the room
-  said since it last spoke. The host routes with the HANDOFF block (`to:` a
-  specialty or `wrap`, `prompt:`); the program asks everyone chosen at least
-  once, sends an unknown `to` to the next unasked, wraps after two passes, and
-  caps the room at 14 calls with the close (≤ 5 `THREAD:` lines) reserved. The
-  **broadcast** is one `claude-sonnet-5-5` editor call that cuts the room into
-  the radio script; the program keeps only lines a specialty said in the room
-  (by turn), fits their length, strips spoken ids and supplies a missing
-  opening or sign-off. The store keeps `room.md` (the full deliberation) beside
-  `script.md`. `--context <id>,…` attaches earlier scripts. One real run: ~6
-  minutes, ~$1.30. A specialty added from Radio Studio is brainstorm-only
-  (`recap: false`), reads the question's general hits, and takes an unused voice
-  for life (the lock records it).
+  timings), `script.md` (the export: the window, the cast with each specialty's
+  status, the script with sources, the Verifier's reads, the program log, the
+  calls and the spend line) and `audio.mp3` (`--no-voice` skips it). The id is
+  `YYYYMMDD-HHMMSS-<kind>-<project>` (KST). A new episode is unkept; an unkept
+  one is deleted 7 days after it was made, swept whenever the store is listed (no
+  timer). Keep makes it permanent; delete is immediate. Nothing goes to the
+  vault: the script is exported by hand. `--events` prints one JSON object per
+  line (`started`, `line`, `log`, `status`, `done` or `error`) for the web.
 - **Roles.** Each specialty (and the host) has a role file, `radio/roles/<id>.md`:
-  its method, what a good answer looks like, what it never says. The text before
-  the first `## Room` / `## Recap` heading goes to both kinds of episode; each
-  section only to its kind. It is appended to the specialty's prompt ("Your role,
-  as Sang tuned it"). The Verifier's room brief also carries the owner's ☠☠☠
-  verification rules, read from his memory directory at run time, never copied
-  into the repo. A specialty added from Radio Studio gets a starter role file.
-- **The tuning loop.** In Radio Studio, 👍 / 👎 (with a note) on any room turn or
-  broadcast line is kept with the episode (`feedback.json`). The **Roles** page
-  shows each role file beside the votes against it; Save commits the file to
-  this repo. **Replay** reruns one room turn with the draft role in a fresh
-  session (the speaker's original brief, what the room had said before that
-  turn, the host's prompt): one Opus call, before and after side by side.
+  its method, what a good answer looks like, what it never says; the text before
+  the `## Recap` heading plus that section is appended to its prompt ("Your role,
+  as Sang tuned it"). The owner's ☠☠☠ verification rules are read from his memory
+  directory at run time, never copied into the repo.
+- **The tuning loop.** In Radio Studio, 👍 / 👎 (with a note) on a recap line is
+  kept with the episode (`feedback.json`); the **Roles** page shows each role file
+  beside the votes against it, and Save commits the file to this repo.
 - **Timings.** Every `--events` line carries `t` (seconds since the start), and
-  the episode's meta keeps its phase times (`script`, or `room` + `edit`;
-  `voice`; `total`).
+  the episode's meta keeps its phase times (`stories`, `script`, `voice`, `total`).
 
-The stdlib core never imports radio: `quorum radio` runs `scripts/radio.py` as a
-subprocess, and the TTS lives in the sidecar.
+Brainstorm (one question put to a room of specialties) was removed on
+2026-11-28; git history keeps it.
+
+## Story
+
+`quorum story <project>` tells an active project's today from its Claude Code
+sessions, for an owner who wants the high-level view, not the code.
+
+- **A session** is a main transcript `~/.claude/projects/*/<id>.jsonl` (not a
+  subagent's) written today, not run from `~/.cache/quorum`. It belongs to a
+  project when its working directory is inside one of the project's repos (a
+  worktree counts as its repo), or today it wrote a file (Write / Edit /
+  NotebookEdit, or `git add`) under the project's repos or vault folders. A vault
+  session that touched two projects shows under both: one story.
+- **Three parts**: the **big picture** (two or three plain sentences, and what it
+  is doing now when it is live), the **decisions** (who decided: the owner,
+  quoted verbatim from his prompt — a quote not found there is dropped — or
+  Claude on its own) and **what came out**, found by code, not the model: notes
+  in the vault the session wrote (that exist now), `git commit -m` subjects (with the sha
+  read off the output), `git push`, servers started. The model only writes an
+  item's plain line when its title would not say what it is.
+- **Incremental.** Each check reads the session file from where the last check
+  stopped and sends the story so far plus only the new part, condensed: the
+  owner's prompts (system reminders, hook and command output dropped), Claude's
+  replies, each tool as its name and short arguments, a tool's output as its first
+  200 characters (a subagent's report up to 1,500). The second input is the notes in the
+  vault the session wrote: title, summary and only the lines added since the last
+  check (the first check diffs from the vault commit before the session's day
+  began; later ones against the text kept at the last check), bounded per note
+  and per check. No repo history, no source. Nothing new → no call, $0. A long
+  first part is cut into chunks of about 40K tokens, one call each, in order. A
+  file shorter than where the last check stopped, or another record there,
+  rebuilds from today's start. One structured-output call per chunk (effort
+  `low`); new decisions are appended, earlier ones never rewritten.
+- **State** per session lives in the store, `.quorum/radio/stories/<id>.json`
+  (where it stopped, the story, the note snapshots, each check's cost), and
+  follows the store's 7 days. `--refresh` checks first; without it `quorum story`
+  is a $0 read.
+
+## The model and the key
+
+`scripts/model_api.py` (stdlib, `urllib`) is Radio and Story's one door to a model:
+the Anthropic Messages API on **Quorum's own key**, `~/.config/quorum/anthropic.key`
+(0600 in a 0700 folder; `QUORUM_CONFIG_DIR` overrides), never another app's. The
+key is never returned, logged or printed; Radio Studio shows its last 4. Calls
+send no sampling knobs, ask for JSON by schema where the code parses it, and on
+Sonnet 5.5, Opus 5.5 and Fable models enable the server-side refusal fallback; a
+final refusal is an error. Retries: 429 / 5xx / 529, twice, honouring
+`retry-after`. **The cap** is a fixed $5 a month, a hard stop before a request
+leaves: the month's spend plus the request's worst case (its bytes counted as
+input tokens, `max_tokens` as output, at list rates) must fit, or nothing is
+sent. Actual costs from each reply's `usage` go to
+`~/.config/quorum/anthropic-spend.json`. Rates come from `spend_readout`'s table
+(one rate table in the repo). `quorum overnight` is different: an agent session
+with tools, it keeps the `claude` CLI.
+
+The stdlib core never imports radio, story or the model door: the CLI runs them
+as subprocesses, and the TTS lives in the sidecar.
 
 ## Radio Studio
 
@@ -322,23 +339,24 @@ subprocess, and the TTS lives in the sidecar.
 lockfile did), starts `scripts/radio_web.py` detached on
 `http://127.0.0.1:4747` (pid + log in `.quorum/web/`) and opens the browser;
 `quorum web stop` stops it; `status`, `logs [-f]`; `quorum web dev` runs Vite
-with hot reload on 5173 in front of the API. `--fake` generates with the fake
-model and voice. It is never a login item and never restarts itself.
+with hot reload on 5173 in front of the API. `--fake` runs the fake model and
+voice. It is never a login item and never restarts itself.
 
 - **The API** (`scripts/radio_web.py`, stdlib) serves the built app and
   `/api/…`: episodes (list, script, `script.md` export, audio with HTTP Range,
-  keep, delete), generation (`radio.py … --events` as a child process, relayed
-  over SSE; one at a time; cancel deletes the partial episode), projects (list,
-  check, add, edit, (de)activate) and the cast (add a brainstorm specialty). It
-  binds 127.0.0.1 only and refuses a foreign `Host` or `Origin` (the Vite dev
-  origin is allowed).
+  keep, delete, feedback), stories (`GET /api/stories?project=`, a $0 read;
+  `POST /api/stories/refresh` runs `story.py refresh … --events`), recaps
+  (`POST /api/generate` runs `radio.py … --events`; one job at a time across
+  both, relayed over SSE; cancel deletes a partial episode), the agent (`GET /
+  PUT /api/agent`, `POST /api/agent/check` lists the key's models with no
+  tokens, `DELETE /api/agent/key`; the key is never returned), projects (list,
+  check, add, edit, (de)activate) and roles. It binds 127.0.0.1 only and refuses
+  a foreign `Host` or `Origin` (the Vite dev origin is allowed).
 - **The app** (`radio-web/`, Vite + React + TypeScript, Tailwind, Radix
   primitives, TanStack Query; exact pins, `package-lock.json` tracked,
-  `node_modules/` and `dist/` not): **Listen** (episodes by day, filters, the
-  script following the audio, keep, export, delete, "brainstorm from this"),
-  **Generate** (recap or brainstorm, lines appearing as the room speaks),
-  **Roles** and **Projects**. One player plays across views (space, ←/→). `npm test` runs its
-  unit tests.
+  `node_modules/` and `dist/` not): **Listen**, **Story**, **Recap**,
+  **Projects**, **Roles** and **Agent**. One player plays across views (space,
+  ←/→). `npm test` runs its unit tests.
 
 The vault defaults to `~/nonvis/second-brain` (`QUORUM_VAULT` overrides); its
 memory directory is Claude Code's for that path (`QUORUM_MEMORY` overrides). The
@@ -418,13 +436,14 @@ scripts/vault_index.py     the vault index (and its tests)
 scripts/repo_index.py      the per-repo index (and its tests)
 scripts/lint.py            quorum lint (and its tests)
 scripts/curate.py          quorum curate (and its tests)
-scripts/radio.py           quorum radio: inputs, slices, the recap and brainstorm rounds, the Verifier's reads, the script (and its tests)
-scripts/radio_room.py      the brainstorm room + its broadcast (and its tests)
+scripts/radio.py           quorum radio: today's inputs from the stories, slices, the recap round, the Verifier's reads, the script (and its tests)
+scripts/story.py           quorum story: today's sessions of a project, incremental checks, the story (and its tests)
+scripts/model_api.py       the Anthropic Messages API on Quorum's own key: the cap, the ledger, the fake (and its tests)
 scripts/radio_store.py     the per-host episode store (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)
 scripts/radio_web.py       Radio Studio's API (and its tests); scripts/web_ctl.py = quorum web
-radio/cast.json            the cast: question, angle, slice, never-says, bound voice + pan; radio/voices.lock
-radio/roles/<id>.md        each specialty's tuned role (method, a good answer, never; ## Room / ## Recap)
+radio/cast.json            the cast: question, slice, never-says, bound voice + pan; radio/voices.lock
+radio/roles/<id>.md        each specialty's tuned role (method, a good answer, never; ## Recap)
 radio-voice/               the Node voice sidecar (Kokoro + ffmpeg)
 radio-web/                 Radio Studio, the React app
 scripts/install.sh, doctor.sh

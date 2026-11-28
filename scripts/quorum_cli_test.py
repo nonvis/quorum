@@ -89,6 +89,14 @@ class QuorumCliCase(unittest.TestCase):
         self.assertIn("quorum", p.stdout)
         self.assertIn("python", p.stdout)
 
+    def test_story_runs_story_py(self):
+        p = self.run_cli(["story", "--help"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("quorum story <project>", p.stderr)
+        p = self.run_cli(["--help"])
+        self.assertIn("story <project>", p.stderr)
+        self.assertNotIn("brainstorm <project>", p.stderr)
+
     def test_study_is_removed_naming_the_decision(self):
         p = self.run_cli(["study", "list"])
         self.assertEqual(p.returncode, 2)
