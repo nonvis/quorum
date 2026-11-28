@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
+import radio_store  # noqa: E402
 import story  # noqa: E402
 
 NOW = datetime(2026, 10, 17, 5, 0, tzinfo=timezone.utc)       # 14:00 KST
@@ -520,7 +521,7 @@ class CheckCase(Base):
         new rule: the edited note as "Updated", the note map gone."""
         self.fx.a_day()
         self.fx.refresh("sidebar", Recording({"big_picture": "bp"}))
-        sp = self.fx.store_root / "stories" / "5e551000-aaaa-bbbb-cccc-000000000001.json"
+        sp = self.fx.store_root / "stories" / "2026-10-17" / "5e551000-aaaa-bbbb-cccc-000000000001.json"
         st = json.loads(sp.read_text())
         for o in st["story"]["outputs"]:
             if o["kind"] == "note":
@@ -547,17 +548,6 @@ class CheckCase(Base):
         self.assertEqual(set(st), {"big_picture", "now", "decisions", "outputs", "open"})
         self.assertIsNone(st["now"])
         self.assertEqual(set(st["decisions"][0]), {"text", "by", "quote", "at", "new"})
-
-    def test_stories_follow_the_seven_day_sweep(self):
-        d = self.fx.store_root / "stories"
-        d.mkdir(parents=True)
-        old, fresh = d / "0ld0ld00-session.json", d / "fresh000-session.json"
-        for f in (old, fresh):
-            f.write_text("{}")
-        os.utime(old, (NOW.timestamp() - 8 * 86400,) * 2)
-        os.utime(fresh, (NOW.timestamp() - 86400,) * 2)
-        story.sweep(d, NOW)
-        self.assertEqual(sorted(x.name for x in d.glob("*.json")), [fresh.name])
 
     def test_the_cli_runs_a_fake_refresh_with_events(self):
         self.fx.a_day()
@@ -678,6 +668,150 @@ class SubagentCase(Base):
         self.assertTrue(self.fx.sessions("sidebar")[0]["live"])               # its subagent wrote 2 minutes ago
         os.utime(sub.path, (NOW.timestamp() - 1800,) * 2)
         self.assertFalse(self.fx.sessions("sidebar")[0]["live"])
+
+
+# ── one story per (session, day), the flat files moved, 14 days by the day (#140) ──
+
+NOW2 = datetime(2026, 10, 17, 16, 0, tzinfo=timezone.utc)      # 01:00 KST on 10-18: past midnight
+
+
+def ts2(h, m=0):
+    """A timestamp on 10-18 KST (the UTC hours 15–23 of 10-17)."""
+    return "2026-10-17T%02d:%02d:00.000Z" % (h, m)
+
+
+class DaysCase(Base):
+    def put_flat(self, sid, **fields):
+        d = self.fx.store_root / "stories"
+        d.mkdir(parents=True, exist_ok=True)
+        st = story.new_state(fields.pop("day", None), 0)
+        if st["day"] is None:
+            st.pop("day")
+        st["story"].update(fields.pop("story", {}))
+        st.update(fields)
+        p = d / ("%s.json" % sid)
+        p.write_text(json.dumps(st))
+        return p
+
+    def test_a_session_past_midnight_keeps_day_one_and_starts_day_two_fresh(self):
+        fx = self.fx
+        t = fx.a_day()
+        sub = fx.projects_dir / t.path.parent.name / t.sid / "subagents" / "agent-1.jsonl"
+        sub.parent.mkdir(parents=True)
+        one = fx.note("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", "---\nsummary: \"sample one\"\n---\nSAMPLE-ONE\n")
+        sub.write_text(json.dumps({"type": "assistant", "timestamp": ts(1, 5), "cwd": str(fx.vault), "message": {"content": [
+            {"type": "tool_use", "id": "toolu_sub_1", "name": "Write", "input": {"file_path": str(one)}}]}}) + "\n")
+        os.utime(sub, ((NOW - timedelta(minutes=3)).timestamp(),) * 2)
+        rec = Recording({"big_picture": "SAMPLE day one", "open": ["SAMPLE-OPEN-ONE"]},
+                        {"big_picture": "SAMPLE day two"})
+        r = fx.refresh("sidebar", rec)
+        self.assertEqual((r["errors"], len(rec.prompts)), ([], 1))
+        p1 = fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
+        st1 = json.loads(p1.read_text())
+        self.assertEqual((st1["day"], st1["projects"], st1["story"]["big_picture"]), ("2026-10-17", ["sidebar"], "SAMPLE day one"))
+        self.assertEqual(st1["started"], ts(1))
+        self.assertIn("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", [o["key"] for o in st1["story"]["outputs"]])
+        before = (p1.read_bytes(), p1.stat().st_mtime)
+        # Late on day one, after its last check; then the first records of day two, here and in the subagent.
+        t.prompt("SAMPLE-LATE-DAY-ONE: one more thing", ts(14))
+        t.prompt("SAMPLE-DAY-TWO: now the second step", ts2(15, 30))
+        t.say("On it: the second step.", ts2(15, 31))
+        two = fx.note("01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", "---\nsummary: \"sample two\"\n---\nSAMPLE-TWO\n")
+        with open(sub, "a") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": ts2(15, 40), "cwd": str(fx.vault), "message": {"content": [
+                {"type": "tool_use", "id": "toolu_sub_2", "name": "Write", "input": {"file_path": str(two)}}]}}) + "\n")
+        for f in (t.path, sub):
+            os.utime(f, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        r = fx.refresh("sidebar", rec, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts)), ([], 2))
+        sent = rec.prompts[1]
+        self.assertIn("SAMPLE-DAY-TWO", sent)
+        self.assertIn("nothing yet", sent)                               # day two starts with no story so far
+        for gone in ("SAMPLE-LATE-DAY-ONE", "move the gate", "SAMPLE day one", "SAMPLE-OPEN-ONE"):
+            self.assertNotIn(gone, sent)
+        self.assertEqual((p1.read_bytes(), p1.stat().st_mtime), before)   # day one is never written again
+        p2 = fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)
+        st2 = json.loads(p2.read_text())
+        self.assertEqual((st2["day"], st2["projects"], st2["story"]["big_picture"]), ("2026-10-18", ["sidebar"], "SAMPLE day two"))
+        self.assertEqual(st2["started"], ts2(15, 30))
+        keys = [o["key"] for o in st2["story"]["outputs"]]
+        self.assertIn("01_Projects/Sidebar/41 - SAMPLE Sub Day Two.md", keys)   # the subagent read from day two's start
+        self.assertNotIn("01_Projects/Sidebar/40 - SAMPLE Sub Day One.md", keys)
+        self.assertNotIn("01_Projects/Sidebar/13 - Briefing (rolling).md", keys)
+        self.assertEqual(st2["subs"]["agent-1.jsonl"]["offset"], sub.stat().st_size)
+        v = fx.view("sidebar", now=NOW2)
+        self.assertEqual((v["day"], v["sessions"][0]["story"]["big_picture"]), ("2026-10-18", "SAMPLE day two"))
+        self.assertEqual(json.loads(p1.read_text())["story"]["big_picture"], "SAMPLE day one")
+
+    def test_a_check_keeps_every_project_the_session_belongs_to(self):
+        fx = self.fx
+        t = fx.session(fx.vault)
+        t.prompt("SAMPLE: both notes", ts(1))
+        t.tool("Write", {"file_path": str(fx.note("01_Projects/Sidebar/50 - SAMPLE A.md", "a\n"))}, ts(1, 1))
+        t.tool("Write", {"file_path": str(fx.note("01_Projects/Quorum/51 - SAMPLE B.md", "b\n"))}, ts(1, 2))
+        fx.refresh("sidebar", Recording({"big_picture": "bp"}))
+        st = json.loads((fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)).read_text())
+        self.assertEqual(st["projects"], ["quorum", "sidebar"])
+
+    def test_flat_files_move_into_their_day_with_their_projects(self):
+        fx = self.fx
+        # A: wrote Sidebar on 10-16 and Quorum on 10-17: on 10-16 it belonged to Sidebar only.
+        a = fx.session(fx.vault, "5e551000-0000-0000-0000-00000000000a")
+        a.prompt("SAMPLE: day before", "2026-10-16T01:00:00.000Z")
+        a.tool("Write", {"file_path": str(fx.vault / "01_Projects/Sidebar/60 - SAMPLE Before.md")}, "2026-10-16T01:01:00.000Z")
+        a.tool("Write", {"file_path": str(fx.vault / "01_Projects/Quorum/61 - SAMPLE Today.md")}, ts(1))
+        fa = self.put_flat(a.sid, day="2026-10-16", story={"big_picture": "SAMPLE-A"}, checked_at="2026-10-16T02:00:00Z")
+        fb = self.put_flat("5e551000-0000-0000-0000-00000000000b", day="2026-10-16", projects=["meridian"],
+                           story={"big_picture": "SAMPLE-B"})
+        fc = self.put_flat("5e551000-0000-0000-0000-00000000000c", day="2026-10-15",        # its transcript is gone
+                           notes={"01_Projects/Quorum/15 - Briefing (rolling).md": "q"}, story={"big_picture": "SAMPLE-C"})
+        fd = self.put_flat("5e551000-0000-0000-0000-00000000000d", story={"big_picture": "SAMPLE-D"}, projects=[])
+        os.utime(fd, ((NOW - timedelta(days=2)).timestamp(),) * 2)                         # no day: its mtime's
+        junk = fx.store_root / "stories" / "not-a-story-x.json"
+        junk.write_text("{}")
+        scan = fx.store_root / "stories" / ".scan.json"
+        scan.write_text(json.dumps({"v": 1, "day": "2026-10-17", "files": {}}))
+        fx.view("sidebar")                                                                   # the first load
+        d = fx.store_root / "stories"
+        got = {p.relative_to(d).as_posix(): json.loads(p.read_text()) for p in d.glob("*/*.json")}
+        self.assertEqual(sorted(got), ["2026-10-15/5e551000-0000-0000-0000-00000000000c.json",
+                                       "2026-10-15/5e551000-0000-0000-0000-00000000000d.json",
+                                       "2026-10-16/5e551000-0000-0000-0000-00000000000a.json",
+                                       "2026-10-16/5e551000-0000-0000-0000-00000000000b.json"])
+        by = {k.split("/")[1][-6:-5]: v for k, v in got.items()}
+        self.assertEqual({k: v["projects"] for k, v in by.items()}, {"a": ["sidebar"], "b": ["meridian"], "c": ["quorum"], "d": []})
+        self.assertEqual({k: v["story"]["big_picture"] for k, v in by.items()},
+                         {"a": "SAMPLE-A", "b": "SAMPLE-B", "c": "SAMPLE-C", "d": "SAMPLE-D"})
+        self.assertEqual(by["d"]["day"], "2026-10-15")
+        self.assertEqual(by["a"]["started"], "2026-10-16T01:00:00.000Z")
+        for f in (fa, fb, fc, fd):
+            self.assertFalse(f.exists())
+        self.assertTrue(junk.exists())                                   # not a story: left to the sweep
+        self.assertTrue(scan.exists())
+        fx.view("sidebar")                                               # nothing left to move
+        self.assertEqual(sorted(p.relative_to(d).as_posix() for p in d.glob("*/*.json")), sorted(got))
+
+    def test_stories_are_kept_fourteen_days_by_the_day_and_recaps_seven(self):
+        self.assertEqual((radio_store.STORY_KEEP_DAYS, radio_store.KEEP_DAYS), (14, 7))
+        d = self.fx.store_root / "stories"
+        for day in ("2026-10-03", "2026-10-04", "2026-10-09", "2026-10-17"):
+            (d / day).mkdir(parents=True)
+            (d / day / "5e551000-0000-0000-0000-000000000001.json").write_text("{}")
+        os.utime(d / "2026-10-04", ((NOW - timedelta(days=40)).timestamp(),) * 2)   # by the day in the path, not the mtime
+        (d / "2026-10-04" / "5e551000-0000-0000-0000-000000000001.json").touch()
+        os.utime(d / "2026-10-04" / "5e551000-0000-0000-0000-000000000001.json", ((NOW - timedelta(days=40)).timestamp(),) * 2)
+        stray_old, stray_new = d / "0ld0ld00-session.json", d / "fresh000-session.json"
+        for f in (stray_old, stray_new):
+            f.write_text("{}")
+        os.utime(stray_old, ((NOW - timedelta(days=15)).timestamp(),) * 2)
+        os.utime(stray_new, ((NOW - timedelta(days=8)).timestamp(),) * 2)
+        store = radio_store.Store(self.fx.store_root)
+        old = store.new("recap", "sidebar", NOW - timedelta(days=8), {"title": "SAMPLE recap", "status": "ready"})
+        story.sweep(d, NOW)
+        self.assertEqual(sorted(x.name for x in d.iterdir() if x.is_dir()), ["2026-10-04", "2026-10-09", "2026-10-17"])
+        self.assertEqual(sorted(x.name for x in d.glob("*.json")), [stray_new.name])
+        self.assertNotIn(old, [m["id"] for m in store.list(NOW)])        # a recap still goes after 7 days
+        self.assertTrue((d / "2026-10-09").is_dir())                     # an 8-day-old day of stories stays
 
 
 if __name__ == "__main__":

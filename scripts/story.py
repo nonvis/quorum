@@ -26,9 +26,13 @@ since the last check (first check: `git diff` from the vault commit before the s
 to the working tree; later: difflib against the text stored at the last check). No repo git log,
 no source diffs.
 
-State per session: <store>/stories/<session id>.json (offset, the record at it, the story, the
-note snapshots, the checks). A file shorter than the offset, or another record at it, rebuilds
-from today's start. Stories follow the store's 7-day sweep. Python stdlib only (#98).
+State per (session, KST day): <store>/stories/<YYYY-MM-DD>/<session id>.json (offset, the record at it,
+the story, the note snapshots, the checks, and the projects the session belonged to that day). A session
+that runs past midnight starts a new file at the new day's first record; the earlier day's file is never
+written again, so each day's story is kept as it stood (#140; scripts/trend.py reads them). A file shorter
+than the offset, or another record at it, rebuilds from today's start. Stories are kept 14 days by the
+day in their path (radio_store.STORY_KEEP_DAYS); a flat <stories>/<id>.json kept before the per-day
+layout moves into its day's folder on first load. Python stdlib only (#98).
 """
 import difflib
 import hashlib
@@ -36,10 +40,11 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -62,6 +67,7 @@ EFFORT = "low"
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 AGENT_TOOLS = ("Agent", "Task")
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,80}$")
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKS_KEPT = 200
 
 SYSREM = re.compile(r"<system-reminder>[\s\S]*?</system-reminder>", re.I)
@@ -102,6 +108,17 @@ def _inside(p, root):
 
 def _iso(t):
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def day_of(now):
+    """The KST day a moment falls on, YYYY-MM-DD."""
+    return radio.today_kst(now).astimezone(KST).date().isoformat()
+
+
+def day_bounds(day):
+    """A KST day as [start, end) in the transcripts' UTC timestamps (YYYY-MM-DDTHH:MM:SS, compared as text)."""
+    d = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=KST)
+    return _iso(d)[:19], _iso(d + timedelta(days=1))[:19]
 
 
 def _kst_hm(ts):
@@ -165,9 +182,10 @@ def repo_paths(cfg, roots):
 
 # ── today's sessions ($0, cached per file) ──────────────────────────────────
 
-def _scan_file(path, e, midnight, vault):
+def _scan_file(path, e, midnight, vault, until=None):
     """Read the bytes after e["offset"] (complete lines only) into the session's meta: its cwd, today's
-    first record, first prompt, last record, and the paths it wrote today."""
+    first record, first prompt, last record, and the paths it wrote today (records from `until` on, a
+    later day's, are left out when it is given)."""
     with open(path, "rb") as f:
         f.seek(e["offset"])
         data = f.read()
@@ -186,7 +204,7 @@ def _scan_file(path, e, midnight, vault):
         if not e["cwd"] and r.get("cwd"):
             e["cwd"] = r["cwd"]
         ts = r.get("timestamp") or ""
-        if not ts or ts[:19] < midnight:
+        if not ts or ts[:19] < midnight or (until and ts[:19] >= until):
             continue
         if e["start"] is None:
             e["start"] = start
@@ -221,7 +239,7 @@ def subagent_files(main_path, cutoff=None):
     return out
 
 
-def _scan_sub(path, e, midnight):
+def _scan_sub(path, e, midnight, until=None):
     """A subagent file's bytes after e["offset"] (complete lines only): only the paths it wrote today and its last
     record's time. Nothing it said is kept: a subagent's writes are its parent's, its words are not."""
     with open(path, "rb") as f:
@@ -239,7 +257,7 @@ def _scan_sub(path, e, midnight):
         if not e["cwd"] and r.get("cwd"):
             e["cwd"] = r["cwd"]
         ts = r.get("timestamp") or ""
-        if not ts or ts[:19] < midnight:
+        if not ts or ts[:19] < midnight or (until and ts[:19] >= until):
             continue
         e["last"] = ts
         if r.get("type") == "assistant":
@@ -360,6 +378,50 @@ def belongs(sess, repos, folders):
         if repos and main_repo(rw) in repos:
             return True
     return False
+
+
+def memberships(sess, projects, vault, roots=None):
+    """Every project the session belongs to by the #133 rule (kept in its day's state as `projects`, so a past
+    day is read without scanning its transcript again)."""
+    vault = _real(vault)
+    roots = roots or radio._roots()
+    out = []
+    for pid, cfg in projects.items():
+        folders = [_real(os.path.join(vault, f)) for f in cfg.get("folders", [])]
+        if belongs(sess, repo_paths(cfg, roots), folders):
+            out.append(pid)
+    return sorted(out)
+
+
+def transcript_of(sid, home=None):
+    """A main session's transcript by its id (~/.claude/projects/*/<id>.jsonl), or None."""
+    root = projects_root(home)
+    if not SESSION_ID.match(str(sid)) or not root.is_dir():
+        return None
+    return next(iter(sorted(root.glob("*/%s.jsonl" % sid))), None)
+
+
+def day_meta(sid, day, home=None):
+    """What a session did on one KST day, as the #133 rule reads it: {cwd, writes, started, last} from its
+    transcript's records of that day and its subagents'; None when the transcript is gone."""
+    f = transcript_of(sid, home)
+    if f is None:
+        return None
+    start, end = day_bounds(day)
+    e = {"offset": 0, "start": None, "started": None, "last": None, "cwd": None, "prompt": None, "writes": []}
+    try:
+        _scan_file(f, e, start, None, until=end)
+    except OSError:
+        return None
+    writes = set(e["writes"])
+    for g in subagent_files(f):
+        x = {"offset": 0, "last": None, "cwd": None, "writes": []}
+        try:
+            _scan_sub(g, x, start, until=end)
+        except OSError:
+            continue
+        writes.update(x["writes"])
+    return {"cwd": e["cwd"], "writes": sorted(writes), "started": e["started"], "last": e["last"]}
 
 
 def today_sessions(pid, projects, vault, roots=None, now=None, home=None, store_root=None, scan=None):
@@ -862,10 +924,21 @@ def new_state(day, offset):
             "checks": [], "checked_at": None, "last_check_usd": None}
 
 
-def state_path(sdir, sid):
+def state_path(sdir, sid, day):
+    """<stories>/<YYYY-MM-DD>/<session id>.json: one story per session per KST day (#140)."""
     if not SESSION_ID.match(str(sid)):
         raise ValueError("not a session id: %r" % sid)
-    return Path(sdir) / ("%s.json" % sid)
+    if not DAY_RE.match(str(day)):
+        raise ValueError("not a day: %r" % day)
+    return Path(sdir) / day / ("%s.json" % sid)
+
+
+def day_files(sdir, day):
+    """The day's story files, by session id."""
+    d = Path(sdir) / str(day)
+    if not DAY_RE.match(str(day)) or not d.is_dir():
+        return []
+    return sorted(f for f in d.glob("*.json") if SESSION_ID.match(f.stem))
 
 
 def load_state(p):
@@ -903,19 +976,88 @@ def offset_ok(path, st, size):
     return hashlib.sha1(raw).hexdigest() == st.get("line_sha")
 
 
+def fill_projects(st, sid, day, projects, vault, roots=None, home=None):
+    """A state's `projects` when it has none (one kept before #140): the #133 rule over what the session did that
+    day, read once from its transcript; from the notes the story holds when the transcript is gone."""
+    meta = day_meta(sid, day, home)
+    if meta is None:
+        v = _real(vault)
+        rels = set(st.get("notes") or {})
+        rels |= {o.get("ref") or o.get("key") for o in (st.get("story") or {}).get("outputs") or []
+                 if isinstance(o, dict) and o.get("kind") == "note"}
+        meta = {"cwd": None, "writes": [os.path.join(v, r) for r in sorted(x for x in rels if x)]}
+    st["projects"] = memberships(meta, projects, vault, roots)
+    for k in ("started", "last"):
+        if meta.get(k) and not st.get(k):
+            st[k] = meta[k]
+    return st
+
+
+def _flat_day(f, st):
+    d = st.get("day")
+    if isinstance(d, str) and DAY_RE.match(d):
+        return d
+    try:
+        return datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).astimezone(KST).date().isoformat()
+    except OSError:
+        return None
+
+
+def migrate(sdir, projects, vault, roots=None, home=None):
+    """The flat <stories>/<id>.json files kept before #140 (one per session, with its `day`) into
+    <stories>/<day>/<id>.json, each with the projects the session belonged to that day. Returns how many moved."""
+    d = Path(sdir)
+    if not d.is_dir():
+        return 0
+    n = 0
+    for f in sorted(d.glob("*.json")):
+        if not (f.is_file() and SESSION_ID.match(f.stem)):     # .scan.json is the scan cache
+            continue
+        st = load_state(f)
+        day = _flat_day(f, st) if st else None
+        if not day:
+            continue
+        st["day"] = day
+        if not isinstance(st.get("projects"), list):
+            fill_projects(st, f.stem, day, projects, vault, roots, home)
+        target = state_path(d, f.stem, day)
+        cur = load_state(target)
+        try:                     # a read and a refresh may move the same file at once: the first one wins
+            if cur is None or (cur.get("checked_at") or "") < (st.get("checked_at") or ""):
+                save_state(target, st)
+            f.unlink(missing_ok=True)
+        except OSError:
+            continue
+        n += 1
+    return n
+
+
 def sweep(sdir, now=None):
-    """Stories follow the store's 7 days (radio_store.KEEP_DAYS)."""
+    """Stories are kept radio_store.STORY_KEEP_DAYS (14) by the day in their path: a day's folder that old goes
+    whole, today counted as the first day. A stray flat story file follows its mtime."""
     now = now or datetime.now(timezone.utc)
-    cutoff = now.timestamp() - radio_store.KEEP_DAYS * 86400
+    today = date.fromisoformat(day_of(now))
+    keep = radio_store.STORY_KEEP_DAYS
     d = Path(sdir)
     if not d.is_dir():
         return
-    for f in d.glob("*.json"):
+    for x in d.iterdir():
         try:
-            if f.stat().st_mtime < cutoff:
-                f.unlink()
-        except OSError:
+            if x.is_dir() and DAY_RE.match(x.name):
+                if (today - date.fromisoformat(x.name)).days >= keep:
+                    shutil.rmtree(x, ignore_errors=True)
+            elif x.is_file() and x.suffix == ".json" and SESSION_ID.match(x.stem):
+                if x.stat().st_mtime < now.timestamp() - keep * 86400:
+                    x.unlink()
+        except (OSError, ValueError):
             pass
+
+
+def prepare(sdir, now=None, projects=None, vault=None, roots=None, home=None):
+    """Before a read or a check: flat files into their day (when the projects are known), then the sweep."""
+    if projects is not None and vault is not None:
+        migrate(sdir, projects, vault, roots, home)
+    sweep(sdir, now)
 
 
 # ── one check ───────────────────────────────────────────────────────────────
@@ -1066,24 +1208,34 @@ def merge_outputs(story, found, idx):
     return n, touched
 
 
-def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=None):
+def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=None, projects=None):
     """One incremental check of one session: read from the offset, one call per chunk with the story so
-    far, the new part and the note deltas; nothing new → no call. Returns {id, changed, cost_usd, added,
-    calls, rebuilt}. A ModelError (CapReached included) leaves the state as of the last chunk that landed."""
+    far, the new part and the note deltas; nothing new → no call. The state is the day's own (#140): a
+    session's first check of a new day starts a new file at that day's first record, and the day before
+    keeps its story. `projects` (the ids it belongs to now) joins the day's list. Returns {id, changed,
+    cost_usd, added, calls, rebuilt}. A ModelError (CapReached included) leaves the state as of the last
+    chunk that landed."""
     log = log or (lambda s: None)
     now = now or datetime.now(timezone.utc)
     vault = _real(vault)
     home = _home()
-    day = day or radio.today_kst(now).astimezone(KST).date().isoformat()
+    day = day or day_of(now)
     path, sid = Path(sess["path"]), sess["id"]
-    sp = state_path(sdir, sid)
+    sp = state_path(sdir, sid, day)
     size = path.stat().st_size
     st, rebuilt = load_state(sp), False
     if not st or st.get("day") != day:
         st = new_state(day, sess["start"] if sess.get("start") is not None else size)
     elif not offset_ok(path, st, size):
         log("story %s: the file changed under the last check; rebuilt from today's start" % sid[:8])
+        kept = st.get("projects")
         st, rebuilt = new_state(day, sess["start"] or 0), True
+        if isinstance(kept, list):
+            st["projects"] = kept
+    if projects is not None:
+        st["projects"] = sorted(set(st.get("projects") or []) | set(projects))
+    st["started"] = sess.get("started") or st.get("started")
+    st["last"] = sess.get("last") or st.get("last")
     st["checked_at"] = _iso(now)
     st["last_check_usd"] = 0.0
     res = {"id": sid, "changed": False, "cost_usd": 0.0, "added": {"decisions": 0, "outputs": 0}, "calls": 0,
@@ -1186,7 +1338,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
     CapReached stops the rest (every later call would be refused too)."""
     now = now or datetime.now(timezone.utc)
     sdir = stories_dir(store_root)
-    sweep(sdir, now)
+    prepare(sdir, now, projects, vault, roots, home)
     sess = today_sessions(pid, projects, vault, roots, now, home, store_root)
     if session:
         sess = [s for s in sess if s["id"] == session or s["id"].startswith(session)]
@@ -1195,7 +1347,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
     out = {"cost_usd": 0.0, "sessions": [], "errors": []}
     for s in sorted(sess, key=lambda s: s.get("started") or ""):
         try:
-            r = check_session(s, vault, sdir, now, transport, log)
+            r = check_session(s, vault, sdir, now, transport, log, projects=memberships(s, projects, vault, roots))
         except model_api.CapReached as e:
             out["errors"].append(str(e))
             break
@@ -1269,12 +1421,12 @@ def project_story(pid, projects, vault, store_root=None, now=None, roots=None, h
     """The project's story today, as the web reads it ($0): {project, name, day, sessions: [...]}."""
     now = now or datetime.now(timezone.utc)
     sdir = stories_dir(store_root)
-    sweep(sdir, now)
-    day = radio.today_kst(now).astimezone(KST).date().isoformat()
+    prepare(sdir, now, projects, vault, roots, home)
+    day = day_of(now)
     sess = today_sessions(pid, projects, vault, roots, now, home, store_root)
     views = []
     for s in sess:
-        st = load_state(state_path(sdir, s["id"]))
+        st = load_state(state_path(sdir, s["id"], day))
         views.append(session_view(s, st if st and st.get("day") == day else None, detail, vault=_real(vault)))
     return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
 

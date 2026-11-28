@@ -345,7 +345,7 @@ class Fixture:
 
     def tell(self, reply=None):
         """Today's stories, told afresh with a scripted model."""
-        for f in (self.store_root / "stories").glob("*.json"):
+        for f in (self.store_root / "stories").rglob("*.json"):
             f.unlink()
         return story.refresh_project("sampleapp", self.projects(), self.vault, [self.home / "nonvis"], NOW,
                                      store_root=self.store_root, transport=story_test.Recording(reply or TOLD))
@@ -665,7 +665,7 @@ class CliCase(FixtureCase):
         self.assertFalse((self.fx.store_root / "stories").exists())
         p = self.cli("sampleapp", "--fake", "--no-voice", path=bare)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue((self.fx.store_root / "stories" / "5e551000-0000-0000-0000-0000000000aa.json").exists())
+        self.assertTrue((self.fx.store_root / "stories" / "2026-10-17" / "5e551000-0000-0000-0000-0000000000aa.json").exists())
         [m] = self.episodes()
         self.assertEqual((m["kind"], m["project"], m["title"], m["status"], m["kept"], m["calls"]),
                          ("recap", "sampleapp", "SampleApp (2026-10-17)", "unvoiced", False, 1))

@@ -160,7 +160,7 @@ class WebCase(unittest.TestCase):
     # ── stories (#133, #134) ───────────────────────────────────────────────
 
     def test_stories_read_then_refresh_as_a_job(self):
-        for f in (self.fx.store_root / "stories").glob("*.json"):
+        for f in (self.fx.store_root / "stories").rglob("*.json"):
             f.unlink()
         s, v = self.j("GET", "/api/stories?project=sampleapp")
         self.assertEqual(s, 200, v)
