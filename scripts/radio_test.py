@@ -784,6 +784,9 @@ class SpokenCase(unittest.TestCase):
         self.assertEqual(radio.spoken("Line one (the opener) stays. P14 waits on **you**."),
                          "Line one (the opener) stays. P14 waits on you.")
         self.assertEqual(radio.spoken("Architect, over to you."), "")
+        self.assertEqual(radio.spoken("Over to you, Builder. Good night."), "Good night.")
+        kept = "Radio moved over to the API. The settings panel went, and the desks of the team stay."
+        self.assertEqual(radio.spoken(kept), kept)                          # content, not a hand-over
 
     def test_the_verbatim_lines(self):
         self.assertEqual(radio.decision_line({"text": "No editor", "quote": "we don't need editor"}),

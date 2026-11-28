@@ -432,14 +432,14 @@ scripts/vault_index.py     the vault index (and its tests)
 scripts/repo_index.py      the per-repo index (and its tests)
 scripts/lint.py            quorum lint (and its tests)
 scripts/curate.py          quorum curate (and its tests)
-scripts/radio.py           quorum radio: today's inputs from the stories, slices, the recap round, the Verifier's reads, the script (and its tests)
+scripts/radio.py           quorum radio: today's inputs from the stories, the one-call script, its voices and coverage, the export, the voice job (and its tests)
 scripts/story.py           quorum story: today's sessions of a project, incremental checks, the story (and its tests)
 scripts/model_api.py       the Anthropic Messages API on Quorum's own key: the cap, the ledger, the fake (and its tests)
 scripts/radio_store.py     the per-host episode store (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)
 scripts/radio_web.py       Radio Studio's API (and its tests); scripts/web_ctl.py = quorum web
-radio/cast.json            the cast: question, slice, never-says, bound voice + pan; radio/voices.lock
-radio/roles/<id>.md        each specialty's tuned role (method, a good answer, never; ## Recap)
+radio/cast.json            the cast: each voice's bound Kokoro voice + pan and what it reads on air; radio/voices.lock
+radio/roles/<id>.md        each specialty's tuned role; a recap reads only host.md's ## Recap (its style guide)
 radio-voice/               the Node voice sidecar (Kokoro + ffmpeg)
 radio-web/                 Radio Studio, the React app
 scripts/install.sh, doctor.sh

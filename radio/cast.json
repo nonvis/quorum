@@ -1,6 +1,6 @@
 {
   "v": 5,
-  "note": "Radio's cast: the voices of the recap, the same for every project (one project per episode). Each is bound to one Kokoro voice and one stereo position for its lifetime; radio/voices.lock records every voice ever held. #137 (11-28): a recap is ONE script written in one call from the day's stories (scripts/story.py), and the program (radio.SPEAKER), never the model, gives each section its voice: the open and the sign-off → Host, the day's thread → Chronicler, Sang's decisions and Claude's own calls → Architect, what came out → Builder, what is waiting on Sang → Operator. The Verifier, Product, the Historian and the Cartographer have no section and sit out (they keep their voices). `reads` is kept as each specialty's description on the Roles page; a recap reads only the host role's `## Recap` section, as its style guide.",
+  "note": "Radio's cast: the voices of the recap, the same for every project (one project per episode). Each is bound to one Kokoro voice and one stereo position for its lifetime; radio/voices.lock records every voice ever held. #137 (11-28): a recap is ONE script written in one call from the day's stories (scripts/story.py), and the program (radio.SPEAKER), never the model, gives each section its voice: the open and the sign-off → Host, the day's thread → Chronicler, Sang's decisions and Claude's own calls → Architect, what came out → Builder, what is waiting on Sang → Operator. The Verifier, Product, the Historian and the Cartographer have no section and sit out (they keep their voices). `reads` is each specialty's description on the Roles page (the per-specialty story slices went with #137); a recap reads only the host role's `## Recap` section, as its style guide.",
   "cast": [
     {
       "id": "host",
@@ -9,7 +9,6 @@
       "pan": "centre",
       "reads": {
         "question": "",
-        "sources": [],
         "speaks_when": "always: the open (the day's shape) and the sign-off",
         "never": "a claim beyond the day's facts"
       }
@@ -21,9 +20,6 @@
       "pan": "left",
       "reads": {
         "question": "What actually changed today?",
-        "sources": [
-          "commit"
-        ],
         "speaks_when": "something came out: notes written or updated, commits, pushes, servers",
         "never": "whether it's proven, why it was decided, what's next"
       }
@@ -35,9 +31,6 @@
       "pan": "centre-left",
       "reads": {
         "question": "Is that actually proven?",
-        "sources": [
-          "rule"
-        ],
         "speaks_when": "never in a recap: the one-script recap has no proof section (#137)",
         "never": "what changed (it cites the Builder's line number); never an open doubt: 'proven by X' or 'not proven yet, the one check is Y'"
       }
@@ -49,9 +42,6 @@
       "pan": "right",
       "reads": {
         "question": "What did we decide today, and what did it cost?",
-        "sources": [
-          "decision"
-        ],
         "speaks_when": "the day had decisions: every one of Sang's (his words, what it led to), then Claude's own calls",
         "never": "code detail, what's owed"
       }
@@ -63,9 +53,6 @@
       "pan": "far right",
       "reads": {
         "question": "Does a user notice any of it?",
-        "sources": [
-          "surface"
-        ],
         "speaks_when": "never in a recap: no section (#137)",
         "never": "internals, proof, next steps"
       }
@@ -77,9 +64,6 @@
       "pan": "centre-right",
       "reads": {
         "question": "What's waiting on Sang?",
-        "sources": [
-          "owed"
-        ],
         "speaks_when": "something is still open: what is waiting on Sang",
         "never": "anything already done; on a break, anything but the break and the one act that fixes it"
       }
@@ -92,7 +76,6 @@
       "recap": false,
       "reads": {
         "question": "",
-        "sources": [],
         "speaks_when": "never in a recap (it was brainstorm-only; Brainstorm was removed, #132)",
         "never": "how parts connect, whether it works, what to build"
       }
@@ -105,9 +88,6 @@
       "recap": true,
       "reads": {
         "question": "Did today revisit anything decided before?",
-        "sources": [
-          "history"
-        ],
         "speaks_when": "never in a recap: no section (#137)",
         "never": "today's decision itself (the Architect's), what the code does"
       }
@@ -120,9 +100,6 @@
       "recap": true,
       "reads": {
         "question": "Where do things stand, and where did Sang leave off?",
-        "sources": [
-          "timeline"
-        ],
         "speaks_when": "always: the day's thread (each session's big picture)",
         "never": "what came out (the Builder's), why it was decided, whether it is proven"
       }

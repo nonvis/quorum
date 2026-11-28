@@ -375,7 +375,7 @@ def fit(text, n=LINE_CHARS):
 
 SPOKEN_ID = re.compile(r"\s*[(\[](?:[SDOW]\d{1,3})(?:\s*(?:,|and|&)\s*[SDOW]\d{1,3})*[)\]]")
 # A sentence that hands over, addresses a voice, raises a doubt or talks about the show never reaches the air.
-META = re.compile(r"\blet'?s (?:hear|turn to)\b|\bover to\b|\b(?:our|the) (?:specialists|panel|desks)\b|\bno opinion\b|"
+META = re.compile(r"\blet'?s (?:hear|turn to)\b|^(?:and |now )?over to\b|\b(?:our|the) specialists\b|\bno opinion\b|"
                   r"\b(?:not|isn't|is not|wasn't) (?:yet )?proven\b|\bcan'?t (?:source|prove)\b|"
                   r"^(?:the )?(?:builder|architect|chronicler|operator|verifier|product|historian|cartographer|host)\s*[,:]",
                   re.I)
