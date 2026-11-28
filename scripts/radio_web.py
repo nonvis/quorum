@@ -247,7 +247,7 @@ class App:
         if model not in [m["id"] for m in models]:
             p = model_api.price(model)
             models.append({"id": model, "name": model, "in": p["in"] if p else None, "out": p["out"] if p else None})
-        return {"key": {"present": k["present"], "tail": k["tail"], "mode_ok": k["mode_ok"]}, "model": model,
+        return {"key": {"present": k["present"], "tail": k["tail"], "mode_ok": k["mode_ok"], "problem": k.get("problem")}, "model": model,
                 "models": models, "spend": model_api.spend_month(self.now()), "sent_line": SENT_LINE}
 
     def agent_check(self, body):
