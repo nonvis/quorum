@@ -78,7 +78,7 @@ class KeyCase(Base):
         self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o700)
         self.assertEqual(f.read_text().strip(), KEY)
-        self.assertEqual(st, {"present": True, "tail": "…WXYZ", "mode_ok": True, "path": str(f)})
+        self.assertEqual(st, {"present": True, "tail": "…WXYZ", "mode_ok": True, "path": str(f), "problem": None})
         self.assertNotIn(KEY, json.dumps(model_api.key_status()))
         self.assertFalse([p for p in self.dir.iterdir() if p.name.endswith(".tmp")])
 
@@ -94,6 +94,19 @@ class KeyCase(Base):
         self.assertFalse((self.dir / "anthropic.key").exists())
         self.assertEqual(model_api.key_status()["present"], False)
         self.assertIsNone(model_api.key_status()["mode_ok"])
+
+    def test_a_file_that_holds_no_key_is_not_a_key_and_says_so(self):
+        # 11-28: the file held a pasted shell command; it read as "key on file …key)" and every call got a 401.
+        self.dir.mkdir(mode=0o700)
+        junk = "mkdir -p -m 700 ~/.config/quorum && (umask 077; pbpaste > ~/.config/quorum/anthropic.key)"
+        (self.dir / "anthropic.key").write_text(junk + "\n")
+        st = model_api.key_status()
+        self.assertFalse(st["present"])
+        self.assertIsNone(st["tail"])
+        self.assertIn("does not hold an Anthropic key", st["problem"])
+        self.assertNotIn("pbpaste", json.dumps(st))
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=lambda *a: self.fail("sent with no key"))
 
     def test_remove_key(self):
         model_api.save_key(KEY)

@@ -41,6 +41,7 @@ RETRY_STATUS = (429, 500, 502, 503, 529)
 RETRIES = 2
 TIMEOUT = 240
 KEY_FILE, AGENT_FILE, SPEND_FILE = "anthropic.key", "agent.json", "anthropic-spend.json"
+KEY_PREFIX = "sk-ant-"
 KEY_RE = re.compile(r"^sk-ant-[A-Za-z0-9_\-]{8,400}$")
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{2,80}(\[1m\])?$")
 KST = timezone(timedelta(hours=9))
@@ -98,13 +99,18 @@ def _read_json(name):
         return {}
 
 
-def _key():
+def _raw_key():
     p = config_dir() / KEY_FILE
     try:
-        k = p.read_text().strip()
+        return p.read_text().strip() or None
     except OSError:
         return None
-    return k or None
+
+
+def _key():
+    """The key on file, or None when there is none or the file holds something else."""
+    k = _raw_key()
+    return k if k and KEY_RE.match(k) else None
 
 
 def _tail(k):
@@ -132,7 +138,10 @@ def key_status():
             mode_ok = (os.stat(p).st_mode & 0o077) == 0 and (os.stat(p.parent).st_mode & 0o077) == 0
         except OSError:
             mode_ok = False
-    return {"present": bool(k), "tail": _tail(k), "mode_ok": mode_ok, "path": str(p)}
+    problem = None
+    if not k and _raw_key():
+        problem = "The key file does not hold an Anthropic key (one starts %s). Paste the key below to replace it." % KEY_PREFIX
+    return {"present": bool(k), "tail": _tail(k), "mode_ok": mode_ok, "path": str(p), "problem": problem}
 
 
 def save_key(key):

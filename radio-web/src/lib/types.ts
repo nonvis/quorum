@@ -273,7 +273,7 @@ export interface AgentModel {
 }
 
 export interface Agent {
-  key: { present: boolean; tail: string | null; mode_ok: boolean };
+  key: { present: boolean; tail: string | null; mode_ok: boolean; problem?: string | null };
   model: string;
   models: AgentModel[];
   spend: Spend & { calls: number };

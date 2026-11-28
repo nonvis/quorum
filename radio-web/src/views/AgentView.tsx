@@ -67,6 +67,8 @@ export function AgentView() {
             {a.key.present && !editing ? (
               <Saved a={a} busy={busy} run={run} took={took} setMsg={setMsg} onChange={() => { setMsg(null); setEditing(true); }} />
             ) : (
+              <>
+              {a.key.problem && !a.key.present && <p className="text-sm text-danger">{a.key.problem}</p>}
               <KeyForm
                 a={a}
                 busy={busy}
@@ -79,6 +81,7 @@ export function AgentView() {
                   setMsg({ ok: true, text: 'Saved. Story and Recap use this key from now on.' });
                 }}
               />
+              </>
             )}
             {msg && (
               <p className={cn('text-sm', msg.ok ? 'text-ok' : 'text-danger')} role={msg.ok ? 'status' : 'alert'}>

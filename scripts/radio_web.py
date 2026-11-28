@@ -43,7 +43,7 @@ DEFAULT_PORT = 4747
 DEV_PORT = 5173
 JOB_KEEP = 50
 # What leaves the Mac (#135): the condensed transcript (story.py's limits) and the added lines of the vault notes.
-SENT_LINE = ("Story and Recap send Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
+SENT_LINE = ("Story and Recap send these to Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
              "used with their short arguments and the first 200 characters of each tool's output, subagents' reports, "
              "and the lines added to the vault notes a session wrote. Source code and whole files are not sent.")
 
