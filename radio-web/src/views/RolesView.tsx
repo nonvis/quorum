@@ -21,7 +21,10 @@ export function RolesView({ id }: { id?: string }) {
     <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[280px_minmax(0,1fr)]">
       <aside className={cn('space-y-2', id && 'hidden lg:block')}>
         <h1 className="px-1 text-xl font-semibold tracking-tight">Roles</h1>
-        <p className="px-1 pb-2 text-sm text-muted-fg">How each specialty works. Vote on lines while you listen; tune the role here.</p>
+        <p className="px-1 pb-2 text-sm text-muted-fg">
+          How each specialty works. A recap reads one role: the Host’s <code className="font-mono text-xs">## Recap</code> section,
+          its style guide, where your votes on a recap’s lines collect. Tune it here.
+        </p>
         {list.map((r) => (
           <a
             key={r.id}

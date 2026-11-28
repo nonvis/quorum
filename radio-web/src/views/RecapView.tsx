@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Ban, KeyRound, Radio, Sparkles, X } from 'lucide-react';
 import { api } from '@/lib/api';
-import { INVITABLE, useDraft } from '@/lib/draft';
+import { useDraft } from '@/lib/draft';
 import { kstDate } from '@/lib/format';
 import { running, useGeneration } from '@/lib/generation';
 import { usePlayer } from '@/lib/player';
 import { go, href } from '@/lib/route';
+import { speakersOf } from '@/lib/script';
 import { speakerColor } from '@/lib/speakers';
 import { runBusy } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
@@ -14,7 +15,6 @@ import type { Project } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Label } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
 import { Elapsed, Empty, OnAir, ProjectTile, SpeakerDot } from '@/components/bits';
 import { ScriptView } from '@/components/ScriptView';
 
@@ -66,16 +66,21 @@ export function RecapView() {
   );
 }
 
+/** The script's sections in the order they are told, each with its voice (the program assigns them, #137). */
+const ON_AIR: { id: string; name: string; what: string }[] = [
+  { id: 'chronicler', name: 'Chronicler', what: 'the day’s thread' },
+  { id: 'architect', name: 'Architect', what: 'your decisions, in your words, and what each led to; then Claude’s own calls' },
+  { id: 'builder', name: 'Builder', what: 'what came out: notes, commits and pushes, servers' },
+  { id: 'operator', name: 'Operator', what: 'what is waiting on you' },
+];
+
 function RecapForm({ project, busy }: { project: Project | null; busy: boolean }) {
-  const { draft, patch } = useDraft();
   const g = useGeneration();
   const sj = useStoryJob();
   const health = useQuery({ queryKey: ['health'], queryFn: api.health, staleTime: 30_000 });
   const noKey = health.data?.agent?.present === false;
   const checking = runBusy(sj.phase);
-  const invite = (draft.invite ?? []).filter((x) => INVITABLE.includes(x));
-  const start = () =>
-    project && g.start(invite.length ? { project: project.id, with: invite } : { project: project.id }, `${project.name} · Today`);
+  const start = () => project && g.start({ project: project.id }, `${project.name} · Today`);
   return (
     <>
       <section className="space-y-1">
@@ -88,22 +93,18 @@ function RecapForm({ project, busy }: { project: Project | null; busy: boolean }
       <section className="space-y-2 rounded-xl border bg-card p-4">
         <div className="text-sm font-medium">On air</div>
         <p className="text-xs text-muted-fg">
-          The Chronicler opens (where things stand), then the Builder, the Architect and the Verifier, each from the stories. Bring in:
+          One script, written in one go from the day’s stories, in this order; the Host opens and signs off. Every decision of
+          yours and every open item is in it.
         </p>
-        <div className="space-y-2 pt-1">
-          <label className="flex items-center justify-between gap-4">
-            <span>
-              <span className="flex items-center gap-2 text-sm">
-                <SpeakerDot id="operator" /> Operator
-              </span>
-              <span className="block text-xs text-muted-fg">What is still open and waiting on you.</span>
-            </span>
-            <Switch
-              checked={invite.includes('operator')}
-              onCheckedChange={(v) => patch({ invite: v ? [...invite, 'operator'] : invite.filter((i) => i !== 'operator') })}
-            />
-          </label>
-        </div>
+        <ol className="space-y-1.5 pt-1">
+          {ON_AIR.map((v) => (
+            <li key={v.id} className="flex items-baseline gap-2 text-sm">
+              <SpeakerDot id={v.id} />
+              <span className="font-medium" style={{ color: speakerColor(v.id) }}>{v.name}</span>
+              <span className="text-xs text-muted-fg">{v.what}</span>
+            </li>
+          ))}
+        </ol>
       </section>
       {noKey && (
         <p className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent-soft/40 px-3 py-2 text-sm">
@@ -130,8 +131,8 @@ function LiveSession() {
     return (
       <Card className="lg:sticky lg:top-20">
         <Empty icon={<Radio />} title="Nothing on air">
-          The lines show here as the desks speak. A recap brings the day’s stories up to date (only what is new is read), then
-          goes on air and is voiced: a few minutes.
+          The script shows here once it is written. A recap brings the day’s stories up to date (only what is new is read),
+          writes the script in one call, then voices it: a few minutes.
         </Empty>
       </Card>
     );
@@ -145,7 +146,7 @@ function LiveSession() {
     }
   };
 
-  const spoke = new Set(g.lines.filter((l) => l.kind === 'answer').map((l) => l.speaker));
+  const spoke = speakersOf(g.lines);
   const lastLog = g.logs[g.logs.length - 1];
   return (
     <Card className="flex max-h-[calc(100vh-7rem)] flex-col lg:sticky lg:top-20">
@@ -157,7 +158,7 @@ function LiveSession() {
             {g.phase === 'starting' && 'Starting…'}
             {g.phase === 'generating' && (
               <>
-                {g.lines.length ? `On air · ${g.lines.length} lines` : 'Refreshing the stories, then on air'} · <Elapsed since={g.startedAt} />
+                {g.lines.length ? `On air · ${g.lines.length} lines` : 'Refreshing the stories, then writing the script'} · <Elapsed since={g.startedAt} />
               </>
             )}
             {g.phase === 'voicing' && (
@@ -180,9 +181,9 @@ function LiveSession() {
           </Button>
         )}
       </div>
-      {spoke.size > 0 && (
+      {spoke.length > 0 && (
         <div className="flex flex-wrap gap-3 border-b px-4 py-2 text-xs">
-          {[...spoke].map((sid) => (
+          {spoke.map((sid) => (
             <span key={sid} className="inline-flex items-center gap-1.5" style={{ color: speakerColor(sid) }}>
               <SpeakerDot id={sid} /> {g.lines.find((l) => l.speaker === sid)?.name ?? sid}
             </span>
@@ -194,7 +195,7 @@ function LiveSession() {
           <ScriptView lines={g.lines} active={live ? g.lines[g.lines.length - 1]?.i : null} compact />
         ) : live ? (
           <div className="space-y-1 p-6 text-center text-sm text-muted-fg">
-            <div>Waiting for the host to open…</div>
+            <div>Writing the script…</div>
             {lastLog && <div className="truncate font-mono text-[11px] text-muted-fg/80">{lastLog}</div>}
           </div>
         ) : null}

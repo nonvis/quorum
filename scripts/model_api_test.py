@@ -175,15 +175,27 @@ class CallCase(Base):
         self.assertAlmostEqual(r["cost_usd"], 1000 * 2 / 1e6 + 500 * 10 / 1e6 + 0.10, places=9)
         sp = model_api.spend_month()
         self.assertAlmostEqual(sp["usd"], r["cost_usd"], places=6)
-        self.assertEqual((sp["calls"], sp["cap_usd"]), (1, 5.0))
+        self.assertEqual((sp["calls"], sp["cap_usd"]), (1, 20.0))
         self.assertEqual(stat.S_IMODE((self.dir / "anthropic-spend.json").stat().st_mode), 0o600)
+
+    def test_the_cap_is_twenty_dollars_a_month(self):
+        """#138 (Sang 11-28: "yes" to $5 → $20): a fixed cap, no knob."""
+        self.assertEqual(model_api.MONTHLY_CAP_USD, 20.0)
+        self.assertEqual(model_api.spend_month()["cap_usd"], 20.0)
+        m = model_api.month_of()
+        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 5.0, "calls": 70}}}))
+        r = model_api.call("s", "u", max_tokens=100, transport=Recorder(reply(usage={"input_tokens": 2, "output_tokens": 1})))
+        self.assertGreater(r["cost_usd"], 0)                       # $5 spent no longer stops a request
+        with self.assertRaisesRegex(model_api.CapReached, r"cap is \$20\.00"):
+            (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 70}}}))
+            model_api.call("s", "u" * 10_000, max_tokens=4000, transport=must_not_send)
 
     def test_the_cap_refuses_before_the_request_leaves(self):
         m = model_api.month_of()
-        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 4.99, "calls": 7}}}))
+        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.99, "calls": 7}}}))
         with self.assertRaises(model_api.CapReached):
             model_api.call("s", "u" * 10_000, max_tokens=4000, transport=must_not_send)
-        self.assertEqual(model_api.spend_month()["usd"], 4.99)
+        self.assertEqual(model_api.spend_month()["usd"], 19.99)
         # The worst case is the prompt's bytes as input tokens plus max_tokens as output: this one fits.
         small = model_api.worst_case("claude-sonnet-5-5", "s", "u", None, 100)
         self.assertAlmostEqual(small, (2 * 2 + 100 * 10) / 1e6)
@@ -264,6 +276,25 @@ class FakeCase(Base):
         self.assertFalse((self.dir / "anthropic-spend.json").exists())
         self.assertFalse((self.dir / "anthropic.key").exists())
         self.assertEqual([m["id"] for m in model_api.list_models()][0], "claude-sonnet-5-5")
+
+    def test_a_callers_fake_reply_writes_the_fake_text_and_is_used_only_by_the_fake(self):
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        seen = []
+        schema = {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "string"}}}}
+
+        def mine(req):
+            seen.append(req)
+            return json.dumps({"lines": ["one", "two"]})
+        r = model_api.call("s", "the user part", schema=schema, effort="medium", fake_reply=mine)
+        self.assertEqual((r["json"], r["cost_usd"]), ({"lines": ["one", "two"]}, 0.0))
+        self.assertEqual(seen[0]["messages"][0]["content"], "the user part")
+        self.assertEqual(seen[0]["output_config"]["effort"], "medium")
+        self.assertFalse((self.dir / "anthropic-spend.json").exists())
+        os.environ.pop("QUORUM_MODEL_FAKE")
+        model_api.save_key(KEY)
+        t = Recorder(reply(json.dumps({"lines": ["real"]})))
+        r = model_api.call("s", "u", schema=schema, transport=t, fake_reply=must_not_send)
+        self.assertEqual(r["json"], {"lines": ["real"]})
 
 
 if __name__ == "__main__":

@@ -301,7 +301,8 @@ class SpanCase(Base):
         self.assertIn(("commit", "Heredoc subject line", "9f9f9f9"), got)
         self.assertIn(("push", "pushed vault", "origin/main"), got)
         self.assertIn(("server", "started quorum web start", "http://127.0.0.1:4747"), got)
-        self.assertIn(("note", "the briefing, gate first", "01_Projects/Sidebar/13 - Briefing (rolling).md"), got)
+        # The briefing existed before the session: with no line from the model it reads "Updated", never its summary.
+        self.assertIn(("note", "Updated: 13 - Briefing (rolling)", "01_Projects/Sidebar/13 - Briefing (rolling).md"), got)
         self.assertEqual(len(got), 5, got)
         self.assertEqual(set(out[0]), {"kind", "text", "ref", "at", "new"})
 
@@ -442,11 +443,94 @@ class CheckCase(Base):
     def test_the_cap_stops_a_check_before_anything_is_sent(self):
         self.fx.a_day()
         m = model_api.month_of(NOW)
-        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 4.999, "calls": 1}}}))
+        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 1}}}))
         r = self.fx.refresh("sidebar", never)
         self.assertEqual(len(r["errors"]), 1)
         self.assertIn("cap", r["errors"][0])
         self.assertIsNone(self.fx.view("sidebar")["sessions"][0]["story"])   # nothing landed; the next check starts over
+
+    def test_an_edited_note_never_shows_its_old_summary(self):
+        """11-28: "00 - Concept" read its old summary ("empty at creation") after an edit. An edited note says what
+        changed (the model is asked for a line for every note) or only "Updated: <title>"; only a note the session
+        made may be told by its summary."""
+        fx = self.fx
+        fx.note("01_Projects/Sidebar/00 - Concept.md", "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\n")
+        fx.commit("2026-10-16T11:00:00Z")
+        t = fx.session(fx.vault)
+        t.prompt("rewrite the concept for the specialist", ts(1))
+        p = fx.note("01_Projects/Sidebar/00 - Concept.md",
+                    "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\n")
+        t.tool("Edit", {"file_path": str(p)}, ts(1, 1))
+        n = fx.note("01_Projects/Sidebar/62 - Fresh Design.md", "---\nsummary: \"FRESH-SUMMARY the new design\"\n---\n# F\n")
+        t.tool("Write", {"file_path": str(n)}, ts(1, 2))
+        rec = Recording({"big_picture": "bp"})
+        fx.refresh("sidebar", rec)
+        prompt = rec.prompts[0]
+        self.assertIn("output_lines entry for each", prompt)
+        self.assertIn("<<<note ref 01_Projects/Sidebar/00 - Concept.md", prompt)
+        self.assertIn("edited today", prompt)
+        self.assertIn("new today", prompt)
+        self.assertIn("EVERY vault note", story.SYSTEM)
+        notes = {o["ref"]: o["text"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"}
+        self.assertEqual(notes["01_Projects/Sidebar/00 - Concept.md"], "Updated: 00 - Concept")
+        self.assertEqual(notes["01_Projects/Sidebar/62 - Fresh Design.md"], "FRESH-SUMMARY the new design")
+        self.assertNotIn("OLD-SUMMARY", json.dumps(fx.view("sidebar")))
+        # The model's line wins; a later check shows it as the line so far and may replace it.
+        t.prompt("and a second pass", ts(2))
+        fx.note("01_Projects/Sidebar/00 - Concept.md",
+                "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\nDesk first.\n")
+        t.tool("Edit", {"file_path": str(p)}, ts(2, 1))
+        rec = Recording({"big_picture": "bp", "output_lines": [{"ref": "00 - Concept", "text": "Now leads with the specialist."}]})
+        fx.refresh("sidebar", rec)
+        notes = {o["ref"]: o["text"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"}
+        self.assertEqual(notes["01_Projects/Sidebar/00 - Concept.md"], "Now leads with the specialist.")
+        t.prompt("a third pass", ts(3))
+        fx.note("01_Projects/Sidebar/00 - Concept.md",
+                "---\nsummary: \"OLD-SUMMARY empty at creation\"\n---\n# C\n\nOld.\nNow for the SPECIALIST.\nDesk first.\nZ.\n")
+        t.tool("Edit", {"file_path": str(p)}, ts(3, 1))
+        rec = Recording({"big_picture": "bp"})
+        fx.refresh("sidebar", rec)
+        self.assertIn("line so far: Now leads with the specialist.", rec.prompts[0])
+
+    def test_housekeeping_notes_never_come_out_and_are_never_sent(self):
+        """A note map, the repo catalog and any "Auto-generated" note are housekeeping, not what came out."""
+        fx = self.fx
+        t = fx.session(fx.vault)
+        t.prompt("write the design and file it", ts(1))
+        for rel, text in (("01_Projects/Sidebar/201 - Note Map.md", "---\nsummary: \"An index\"\n---\nMAP-ROW\n"),
+                          ("03_Resources/Dev Environment/07 - Repo Catalog — Checkouts (rolling).md",
+                           "---\nsummary: \"The repos\"\n---\nCATALOG-ROW\n"),
+                          ("01_Projects/Sidebar/202 - Index.md", "---\nsummary: \"Auto-generated index of notes\"\n---\nINDEX-ROW\n"),
+                          ("01_Projects/Sidebar/63 - Real Design.md", "---\nsummary: \"the real design\"\n---\nREAL-ROW\n")):
+            t.tool("Write", {"file_path": str(fx.note(rel, text))}, ts(1, 1))
+        rec = Recording({"big_picture": "bp"})
+        fx.refresh("sidebar", rec)
+        sent = rec.prompts[0].split(">>>", 1)[1]           # past the transcript (its TOOL lines name every path)
+        for gone in ("MAP-ROW", "CATALOG-ROW", "INDEX-ROW", "201 - Note Map", "Repo Catalog", "202 - Index"):
+            self.assertNotIn(gone, sent)
+        self.assertIn("REAL-ROW", sent)
+        refs = [o["ref"] for o in fx.view("sidebar")["sessions"][0]["story"]["outputs"] if o["kind"] == "note"]
+        self.assertEqual(refs, ["01_Projects/Sidebar/63 - Real Design.md"])
+        self.assertTrue(story.housekeeping("x/201 - Note Map.md"))
+        self.assertTrue(story.housekeeping("x/a.md", "Auto-generated index"))
+        self.assertFalse(story.housekeeping("x/13 - Briefing (rolling).md", "Sidebar's rolling briefing"))
+
+    def test_a_story_kept_before_the_fix_is_read_by_the_rule(self):
+        """A state written before 11-28's fix (no `created`, the summary as the line, a note map listed) reads by the
+        new rule: the edited note as "Updated", the note map gone."""
+        self.fx.a_day()
+        self.fx.refresh("sidebar", Recording({"big_picture": "bp"}))
+        sp = self.fx.store_root / "stories" / "5e551000-aaaa-bbbb-cccc-000000000001.json"
+        st = json.loads(sp.read_text())
+        for o in st["story"]["outputs"]:
+            if o["kind"] == "note":
+                o.pop("created", None)
+                o["text"] = "STALE-SUMMARY of the briefing"
+        st["story"]["outputs"].append({"kind": "note", "text": "Auto-generated index of Sidebar notes", "key": "01_Projects/Sidebar/201 - Note Map.md",
+                                       "ref": "01_Projects/Sidebar/201 - Note Map.md", "at": ts(1, 4), "auto": True, "check": 1})
+        sp.write_text(json.dumps(st))
+        out = self.fx.view("sidebar")["sessions"][0]["story"]["outputs"]
+        self.assertEqual([o["text"] for o in out if o["kind"] == "note"], ["Updated: 13 - Briefing (rolling)"])
 
     def test_the_view_shape_is_the_contract(self):
         self.fx.a_day()
@@ -497,6 +581,103 @@ class CheckCase(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Big picture: fake big_picture", p.stdout)
         self.assertIn("commit Sidebar 13: the gate moves first", p.stdout)
+
+
+class SubagentCase(Base):
+    """A subagent's writes are its parent session's (membership, what came out, the note deltas); its words never
+    leave the Mac."""
+    SECRETS = ("SUBAGENT-PROMPT-SECRET", "SUBAGENT-REPLY-SECRET", "SUBAGENT-RESULT-SECRET", "SUBAGENT-CONTENT-SECRET",
+               "SUBAGENT-THOUGHT-SECRET")
+
+    def parent_and_sub(self):
+        fx = self.fx
+        t = fx.session(fx.vault, "7a7a7a7a-0000-0000-0000-000000000007")      # a vault session that writes nothing itself
+        t.prompt("have a subagent write the design note", ts(1))
+        aid = t.tool("Agent", {"description": "write the design", "subagent_type": "doer", "prompt": "do it"}, ts(1, 1))
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-a1b2c3d4.jsonl", fx.vault)
+        sub.add({"type": "user", "timestamp": ts(1, 2), "isSidechain": True,
+                 "message": {"role": "user", "content": "SUBAGENT-PROMPT-SECRET: write the design"}})
+        sub.say("SUBAGENT-REPLY-SECRET writing it now", ts(1, 3))
+        sub.add({"type": "assistant", "timestamp": ts(1, 3, 30), "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "SUBAGENT-THOUGHT-SECRET"}]}})
+        n = fx.note("01_Projects/Sidebar/64 - Sub Design.md", "---\nsummary: \"the sub's design\"\n---\n# D\n\nSUB-NOTE-LINE\n")
+        wid = sub.tool("Write", {"file_path": str(n), "content": "SUBAGENT-CONTENT-SECRET"}, ts(1, 4))
+        sub.result(wid, "SUBAGENT-RESULT-SECRET file written", ts(1, 5))
+        cid = sub.tool("Bash", {"command": 'git commit -q -m "Sub design note" && git log --oneline -1'}, ts(1, 6))
+        sub.result(cid, "beef123 Sub design note", ts(1, 7))
+        pid = sub.tool("Bash", {"command": "git push -q origin main"}, ts(1, 8))
+        sub.result(pid, "", ts(1, 9))
+        t.result(aid, "REPORT-FROM-THE-SUB: wrote the design note and committed it", ts(1, 10))
+        pid = t.tool("Bash", {"command": "git push -q origin main"}, ts(1, 11))        # the parent pushes too: one push
+        t.result(pid, "", ts(1, 12))
+        return t, sub
+
+    def test_a_subagents_note_puts_its_parent_under_the_project_and_its_lines_in_the_prompt(self):
+        t, sub = self.parent_and_sub()
+        self.assertEqual([x["id"][:8] for x in self.fx.sessions("sidebar")], ["7a7a7a7a"])
+        self.assertEqual(self.fx.sessions("quorum"), [])
+        cache = json.loads((self.fx.store_root / "stories" / ".scan.json").read_text())["files"]
+        self.assertEqual(cache[str(sub.path)]["offset"], sub.path.stat().st_size)    # the scan cache covers it
+        rec = Recording({"big_picture": "bp"})
+        r = self.fx.refresh("sidebar", rec)
+        self.assertEqual(r["sessions"][0]["calls"], 1)
+        [prompt] = rec.prompts
+        self.assertIn("SUB-NOTE-LINE", prompt)                               # the note's added lines
+        self.assertIn("<<<note ref 01_Projects/Sidebar/64 - Sub Design.md", prompt)
+        self.assertIn("REPORT-FROM-THE-SUB", prompt)                         # its report, in the parent's transcript
+        self.assertIn("ref commit:beef123", prompt)
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, prompt)
+        out = [(o["kind"], o["text"], o["ref"]) for o in self.fx.view("sidebar")["sessions"][0]["story"]["outputs"]]
+        self.assertIn(("note", "the sub's design", "01_Projects/Sidebar/64 - Sub Design.md"), out)
+        self.assertIn(("commit", "Sub design note", "beef123"), out)
+        self.assertEqual([o for o in out if o[0] == "push"], [("push", "pushed vault", "origin/main")])
+
+    def test_no_new_subagent_bytes_no_call_and_a_subagent_only_write_marks_the_parent_pending(self):
+        t, sub = self.parent_and_sub()
+        self.fx.refresh("sidebar", Recording({"big_picture": "bp"}))
+        [s] = self.fx.view("sidebar")["sessions"]
+        self.assertEqual(s["pending"], 0)
+        r = self.fx.refresh("sidebar", never)                                 # nothing new anywhere: no call
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 0))
+        sub.say("SUBAGENT-REPLY-SECRET more words, no write", ts(2))         # new bytes, nothing written: still no call
+        self.assertGreater(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+        r = self.fx.refresh("sidebar", never)
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 0))
+        self.assertEqual(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+        size = t.path.stat().st_size
+        n = self.fx.note("01_Projects/Sidebar/65 - Later.md", "---\nsummary: \"later\"\n---\nLATER-LINE\n")
+        sub.tool("Edit", {"file_path": str(n)}, ts(2, 5))                     # only the subagent writes
+        self.assertEqual(t.path.stat().st_size, size)
+        self.assertGreater(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sidebar", rec)
+        self.assertEqual(len(rec.prompts), 1)
+        self.assertIn("LATER-LINE", rec.prompts[0])
+        self.assertNotIn("SUB-NOTE-LINE", rec.prompts[0])                     # only what is new since the last check
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, rec.prompts[0])
+        self.assertEqual(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+
+    def test_a_cd_before_git_names_the_repo_a_commit_is_in(self):
+        """A subagent works in a repo (or its worktree) by `cd <dir> && git commit`: the commit is that repo's."""
+        wt = self.fx.home / "nonvis" / "sidebar-wt"
+        git(self.fx.repo, "worktree", "add", "-q", "--detach", str(wt))
+        acts = story.git_actions('cd ~/nonvis/sidebar-wt && pwd && git add a.txt && git commit -q -m "In the worktree"',
+                                 str(self.fx.vault))
+        self.assertEqual([(a["git"], story._repo_name(a["dir"])) for a in acts], [("add", "sidebar"), ("commit", "sidebar")])
+        self.assertEqual(acts[1]["subject"], "In the worktree")
+        acts = story.git_actions("cd %s && git -C ../../vault push -q" % self.fx.repo, "/")
+        self.assertEqual(story._repo_name(acts[0]["dir"]), "vault")
+        acts = story.git_actions('grep cd x; git commit -m "Here"', str(self.fx.vault))     # `cd` as an argument is not a cd
+        self.assertEqual(story._repo_name(acts[0]["dir"]), "vault")
+
+    def test_a_working_subagent_keeps_a_quiet_parent_live(self):
+        t, sub = self.parent_and_sub()
+        os.utime(t.path, (NOW.timestamp() - 1800,) * 2)                       # the parent quiet for 30 minutes
+        self.assertTrue(self.fx.sessions("sidebar")[0]["live"])               # its subagent wrote 2 minutes ago
+        os.utime(sub.path, (NOW.timestamp() - 1800,) * 2)
+        self.assertFalse(self.fx.sessions("sidebar")[0]["live"])
 
 
 if __name__ == "__main__":
