@@ -3,12 +3,12 @@ import { fromStored } from './draft';
 import { href, parse, type Route } from './route';
 
 describe('route', () => {
-  it('has the six tabs', () => {
+  it('has the seven tabs, Trend after Story', () => {
     const tabs: Route[] = [
-      { view: 'listen' }, { view: 'story' }, { view: 'recap' }, { view: 'projects' }, { view: 'roles' }, { view: 'agent' },
+      { view: 'listen' }, { view: 'story' }, { view: 'trend' }, { view: 'recap' }, { view: 'projects' }, { view: 'roles' }, { view: 'agent' },
     ];
     for (const r of tabs) expect(parse(href(r))).toEqual(r.view === 'listen' || r.view === 'roles' ? { ...r, id: undefined } : r);
-    expect(tabs.map(href)).toEqual(['#/listen', '#/story', '#/recap', '#/projects', '#/roles', '#/agent']);
+    expect(tabs.map(href)).toEqual(['#/listen', '#/story', '#/trend', '#/recap', '#/projects', '#/roles', '#/agent']);
   });
 
   it('keeps ids, and lands an old Generate address on Recap', () => {

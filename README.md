@@ -35,6 +35,7 @@ quorum radio <project> [--fake] [--no-voice] [--events]
 quorum radio inputs <project>
 quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
 quorum terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
+quorum trend <project> [--tell] [--fake] [--json]
 quorum web start [--fake] [--port N] [--no-open] | stop | status | logs [-f] | dev [--fake] | build
 quorum overnight <project> [--dry-run] [--events] | overnight list | overnight score [project]
 quorum version
@@ -314,10 +315,37 @@ sessions, for an owner who wants the high-level view, not the code.
   file shorter than where the last check stopped, or another record there,
   rebuilds from today's start. One structured-output call per chunk (effort
   `low`); new decisions are appended, earlier ones never rewritten.
-- **State** per session lives in the store, `.quorum/radio/stories/<id>.json`
-  (where it stopped, the story, the note snapshots, each check's cost), and
-  follows the store's 7 days. `--refresh` checks first; without it `quorum story`
-  is a $0 read.
+- **State** per session and KST day lives in the store,
+  `.quorum/radio/stories/<YYYY-MM-DD>/<id>.json` (where it stopped, the story,
+  the note snapshots, each check's cost, and the projects the session belonged to
+  that day). A session that runs past midnight starts a new file at the new day's
+  first record (its subagents too); the day before keeps its story as it stood
+  and is never written again. Stories are kept **14 days by the day in their
+  path** (`radio_store.STORY_KEEP_DAYS`; recaps keep their 7). A flat
+  `stories/<id>.json` kept before this layout moves into its day's folder on first
+  load, its projects worked out once by the rule above for that day.
+  `--refresh` checks first; without it `quorum story` is a $0 read.
+
+## Trend
+
+`quorum trend <project>` (Radio Studio's **Trend** tab) tells the last 7 days on a
+project from the stories kept each day (`scripts/trend.py`):
+
+- **The days ($0, code).** The 7 KST days, today included, oldest first; per day
+  the sessions, the decisions (yours and Claude's), what came out (notes, commits,
+  pushes, servers, each counted once a day), the big pictures and the open items.
+  A day with no story kept is a gap and is said as one, never filled in.
+- **Tell the week** is ONE call (the Agent's model, effort `medium`,
+  schema-constrained) over the days' stories condensed — the big pictures, your
+  decisions with your words, Claude's calls briefly, what came out as counts and
+  note titles, the open items — bounded to ~40K tokens (note titles are trimmed
+  first, then Claude's calls). It returns an overview, the threads across the
+  days, what built on earlier decisions, what finished, what is still open (since
+  which day) and where the work is heading; code drops any day outside the window.
+  About a cent or two.
+- **Kept** in `.quorum/radio/trends/<project>.json` under the sha256 of what was
+  sent: a press with nothing new returns it at $0; a new or changed story (or the
+  window moving on) makes it stale until told again. Under the cap.
 
 ## Terms
 
@@ -363,7 +391,7 @@ sent. Actual costs from each reply's `usage` go to
 (one rate table in the repo). `quorum overnight` is different: an agent session
 with tools, it keeps the `claude` CLI.
 
-The stdlib core never imports radio, story, terms or the model door: the CLI runs
+The stdlib core never imports radio, story, terms, trend or the model door: the CLI runs
 them as subprocesses, and the TTS lives in the sidecar.
 
 ## Radio Studio
@@ -386,11 +414,13 @@ voice. It is never a login item and never restarts itself.
   check, add, edit, (de)activate), roles and terms (`GET /api/terms?project=`,
   `POST /api/terms/lookup` ($0, adds nothing), `POST /api/terms` (add),
   `POST /api/terms/explain` (one short call, synchronous; 402 at the cap),
-  `DELETE /api/terms/<project>/<term>`). It binds 127.0.0.1 only and refuses
+  `DELETE /api/terms/<project>/<term>`) and the trend (`GET /api/trend?project=`,
+  $0; `POST /api/trend` tells the week, synchronous, $0 when nothing changed, 402
+  at the cap). It binds 127.0.0.1 only and refuses
   a foreign `Host` or `Origin` (the Vite dev origin is allowed).
 - **The app** (`radio-web/`, Vite + React + TypeScript, Tailwind, Radix
   primitives, TanStack Query; exact pins, `package-lock.json` tracked,
-  `node_modules/` and `dist/` not): **Listen**, **Story**, **Recap**,
+  `node_modules/` and `dist/` not): **Listen**, **Story**, **Trend**, **Recap**,
   **Projects**, **Roles** and **Agent**. One player plays across views (space,
   ←/→). `npm test` runs its unit tests.
 
@@ -475,6 +505,7 @@ scripts/curate.py          quorum curate (and its tests)
 scripts/radio.py           quorum radio: today's inputs from the stories, the one-call script, its voices and coverage, the export, the voice job (and its tests)
 scripts/story.py           quorum story: today's sessions of a project, incremental checks, the story (and its tests)
 scripts/terms.py           quorum terms: a project's ids looked up in its own notes, the list, the cached explain (and its tests)
+scripts/trend.py           quorum trend: a project's last 7 days from the kept stories, the one cached call (and its tests)
 scripts/model_api.py       the Anthropic Messages API on Quorum's own key: the cap, the ledger, the fake (and its tests)
 scripts/radio_store.py     the per-host episode store (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)

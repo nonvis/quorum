@@ -218,6 +218,77 @@ class WebCase(unittest.TestCase):
         finally:
             self.j("POST", "/api/jobs/%s/cancel" % job.id)
 
+    # ── trend (#140): the last 7 days ($0), the week told in one call ─────────
+
+    def test_trend_days_then_the_week_told_once_and_kept(self):
+        for f in (self.fx.store_root / "stories").rglob("*.json"):
+            f.unlink()
+        shutil.rmtree(self.fx.store_root / "trends", ignore_errors=True)
+        s, v = self.j("GET", "/api/trend?project=sampleapp")
+        self.assertEqual(s, 200, v)
+        self.assertEqual(set(v), {"project", "name", "days", "trend", "stale", "cost_usd"})
+        self.assertEqual((v["project"], v["name"], v["trend"], v["stale"], v["cost_usd"]), ("sampleapp", "SampleApp", None, False, 0.0))
+        self.assertEqual([d["day"] for d in v["days"]], ["2026-10-%02d" % n for n in range(11, 18)])
+        self.assertFalse(any(d["has_story"] for d in v["days"]))
+        s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
+        self.assertEqual((s, set(o)), (400, {"error"}))                  # nothing kept yet: nothing to tell
+        self.assertIn("no story is kept", o["error"])
+        job, ev = self.generate({"project": "sampleapp"}, "/api/stories/refresh")
+        self.assertEqual(ev[-1]["code"], 0)
+        today = self.j("GET", "/api/trend?project=sampleapp")[1]["days"][-1]
+        self.assertEqual((today["day"], today["has_story"], today["sessions"]), ("2026-10-17", True, 1))
+        s, t = self.j("POST", "/api/trend", {"project": "sampleapp"})
+        self.assertEqual(s, 200, t)
+        self.assertEqual(set(t), {"project", "name", "days", "trend", "stale", "cost_usd", "cached"})
+        self.assertEqual((t["cached"], t["stale"], t["cost_usd"]), (False, False, 0.0))
+        self.assertEqual(set(t["trend"]) >= {"overview", "threads", "built_on", "finished", "still_open", "heading",
+                                             "told_at", "cost_usd", "window", "days_told"}, True)
+        self.assertEqual(t["trend"]["days_told"], ["2026-10-17"])
+        s, again = self.j("POST", "/api/trend", {"project": "sampleapp"})
+        self.assertEqual((s, again["cached"], again["trend"]), (200, True, t["trend"]))
+        s, v = self.j("GET", "/api/trend?project=sampleapp")
+        self.assertEqual((v["trend"], v["stale"]), (t["trend"], False))
+
+    def test_trend_refusals_and_walls(self):
+        for q in ("", "?project=nope"):
+            s, o = self.j("GET", "/api/trend" + q)
+            self.assertEqual((s, set(o)), (400, {"error"}), q)
+        for body in ({}, {"project": "nope"}, {"project": 3}):
+            s, o = self.j("POST", "/api/trend", body)
+            self.assertEqual((s, set(o)), (400, {"error"}), body)
+        self.j("PATCH", "/api/projects/sampleidle", {"active": False})
+        try:
+            self.assertEqual(self.j("GET", "/api/trend?project=sampleidle")[0], 400)          # inactive
+            self.assertEqual(self.j("POST", "/api/trend", {"project": "sampleidle"})[0], 400)
+        finally:
+            self.j("PATCH", "/api/projects/sampleidle", {"active": True})
+        self.assertEqual(self.j("GET", "/api/trend?project=sampleapp", headers={"Host": "evil.example:80"})[0], 403)
+        self.assertEqual(self.j("POST", "/api/trend", {"project": "sampleapp"}, headers={"Origin": "http://evil.example"})[0], 403)
+
+    def test_trend_at_the_cap_is_a_clear_error_and_nothing_leaves(self):
+        import model_api
+
+        def must_not_send(*a):
+            raise AssertionError("a request was sent")
+        job, ev = self.generate({"project": "sampleapp"}, "/api/stories/refresh")
+        shutil.rmtree(self.fx.store_root / "trends", ignore_errors=True)
+        spend = self.fx.config / "anthropic-spend.json"
+        kept = spend.read_text() if spend.exists() else None
+        self.app.fake, self.app._transport = False, (lambda: must_not_send)
+        try:
+            spend.write_text(json.dumps({"months": {model_api.month_of(NOW): {"usd": 19.999, "calls": 1}}}))
+            s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
+            self.assertEqual(s, 402)
+            self.assertIn("nothing was sent", o["error"])
+        finally:
+            self.app.fake = True
+            del self.app._transport
+            if kept is None:
+                spend.unlink()
+            else:
+                spend.write_text(kept)
+        self.assertFalse((self.fx.store_root / "trends" / "sampleapp.json").exists())
+
     # ── the agent (#135): the key is never returned ────────────────────────
 
     def test_the_agent_key_model_and_spend(self):
@@ -232,6 +303,7 @@ class WebCase(unittest.TestCase):
         self.assertEqual(o["models"], [{"id": "claude-sonnet-5-5", "name": "claude-sonnet-5-5", "in": 2.0, "out": 10.0}])
         self.assertEqual(set(o["spend"]), {"month", "usd", "calls", "cap_usd"})
         self.assertIn("Anthropic", o["sent_line"])
+        self.assertIn("Trend", o["sent_line"])
         s, c = self.j("POST", "/api/agent/check", {})                  # the key on file
         self.assertEqual((s, c["ok"]), (200, True))
         self.assertEqual(set(c["models"][0]), {"id", "name", "in", "out"})

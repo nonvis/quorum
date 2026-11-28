@@ -19,6 +19,7 @@ import type {
   TermExplained,
   TermList,
   TermLookup,
+  TrendView,
 } from './types';
 
 export class ApiError extends Error {
@@ -87,6 +88,9 @@ export const api = {
   explainTerm: (project: string, term: string) => call<TermExplained>('POST', '/terms/explain', { project, term }),
   removeTerm: (project: string, term: string) =>
     call<TermList>('DELETE', `/terms/${encodeURIComponent(project)}/${encodeURIComponent(term)}`),
+  // Trend (#140): the days are $0; Tell the week is one call, $0 again until a story changes.
+  trend: (project: string) => call<TrendView>('GET', `/trend?project=${encodeURIComponent(project)}`),
+  tellTrend: (project: string) => call<TrendView>('POST', '/trend', { project }),
   // Agent (#135): the key goes in (check, save) and never comes back: only its tail.
   agent: () => call<Agent>('GET', '/agent'),
   checkKey: (key?: string) => call<AgentCheck>('POST', '/agent/check', key ? { key } : {}),

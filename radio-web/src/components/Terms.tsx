@@ -122,14 +122,17 @@ function Inline({ text }: { text: string }) {
   );
 }
 
-/** An explanation to read: a lamp-coloured rule on the left, roomy text, two sentences a paragraph. */
-function Reading({ text }: { text: string | null | undefined }) {
+/** An explanation to read: a lamp-coloured rule on the left, roomy text, two sentences a paragraph (the
+ *  project's listed terms marked, when `marks` is given: Trend's overview). */
+export function Reading({ text, marks }: { text: string | null | undefined; marks?: TermMarks | null }) {
   const ps = paragraphs(text);
   if (ps.length === 0) return null;
   return (
     <div className="rounded-r-lg border-l-4 border-accent bg-accent-soft/30 px-5 py-4">
       {ps.map((p, i) => (
-        <p key={i} className={cn('max-w-prose text-[15px] leading-7', i > 0 && 'mt-3')}>{p}</p>
+        <p key={i} className={cn('max-w-prose text-[15px] leading-7', i > 0 && 'mt-3')}>
+          <Marked text={p} marks={marks} />
+        </p>
       ))}
     </div>
   );

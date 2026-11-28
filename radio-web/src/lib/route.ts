@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 
-/** The tabs (#131–#136): Listen · Story · Recap · Projects · Roles · Agent. */
+/** The tabs (#131–#136, #140): Listen · Story · Trend · Recap · Projects · Roles · Agent. */
 export type Route =
   | { view: 'listen'; id?: string }
   | { view: 'story' }
+  | { view: 'trend' }
   | { view: 'recap' }
   | { view: 'projects' }
   | { view: 'roles'; id?: string }
@@ -12,6 +13,7 @@ export type Route =
 export function parse(hash: string): Route {
   const [view, id] = hash.replace(/^#\/?/, '').split('/');
   if (view === 'story') return { view: 'story' };
+  if (view === 'trend') return { view: 'trend' };
   // `#/generate` was the Recap tab's old address; a bookmark still lands there.
   if (view === 'recap' || view === 'generate') return { view: 'recap' };
   if (view === 'projects') return { view: 'projects' };

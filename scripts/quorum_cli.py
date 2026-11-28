@@ -55,6 +55,9 @@ tooling that spends no model tokens:
   quorum terms lookup|list|add|remove <project> [<term>]
       A project's ids where its own notes define them, and Story's list of them
       (scripts/terms.py, run as a subprocess; $0).
+  quorum trend <project> [--tell]
+      The last 7 days on a project, told from the stories kept each day ($0);
+      --tell tells the week in one call (scripts/trend.py, run as a subprocess).
   quorum web start|stop|status|logs|dev
       Radio Studio, the React front over a 127.0.0.1 API (scripts/web_ctl.py).
   quorum overnight <project> | list | score [project]
@@ -76,6 +79,7 @@ SPEND_SCRIPT = REPO / "scripts" / "spend_readout.py"
 RADIO_SCRIPT = REPO / "scripts" / "radio.py"
 STORY_SCRIPT = REPO / "scripts" / "story.py"
 TERMS_SCRIPT = REPO / "scripts" / "terms.py"
+TREND_SCRIPT = REPO / "scripts" / "trend.py"
 
 RETIRED = {"ask", "converse", "knower", "init", "search", "agent", "vault",
            "brainstorm", "autopilot", "run", "status"}
@@ -137,6 +141,10 @@ USAGE = """usage: quorum <command> [options]
                   a project's ids (P3, D17, Notes/34 …) where that project's notes
                   define them: the name given there, the note and line, the
                   passage, the newest uses; the list Story marks ($0)
+  trend <project> [--tell] [--fake] [--json]
+                  the last 7 days (KST) on a project from the stories kept each
+                  day: sessions, decisions, what came out, gaps said ($0);
+                  --tell tells the week in ONE call, kept until a story changes
   web start [--fake] | stop | status | logs [-f] | dev | build
                   Radio Studio on http://127.0.0.1:4747: Story, Recap, Projects,
                   Roles, Agent (the key, the model, this month's spend)
@@ -935,6 +943,11 @@ def cmd_terms(args):
     return subprocess.call([sys.executable, str(TERMS_SCRIPT)] + list(args))
 
 
+def cmd_trend(args):
+    """Trend runs in its own process like story: the core never imports it."""
+    return subprocess.call([sys.executable, str(TREND_SCRIPT)] + list(args))
+
+
 def cmd_web(args):
     """Radio Studio's start/stop (QR-23), in its own process like radio."""
     return subprocess.call([sys.executable, str(REPO / "scripts" / "web_ctl.py")] + list(args))
@@ -991,6 +1004,8 @@ def main(argv):
         return cmd_story(rest)
     if sub == "terms":
         return cmd_terms(rest)
+    if sub == "trend":
+        return cmd_trend(rest)
     if sub == "web":
         return cmd_web(rest)
     if sub == "study":

@@ -1,4 +1,4 @@
-import { AudioLines, BookOpen, Bot, FolderKanban, Headphones, Moon, Radio, Sun, Users } from 'lucide-react';
+import { AudioLines, BookOpen, Bot, FolderKanban, Headphones, Moon, Radio, Sun, TrendingUp, Users } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { running, useGeneration } from '@/lib/generation';
@@ -15,6 +15,7 @@ import { OnAir } from './bits';
 const NAV = [
   { view: 'listen', label: 'Listen', icon: Headphones },
   { view: 'story', label: 'Story', icon: BookOpen },
+  { view: 'trend', label: 'Trend', icon: TrendingUp },
   { view: 'recap', label: 'Recap', icon: AudioLines },
   { view: 'projects', label: 'Projects', icon: FolderKanban },
   { view: 'roles', label: 'Roles', icon: Users },

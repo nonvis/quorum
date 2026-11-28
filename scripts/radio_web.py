@@ -7,8 +7,9 @@ and the built React app (radio-web/dist).
 Episodes come from the per-host store (radio_store), projects from the vault
 (radio_projects), stories from scripts/story.py (#133), a project's terms from
 scripts/terms.py (#139: looked up $0, listed in the store, explained in one
-short call), the key, model and spend from scripts/model_api.py (#131, #135; the key
-is never returned). A recap runs
+short call), a project's last 7 days from scripts/trend.py (#140: the days $0, the
+week told in one synchronous call), the key, model and spend from scripts/model_api.py
+(#131, #135; the key is never returned). A recap runs
 `radio.py <project> --events` and a story refresh `story.py refresh <project>
 --events` as a child process, one job at a time; their JSON lines are relayed
 over SSE. Started and stopped by `quorum web start|stop` (scripts/web_ctl.py);
@@ -40,6 +41,7 @@ import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
 import story  # noqa: E402
 import terms  # noqa: E402
+import trend  # noqa: E402
 
 DIST = REPO / "radio-web" / "dist"
 DEFAULT_PORT = 4747
@@ -49,7 +51,8 @@ JOB_KEEP = 50
 SENT_LINE = ("Story and Recap send these to Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
              "used with their short arguments and the first 200 characters of each tool's output, subagents' reports, "
              "and the lines added to the vault notes a session wrote. A term's Simple / More detail sends the passage "
-             "that defines it and the lines of up to three notes that use it. Source code and whole files are not sent.")
+             "that defines it and the lines of up to three notes that use it. Trend's Tell the week sends the week's kept "
+             "stories: their big pictures, decisions, note titles and open items. Source code and whole files are not sent.")
 
 
 class HttpError(Exception):
@@ -295,6 +298,27 @@ class App:
         except KeyError:
             raise HttpError(404, "%s is not on %s's terms" % (term, pid))
 
+    # ── trend (#140): the last 7 days ($0), the week told in one call ─────
+    def trend(self, pid):
+        projects = self._active(pid)
+        return trend.trend_view(pid, projects, self.vault, store_root=self.store.root, now=self.now(), roots=self.roots,
+                                home=self.env.get("HOME"))
+
+    def trend_tell(self, body):
+        """One call, synchronous (the server is threaded); $0 when no story changed since the last telling."""
+        pid = body.get("project")
+        projects = self._active(pid)
+        try:
+            return trend.tell_trend(pid, projects, self.vault, store_root=self.store.root, now=self.now(), roots=self.roots,
+                                    home=self.env.get("HOME"), transport=self._transport(),
+                                    fake=True if self.fake else None)
+        except trend.NothingToTell as e:
+            raise HttpError(400, str(e))
+        except model_api.CapReached as e:
+            raise HttpError(402, str(e))
+        except model_api.ModelError as e:
+            raise HttpError(502, model_api._scrub(e))
+
     # ── the agent (#135): key, model, spend; the key never leaves ─────────────
     def _transport(self):
         return model_api.fake_transport if self.fake else None
@@ -492,6 +516,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(202, {"job": a.refresh(self._json_body()).id})
         if parts[:1] == ["terms"]:
             return self._terms(parts[1:], m, q)
+        if parts == ["trend"] and m == "GET":
+            return self._send(200, a.trend((q.get("project") or [None])[0]))
+        if parts == ["trend"] and m == "POST":
+            return self._send(200, a.trend_tell(self._json_body()))
         if parts == ["agent"] and m == "GET":
             return self._send(200, a.agent())
         if parts == ["agent"] and m == "PUT":

@@ -97,6 +97,12 @@ class QuorumCliCase(unittest.TestCase):
         self.assertIn("story <project>", p.stderr)
         self.assertNotIn("brainstorm <project>", p.stderr)
 
+    def test_trend_runs_trend_py(self):
+        p = self.run_cli(["trend", "--help"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("quorum trend <project>", p.stderr)
+        self.assertIn("trend <project> [--tell]", self.run_cli(["--help"]).stderr)
+
     def test_study_is_removed_naming_the_decision(self):
         p = self.run_cli(["study", "list"])
         self.assertEqual(p.returncode, 2)

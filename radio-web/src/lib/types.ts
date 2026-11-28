@@ -373,3 +373,54 @@ export interface TermExplained {
   model?: string | null;
   explained_at?: string | null;
 }
+
+// ── Trend (#140): the last 7 days of a project, from the stories kept each day ────────────────────────
+
+/** One KST day of the timeline, as code reads that day's kept stories ($0). A day with none is a gap. */
+export interface TrendDay {
+  /** YYYY-MM-DD (KST). */
+  day: string;
+  sessions: number;
+  decisions_you: number;
+  decisions_claude: number;
+  outputs: { notes: number; commits: number; pushes: number; servers: number };
+  big_pictures: string[];
+  open: string[];
+  has_story: boolean;
+}
+
+export interface TrendThread {
+  title: string;
+  text: string;
+  days: string[];
+}
+
+/** The week as one call told it, kept until a story changes. */
+export interface Trend {
+  overview: string;
+  threads: TrendThread[];
+  built_on: { text: string; days: string[] }[];
+  finished: string[];
+  /** `since`: the day it was first open, or null when that day is not in the window. */
+  still_open: { text: string; since: string | null }[];
+  heading: string;
+  told_at: string;
+  model?: string | null;
+  cost_usd: number;
+  window: { from: string; to: string };
+  days_told: string[];
+}
+
+export interface TrendView {
+  project: string;
+  name: string;
+  /** The last 7 days, oldest first, today last. */
+  days: TrendDay[];
+  trend: Trend | null;
+  /** A story changed since the trend was told (or the window moved on). */
+  stale: boolean;
+  /** What this request cost: $0 for a read and for a press with nothing new. */
+  cost_usd: number;
+  /** A press only: the kept trend came back (no call). */
+  cached?: boolean;
+}

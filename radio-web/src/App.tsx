@@ -12,6 +12,7 @@ import { ProjectsView } from '@/views/ProjectsView';
 import { RecapView } from '@/views/RecapView';
 import { RolesView } from '@/views/RolesView';
 import { StoryView } from '@/views/StoryView';
+import { TrendView } from '@/views/TrendView';
 
 export function App() {
   const route = useRoute();
@@ -24,6 +25,7 @@ export function App() {
       <TopBar route={route} theme={theme} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />
       {route.view === 'listen' && <ListenView id={route.id} />}
       {route.view === 'story' && <StoryView />}
+      {route.view === 'trend' && <TrendView />}
       {route.view === 'recap' && <RecapView />}
       {route.view === 'projects' && <ProjectsView />}
       {route.view === 'roles' && <RolesView id={route.id} />}
