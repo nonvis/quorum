@@ -583,5 +583,89 @@ class CheckCase(Base):
         self.assertIn("commit Sidebar 13: the gate moves first", p.stdout)
 
 
+class SubagentCase(Base):
+    """A subagent's writes are its parent session's (membership, what came out, the note deltas); its words never
+    leave the Mac."""
+    SECRETS = ("SUBAGENT-PROMPT-SECRET", "SUBAGENT-REPLY-SECRET", "SUBAGENT-RESULT-SECRET", "SUBAGENT-CONTENT-SECRET",
+               "SUBAGENT-THOUGHT-SECRET")
+
+    def parent_and_sub(self):
+        fx = self.fx
+        t = fx.session(fx.vault, "7a7a7a7a-0000-0000-0000-000000000007")      # a vault session that writes nothing itself
+        t.prompt("have a subagent write the design note", ts(1))
+        aid = t.tool("Agent", {"description": "write the design", "subagent_type": "doer", "prompt": "do it"}, ts(1, 1))
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-a1b2c3d4.jsonl", fx.vault)
+        sub.add({"type": "user", "timestamp": ts(1, 2), "isSidechain": True,
+                 "message": {"role": "user", "content": "SUBAGENT-PROMPT-SECRET: write the design"}})
+        sub.say("SUBAGENT-REPLY-SECRET writing it now", ts(1, 3))
+        sub.add({"type": "assistant", "timestamp": ts(1, 3, 30), "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "SUBAGENT-THOUGHT-SECRET"}]}})
+        n = fx.note("01_Projects/Sidebar/64 - Sub Design.md", "---\nsummary: \"the sub's design\"\n---\n# D\n\nSUB-NOTE-LINE\n")
+        wid = sub.tool("Write", {"file_path": str(n), "content": "SUBAGENT-CONTENT-SECRET"}, ts(1, 4))
+        sub.result(wid, "SUBAGENT-RESULT-SECRET file written", ts(1, 5))
+        cid = sub.tool("Bash", {"command": 'git commit -q -m "Sub design note" && git log --oneline -1'}, ts(1, 6))
+        sub.result(cid, "beef123 Sub design note", ts(1, 7))
+        pid = sub.tool("Bash", {"command": "git push -q origin main"}, ts(1, 8))
+        sub.result(pid, "", ts(1, 9))
+        t.result(aid, "REPORT-FROM-THE-SUB: wrote the design note and committed it", ts(1, 10))
+        pid = t.tool("Bash", {"command": "git push -q origin main"}, ts(1, 11))        # the parent pushes too: one push
+        t.result(pid, "", ts(1, 12))
+        return t, sub
+
+    def test_a_subagents_note_puts_its_parent_under_the_project_and_its_lines_in_the_prompt(self):
+        t, sub = self.parent_and_sub()
+        self.assertEqual([x["id"][:8] for x in self.fx.sessions("sidebar")], ["7a7a7a7a"])
+        self.assertEqual(self.fx.sessions("quorum"), [])
+        cache = json.loads((self.fx.store_root / "stories" / ".scan.json").read_text())["files"]
+        self.assertEqual(cache[str(sub.path)]["offset"], sub.path.stat().st_size)    # the scan cache covers it
+        rec = Recording({"big_picture": "bp"})
+        r = self.fx.refresh("sidebar", rec)
+        self.assertEqual(r["sessions"][0]["calls"], 1)
+        [prompt] = rec.prompts
+        self.assertIn("SUB-NOTE-LINE", prompt)                               # the note's added lines
+        self.assertIn("<<<note ref 01_Projects/Sidebar/64 - Sub Design.md", prompt)
+        self.assertIn("REPORT-FROM-THE-SUB", prompt)                         # its report, in the parent's transcript
+        self.assertIn("ref commit:beef123", prompt)
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, prompt)
+        out = [(o["kind"], o["text"], o["ref"]) for o in self.fx.view("sidebar")["sessions"][0]["story"]["outputs"]]
+        self.assertIn(("note", "the sub's design", "01_Projects/Sidebar/64 - Sub Design.md"), out)
+        self.assertIn(("commit", "Sub design note", "beef123"), out)
+        self.assertEqual([o for o in out if o[0] == "push"], [("push", "pushed vault", "origin/main")])
+
+    def test_no_new_subagent_bytes_no_call_and_a_subagent_only_write_marks_the_parent_pending(self):
+        t, sub = self.parent_and_sub()
+        self.fx.refresh("sidebar", Recording({"big_picture": "bp"}))
+        [s] = self.fx.view("sidebar")["sessions"]
+        self.assertEqual(s["pending"], 0)
+        r = self.fx.refresh("sidebar", never)                                 # nothing new anywhere: no call
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 0))
+        sub.say("SUBAGENT-REPLY-SECRET more words, no write", ts(2))         # new bytes, nothing written: still no call
+        self.assertGreater(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+        r = self.fx.refresh("sidebar", never)
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 0))
+        self.assertEqual(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+        size = t.path.stat().st_size
+        n = self.fx.note("01_Projects/Sidebar/65 - Later.md", "---\nsummary: \"later\"\n---\nLATER-LINE\n")
+        sub.tool("Edit", {"file_path": str(n)}, ts(2, 5))                     # only the subagent writes
+        self.assertEqual(t.path.stat().st_size, size)
+        self.assertGreater(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sidebar", rec)
+        self.assertEqual(len(rec.prompts), 1)
+        self.assertIn("LATER-LINE", rec.prompts[0])
+        self.assertNotIn("SUB-NOTE-LINE", rec.prompts[0])                     # only what is new since the last check
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, rec.prompts[0])
+        self.assertEqual(self.fx.view("sidebar")["sessions"][0]["pending"], 0)
+
+    def test_a_working_subagent_keeps_a_quiet_parent_live(self):
+        t, sub = self.parent_and_sub()
+        os.utime(t.path, (NOW.timestamp() - 1800,) * 2)                       # the parent quiet for 30 minutes
+        self.assertTrue(self.fx.sessions("sidebar")[0]["live"])               # its subagent wrote 2 minutes ago
+        os.utime(sub.path, (NOW.timestamp() - 1800,) * 2)
+        self.assertFalse(self.fx.sessions("sidebar")[0]["live"])
+
+
 if __name__ == "__main__":
     unittest.main()

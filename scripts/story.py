@@ -11,7 +11,11 @@ A session is a main transcript ~/.claude/projects/*/<id>.jsonl (not subagents/) 
 (KST midnight → now), not run from ~/.cache/quorum. It belongs to a project when its cwd is inside
 one of the project's repos (a worktree counts as its repo), or today it wrote (Write / Edit /
 NotebookEdit, or `git add`) under the project's repos or vault folders. A vault session that
-touched two projects shows under both: one story.
+touched two projects shows under both: one story. What its subagents (<id>/subagents/*.jsonl) wrote
+counts as its own: the paths they wrote (membership, the note deltas), their commits and pushes (what
+came out); they are scanned from a byte offset of their own, and never is a subagent's prompt, reply or
+tool output sent (its report, in the parent's transcript, is). A session is live when it or one of its
+subagents was written to in the last 10 minutes.
 
 The story has three parts: the big picture (+ what it is doing now), the decisions (who decided:
 Sang, quoted from his own prompt, or Claude on its own) and what came out. What came out is found
@@ -202,8 +206,54 @@ def _scan_file(path, e, midnight, vault):
     return e
 
 
+def subagent_files(main_path, cutoff=None):
+    """A main session's subagent transcripts, <dir>/<id>/subagents/*.jsonl (written since `cutoff`, a timestamp)."""
+    d = Path(main_path).with_suffix("") / "subagents"
+    if not d.is_dir():
+        return []
+    out = []
+    for g in sorted(d.glob("*.jsonl")):
+        try:
+            if cutoff is None or g.stat().st_mtime >= cutoff:
+                out.append(g)
+        except OSError:
+            continue
+    return out
+
+
+def _scan_sub(path, e, midnight):
+    """A subagent file's bytes after e["offset"] (complete lines only): only the paths it wrote today and its last
+    record's time. Nothing it said is kept: a subagent's writes are its parent's, its words are not."""
+    with open(path, "rb") as f:
+        f.seek(e["offset"])
+        data = f.read()
+    cut = data.rfind(b"\n") + 1
+    writes = set(e["writes"])
+    for line in data[:cut].split(b"\n")[:-1] if cut else []:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if not e["cwd"] and r.get("cwd"):
+            e["cwd"] = r["cwd"]
+        ts = r.get("timestamp") or ""
+        if not ts or ts[:19] < midnight:
+            continue
+        e["last"] = ts
+        if r.get("type") == "assistant":
+            for b in (r.get("message") or {}).get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    writes.update(written_paths(b, r.get("cwd") or e["cwd"]))
+    e["offset"] += cut
+    e["writes"] = sorted(writes)
+    return e
+
+
 class Sessions:
-    """Today's main transcripts and their meta, cached per (path, size, mtime) in <stories>/.scan.json."""
+    """Today's main transcripts and their meta, cached per (path, size, mtime) in <stories>/.scan.json; each main
+    file's subagent files are cached the same way, and what they wrote counts as the parent's."""
 
     def __init__(self, store_root=None, home=None, now=None, vault=None):
         self.dir = stories_dir(store_root)
@@ -252,10 +302,40 @@ class Sessions:
                     dirty = True
                 if e["start"] is None or (e["cwd"] and _inside(_real(e["cwd"]), skip)):
                     continue
-                out.append(dict(e, id=f.stem, path=key, live=self.now.timestamp() - stt.st_mtime < LIVE_SECONDS))
+                subs, sub_dirty = self._subs(f, cutoff)
+                dirty = dirty or sub_dirty
+                newest = max([stt.st_mtime] + [x["mtime"] for x in subs.values()])
+                last = max([e["last"] or ""] + [x["last"] or "" for x in subs.values()]) or None
+                out.append(dict(e, id=f.stem, path=key, last=last, own_writes=e["writes"],
+                                writes=sorted(set(e["writes"]).union(*[x["writes"] for x in subs.values()])),
+                                subs={k: x["size"] for k, x in subs.items()},
+                                live=self.now.timestamp() - newest < LIVE_SECONDS))
         if dirty:
             self.save()
         return out
+
+    def _subs(self, main, cutoff):
+        """{path: cached entry} of the main file's subagent files written today, each scanned only past its offset."""
+        out, dirty = {}, False
+        for g in subagent_files(main, cutoff):
+            try:
+                stt = g.stat()
+            except OSError:
+                continue
+            key = str(g)
+            e = self.cache.get(key)
+            if not e or e.get("size", 0) > stt.st_size:
+                e = {"sub": True, "size": 0, "mtime": 0, "offset": 0, "last": None, "cwd": None, "writes": []}
+            if e["size"] != stt.st_size or e["mtime"] != stt.st_mtime:
+                try:
+                    _scan_sub(g, e, self.midnight)
+                except OSError:
+                    continue
+                e["size"], e["mtime"] = stt.st_size, stt.st_mtime
+                self.cache[key] = e
+                dirty = True
+            out[key] = e
+        return out, dirty
 
     def save(self):
         try:
@@ -552,6 +632,45 @@ def _watch(b, cwd):
     return None
 
 
+def read_sub_span(path, offset, size, tools, midnight):
+    """What a subagent's bytes in [offset, size) did (complete lines, records from today): the paths it wrote
+    [(path, ts)] and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
+    tool output of a subagent is ever sent (its report reaches the parent's transcript, and is read there).
+    `tools` (its pending git tool_use ids) is updated in place. Returns {end, writes, outputs}."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        data = f.read(max(0, size - offset))
+    cut = data.rfind(b"\n") + 1
+    writes, outputs = [], []
+    for raw in data[:cut].split(b"\n")[:-1] if cut else []:
+        try:
+            r = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        ts = r.get("timestamp") or ""
+        if not ts or ts[:19] < midnight:
+            continue
+        c = (r.get("message") or {}).get("content")
+        if r.get("type") == "assistant" and isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    writes += [(w, ts) for w in written_paths(b, r.get("cwd"))]
+                    info = _watch(b, r.get("cwd"))
+                    if info and info["kind"] == "bash" and info["acts"]:
+                        tools[b["id"]] = dict(info, server=None, cmd=None)
+                        while len(tools) > 300:
+                            tools.pop(next(iter(tools)))
+        elif r.get("type") == "user" and isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    info = tools.pop(b.get("tool_use_id"), None)
+                    if info:
+                        outputs += _outputs_from_result(info, _result_text(b), bool(b.get("is_error")), ts)
+    return {"end": offset + cut, "writes": writes, "outputs": outputs}
+
+
 PUSHED = re.compile(r"^\s*[+*!= -]?\s*(?:[0-9a-f]{4,}\.\.\.?[0-9a-f]{4,}|\[new branch\]|\[new tag\])\s+\S+\s+->\s+(\S+)", re.M)
 ADDRESS = re.compile(r"https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|[\w.-]+):\d{2,5}")
 
@@ -726,7 +845,7 @@ def empty_story():
 
 def new_state(day, offset):
     return {"v": 1, "day": day, "offset": int(offset or 0), "line_start": None, "uuid": None, "line_sha": None,
-            "story": empty_story(), "notes": {}, "pending_notes": [], "tools": {}, "base_rev": None,
+            "story": empty_story(), "notes": {}, "pending_notes": [], "tools": {}, "subs": {}, "base_rev": None,
             "checks": [], "checked_at": None, "last_check_usd": None}
 
 
@@ -958,7 +1077,24 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
            "rebuilt": rebuilt}
     tools = dict(st.get("tools") or {})
     items = read_span(path, st["offset"], size, tools, vault, home)
-    if not items and not st["pending_notes"]:
+    # Its subagents' new bytes: what they wrote counts as the session's (never what they said).
+    midnight = _iso(radio.today_kst(now))[:19]
+    subs = st.setdefault("subs", {})
+    sub_writes, sub_outputs, sub_seen = [], [], {}
+    for g in subagent_files(path, radio.today_kst(now).timestamp()):
+        cur = subs.get(g.name) or {}
+        gsize = g.stat().st_size
+        off = int(cur.get("offset") or 0)
+        off = off if off <= gsize else 0          # a shorter file starts over
+        if off == gsize:
+            continue
+        gtools = dict(cur.get("tools") or {})
+        r = read_sub_span(g, off, gsize, gtools, midnight)
+        sub_writes += r["writes"]
+        sub_outputs += r["outputs"]
+        sub_seen[g.name] = {"offset": r["end"], "tools": gtools}
+    if not items and not st["pending_notes"] and not sub_writes and not sub_outputs:
+        subs.update(sub_seen)
         save_state(sp, st)
         return res
     if not st.get("base_rev"):
@@ -973,18 +1109,18 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
             for x in it["tpop"]:
                 cur_tools.pop(x, None)
         idx = run
+        last_part = k == len(chunks) - 1          # the subagents' writes land with the last part
+        written = [(w, it.get("ts")) for it in ch for w in it["writes"]] + (sub_writes if last_part else [])
         notes = set(st["pending_notes"])
-        for it in ch:
-            for w in it["writes"]:
-                rw = _real(w)
-                if _inside(rw, vault) and rw.endswith(".md"):
-                    notes.add(rw[len(vault) + 1:])
+        for w, _ts in written:
+            rw = _real(w)
+            if _inside(rw, vault) and rw.endswith(".md"):
+                notes.add(rw[len(vault) + 1:])
         deltas = note_deltas(vault, st, notes)
-        found = [o for it in ch for o in it["outputs"]]
+        found = [o for it in ch for o in it["outputs"]] + (sub_outputs if last_part else [])
         when = {}
-        for it in ch:
-            for w in it["writes"]:
-                when[_real(w)] = it.get("ts")
+        for w, ts_ in sorted(written, key=lambda x: x[1] or ""):
+            when[_real(w)] = ts_
         found += [{"kind": "note", "text": note_line(d["created"], d["summary"], d["rel"]), "ref": d["rel"], "key": d["rel"],
                    "created": d["created"],
                    "at": when.get(os.path.join(vault, d["rel"])) or next((it["ts"] for it in reversed(ch) if it.get("ts")), None)}
@@ -1015,6 +1151,8 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
             last = ch[-1]
             st.update(offset=last["end"], line_start=last["start"], uuid=last.get("uuid"), line_sha=last["sha"])
         st["tools"] = dict(cur_tools)
+        if last_part:
+            subs.update(sub_seen)
         st["checks"].append({"at": _iso(now), "run": run, "from": ch[0]["start"] if ch else st["offset"], "to": st["offset"],
                              "cost_usd": round(cost, 6), "added": {"decisions": n_dec, "outputs": n_out},
                              "tokens": tokens})
@@ -1101,12 +1239,17 @@ def session_view(s, st, detail=False, vault=None):
                              for o in shown_outputs(st, vault)],
                  "open": list(st["story"]["open"])}
     offset = st["offset"] if st else (s["start"] or 0)
+    seen = (st or {}).get("subs") or {}
+    sub_pending = 0
+    for g, gsize in (s.get("subs") or {}).items():          # a subagent's bytes not checked yet count too
+        off = int((seen.get(os.path.basename(g)) or {}).get("offset") or 0)
+        sub_pending += gsize - off if gsize >= off else gsize
     return {"id": s["id"], "short": s["id"][:8], "started": s.get("started"), "last": s.get("last"),
             "live": bool(s.get("live")), "first_prompt": s.get("prompt"), "cwd": s.get("cwd"),
             "checked_at": st.get("checked_at") if st else None,
             "last_check_usd": (st.get("last_check_usd", st["checks"][-1]["cost_usd"] if st["checks"] else 0.0)
                                if st and st.get("checked_at") else None),
-            "pending": max(0, s["size"] - offset), "story": story}
+            "pending": max(0, s["size"] - offset) + sub_pending, "story": story}
 
 
 def project_story(pid, projects, vault, store_root=None, now=None, roots=None, home=None, detail=False):

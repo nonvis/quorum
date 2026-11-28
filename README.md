@@ -278,6 +278,15 @@ sessions, for an owner who wants the high-level view, not the code.
   worktree counts as its repo), or today it wrote a file (Write / Edit /
   NotebookEdit, or `git add`) under the project's repos or vault folders. A vault
   session that touched two projects shows under both: one story.
+- **Its subagents' writes are its own.** A session's subagent transcripts
+  (`<id>/subagents/*.jsonl`) are scanned, from a byte offset of their own and in
+  the same per-file cache, for what they wrote: the paths (so a session whose
+  subagent wrote under a project belongs to it, and those notes' added lines go
+  into the check), their commits and pushes (listed under the parent, one item
+  per commit, push repo or note). A subagent's prompts, replies and tool output
+  are never sent; its report, in the parent's transcript, is. A session is live
+  while it or one of its subagents was written to in the last 10 minutes, and a
+  subagent's unread bytes count as the session's pending part.
 - **Three parts**: the **big picture** (two or three plain sentences, and what it
   is doing now when it is live), the **decisions** (who decided: the owner,
   quoted verbatim from his prompt — a quote not found there is dropped — or
