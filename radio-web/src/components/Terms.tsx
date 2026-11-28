@@ -1,15 +1,16 @@
 import { Fragment, useState, type FormEvent } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { BookText, Check, LoaderCircle, Plus, Search, Trash, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import {
-  KIND_LABEL, explainCost, markTerms, nameText, passageText, whereText,
+  KIND_LABEL, explainCost, inlineParts, markTerms, nameText, paragraphs, passageRows, whereText,
 } from '@/lib/terms';
 import type { Term, TermExplained, TermList, TermLookup, TermMention } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogHeader } from '@/components/ui/dialog';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
@@ -127,12 +128,12 @@ function Explanation({ term, ex }: { term: string; ex: TermExplain }) {
   const st = ex.get(term);
   if (st.error) return <p className="mt-2 text-sm text-danger">{st.error}</p>;
   if (!st.show) return null;
-  if (!st.result) return <div className="mt-2 h-10 animate-pulse rounded-lg bg-muted" />;
+  if (!st.result) return <div className="mt-3 h-16 animate-pulse rounded-lg bg-muted" />;
   const r = st.result;
   return (
-    <div className="mt-2 rounded-lg bg-accent-soft/40 px-3 py-2">
-      <p className="text-sm leading-relaxed">{st.show === 'simple' ? r.simple : r.detailed}</p>
-      <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-muted-fg">
+    <div className="mt-3">
+      <Reading text={st.show === 'simple' ? r.simple : r.detailed} />
+      <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-muted-fg">
         <span className="tabular-nums">{explainCost(r)}</span>
         {st.show === 'detailed' && r.related.length > 0 && <span>· related: {r.related.join(', ')}</span>}
       </div>
@@ -142,11 +143,59 @@ function Explanation({ term, ex }: { term: string; ex: TermExplain }) {
 
 // ── the parts of a card ───────────────────────────────────────────────────────────────────────────────
 
-function Passage({ text }: { text: string }) {
-  if (!text) return null;
+const SECTION = 'text-[11px] font-semibold uppercase tracking-wider text-muted-fg';
+
+/** Note text with its **bold** and `code` shown as such. */
+function Inline({ text }: { text: string }) {
   return (
-    <div className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap rounded-lg border bg-card px-3 py-2 text-xs leading-relaxed">
-      {passageText(text)}
+    <>
+      {inlineParts(text).map((p, i) =>
+        p.kind === 'bold' ? (
+          <strong key={i} className="font-semibold text-fg">{p.text}</strong>
+        ) : p.kind === 'code' ? (
+          <code key={i} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]">{p.text}</code>
+        ) : (
+          <Fragment key={i}>{p.text}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
+/** An explanation to read: a lamp-coloured rule on the left, roomy text, two sentences a paragraph. */
+function Reading({ text }: { text: string | null | undefined }) {
+  const ps = paragraphs(text);
+  if (ps.length === 0) return null;
+  return (
+    <div className="rounded-r-lg border-l-4 border-accent bg-accent-soft/30 px-5 py-4">
+      {ps.map((p, i) => (
+        <p key={i} className={cn('max-w-prose text-[15px] leading-7', i > 0 && 'mt-3')}>{p}</p>
+      ))}
+    </div>
+  );
+}
+
+/** The defining passage as labelled rows (Phase, What, Done when …): the first two, the rest on a press. */
+function Passage({ text }: { text: string }) {
+  const rows = passageRows(text);
+  const [all, setAll] = useState(false);
+  if (rows.length === 0) return null;
+  const shown = all ? rows : rows.slice(0, 2);
+  return (
+    <div className="mt-3">
+      <dl className="divide-y overflow-hidden rounded-lg border">
+        {shown.map((r, i) => (
+          <div key={i} className="px-4 py-3">
+            {r.label && <dt className={SECTION}>{r.label}</dt>}
+            <dd className={cn('text-sm leading-6', r.label && 'mt-1')}><Inline text={r.value} /></dd>
+          </div>
+        ))}
+      </dl>
+      {rows.length > 2 && (
+        <button type="button" onClick={() => setAll(!all)} className="mt-2 text-xs font-medium text-accent hover:underline">
+          {all ? 'Show less' : `Show all ${rows.length} rows`}
+        </button>
+      )}
     </div>
   );
 }
@@ -154,20 +203,20 @@ function Passage({ text }: { text: string }) {
 function Mentions({ list, found }: { list: TermMention[]; found: boolean }) {
   if (list.length === 0) return null;
   return (
-    <div className="mt-3">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
-        {found ? 'Used in (newest first)' : 'The notes that use it most'}
-      </div>
-      <ul className="mt-1 space-y-1">
+    <section>
+      <h3 className={SECTION}>{found ? 'Used in (newest first)' : 'The notes that use it most'}</h3>
+      <ul className="mt-3 space-y-2">
         {list.map((m) => (
-          <li key={`${m.path}:${m.line}`} className="text-xs leading-snug">
-            <span className="font-medium">{m.title}</span>
-            <span className="text-muted-fg"> ({m.ref}) · line {m.line}</span>
-            <p className="line-clamp-2 text-muted-fg">{passageText(m.text)}</p>
+          <li key={`${m.path}:${m.line}`} className="rounded-lg bg-muted/40 px-4 py-3">
+            <div className="text-sm font-medium">
+              {m.title}
+              <span className="font-normal text-muted-fg"> · {m.ref} · line {m.line}</span>
+            </div>
+            <p className="mt-1 line-clamp-2 text-sm leading-6 text-muted-fg"><Inline text={m.text} /></p>
           </li>
         ))}
       </ul>
-    </div>
+    </section>
   );
 }
 
@@ -281,15 +330,17 @@ export function TermsPanel({
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}
 
       {open && found && (
-        <div className="mt-3 rounded-lg border bg-muted/30 p-3">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <code className="font-mono text-sm font-semibold">{found.term}</code>
-            <span className={cn('text-sm', found.found ? 'font-medium' : 'text-muted-fg')}>
-              {nameText(found, found.project_name)}
-            </span>
+        <div className="mt-4 space-y-4 rounded-xl border bg-muted/20 p-5">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 shrink-0 rounded-md bg-accent/15 px-2 py-1 font-mono text-sm font-semibold text-accent">{found.term}</span>
+            <div className="min-w-0">
+              <div className={cn('text-lg leading-tight', found.found ? 'font-semibold' : 'text-muted-fg')}>
+                {nameText(found, found.project_name)}
+              </div>
+              <div className="mt-1"><Defined t={found} /></div>
+            </div>
           </div>
-          <Defined t={found} />
-          <Passage text={found.passage} />
+          {found.found && found.passage && <Passage text={found.passage} />}
           <Mentions list={found.mentions} found={found.found} />
           {!found.found && found.mentions.length === 0 && (
             <p className="mt-1 text-xs text-muted-fg">No note of {found.project_name}’s uses it either.</p>
@@ -366,33 +417,98 @@ export function TermCard({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const [which, setWhich] = useState<Which>('simple');
+  const st = term ? ex.get(term) : {};
+  const simple = st.result?.simple ?? entry?.simple ?? null;
+  const detailed = st.result?.detailed ?? entry?.detailed ?? null;
+  const explained = !!(simple || detailed);
+  const cost = st.result
+    ? explainCost(st.result)
+    : entry?.cost_usd != null ? `explained once · $${entry.cost_usd.toFixed(4)} · kept until the note changes` : null;
+  const where = entry ? definedText(entry) : null;
+  const close = () => {
+    setWhich('simple');
+    onClose();
+  };
   return (
-    <Dialog open={!!term} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-xl">
+    <Dialog open={!!term} onOpenChange={(o) => !o && close()}>
+      <DialogContent className="max-w-2xl gap-0 p-0">
         {term && (
           <>
-            <DialogHeader
-              title={entry && entry.found ? `${term} — ${nameText(entry, name)}` : term}
-              description={entry ? (definedText(entry) ?? `Not defined in ${name}’s notes.`) : `Not on ${name}’s terms.`}
-            />
-            {entry && (
-              <div className="-mt-2 min-w-0">
-                <Passage text={entry.passage} />
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  <ExplainButtons term={term} ex={ex} className="-ml-2" />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      void removeTerm(qc, project, term, ex);
-                      onClose();
-                    }}
-                  >
-                    <Trash /> Remove
-                  </Button>
+            <div className="border-b px-6 pb-5 pr-14 pt-6">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 shrink-0 rounded-md bg-accent/15 px-2 py-1 font-mono text-sm font-semibold text-accent">{term}</span>
+                <div className="min-w-0">
+                  <DialogPrimitive.Title className="text-xl font-semibold leading-tight">
+                    {entry ? nameText(entry, name) : term}
+                  </DialogPrimitive.Title>
+                  <DialogPrimitive.Description className="mt-1.5 text-xs text-muted-fg">
+                    {name}{entry ? ` · ${where ?? `not defined in ${name}’s notes`}` : ` · not on ${name}’s terms`}
+                  </DialogPrimitive.Description>
                 </div>
-                <Explanation term={term} ex={ex} />
+              </div>
+            </div>
+            {entry && (
+              <div className="space-y-7 px-6 py-6">
+                <section>
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className={SECTION}>What it means</h3>
+                    {explained && (
+                      <div className="flex rounded-full bg-muted p-0.5 text-xs font-medium" role="tablist">
+                        {(['simple', 'detailed'] as const).map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            role="tab"
+                            aria-selected={which === w}
+                            onClick={() => setWhich(w)}
+                            className={cn('rounded-full px-3 py-1 transition-colors', which === w ? 'bg-card text-fg shadow-sm' : 'text-muted-fg hover:text-fg')}
+                          >
+                            {w === 'simple' ? 'Simple' : 'More detail'}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {explained ? (
+                    <div className="mt-3">
+                      <Reading text={which === 'simple' ? simple : detailed} />
+                      {cost && <div className="mt-1.5 text-[11px] tabular-nums text-muted-fg">{cost}</div>}
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-5 py-4">
+                      <p className="max-w-md text-sm text-muted-fg">
+                        One short call (about a cent) writes a simple and a detailed explanation. Both are kept until the note changes.
+                      </p>
+                      <Button size="sm" disabled={st.loading} onClick={() => ex.press(term, 'simple')}>
+                        {st.loading && <LoaderCircle className="animate-spin" />} Explain
+                      </Button>
+                    </div>
+                  )}
+                  {st.error && <p className="mt-2 text-sm text-danger">{st.error}</p>}
+                </section>
+                {entry.found && entry.passage && (
+                  <section>
+                    <h3 className={SECTION}>From the note</h3>
+                    <Passage text={entry.passage} />
+                  </section>
+                )}
                 <Mentions list={entry.mentions} found={entry.found} />
+              </div>
+            )}
+            {entry && (
+              <div className="flex justify-end border-t px-6 py-3">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-muted-fg hover:text-danger"
+                  onClick={() => {
+                    void removeTerm(qc, project, term, ex);
+                    close();
+                  }}
+                >
+                  <Trash /> Remove from terms
+                </Button>
               </div>
             )}
           </>

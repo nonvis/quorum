@@ -89,3 +89,53 @@ export function passageText(s: string): string {
 export function explainCost(r: Pick<TermExplained, 'cost_usd' | 'cached'>): string {
   return r.cached ? 'kept from before · $0.00' : `one call · ${usd(r.cost_usd)}`;
 }
+
+// ── reading a card: the passage as labelled rows, long text as short paragraphs, bold and code inline ──
+
+/** One "Label: value" line of a definition passage (a table row is sent as one line per column). */
+export interface PassageRow {
+  label: string | null;
+  value: string;
+}
+
+/** A passage as rows: "What: …" → {label: "What", value: "…"}; a line with no label keeps its text. */
+export function passageRows(s: string | null | undefined): PassageRow[] {
+  if (!s) return [];
+  return s
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const m = /^([A-Z][A-Za-z ]{0,24}):\s+(.+)$/.exec(l);
+      return m ? { label: m[1], value: m[2] } : { label: null, value: l };
+    });
+}
+
+/** Long text as paragraphs of `per` sentences, so a detailed explanation reads in short blocks. */
+export function paragraphs(s: string | null | undefined, per = 2): string[] {
+  const t = (s ?? '').trim();
+  if (!t) return [];
+  const sentences = t.split(/(?<=[.!?])\s+(?=[A-Z0-9"'(“])/);
+  const out: string[] = [];
+  for (let i = 0; i < sentences.length; i += per) out.push(sentences.slice(i, i + per).join(' '));
+  return out;
+}
+
+export interface InlinePart {
+  kind: 'text' | 'bold' | 'code';
+  text: string;
+}
+
+/** `**bold**` and `` `code` `` in note text, as parts to render (nothing else is markup here). */
+export function inlineParts(s: string): InlinePart[] {
+  const out: InlinePart[] = [];
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+  let last = 0;
+  for (let m = re.exec(s); m; m = re.exec(s)) {
+    if (m.index > last) out.push({ kind: 'text', text: s.slice(last, m.index) });
+    out.push(m[1] !== undefined ? { kind: 'bold', text: m[1] } : { kind: 'code', text: m[2] });
+    last = re.lastIndex;
+  }
+  if (last < s.length) out.push({ kind: 'text', text: s.slice(last) });
+  return out;
+}

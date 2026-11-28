@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { explainCost, isId, markTerms, nameText, passageText, projectTerms, termRegex, whereText } from './terms';
+import { explainCost, inlineParts, isId, markTerms, nameText, paragraphs, passageRows, passageText, projectTerms, termRegex, whereText } from './terms';
 import type { Term, TermList } from './types';
 
 const marked = (text: string, terms: string[]) =>
@@ -87,5 +87,33 @@ describe('the card', () => {
     expect(explainCost({ cost_usd: 0.012, cached: false })).toBe('one call · $0.01');
     expect(explainCost({ cost_usd: 0.004, cached: false })).toBe('one call · <$0.01');
     expect(explainCost({ cost_usd: 0, cached: true })).toBe('kept from before · $0.00');
+  });
+});
+
+describe('reading a card', () => {
+  it('splits a passage into labelled rows and keeps an unlabelled line', () => {
+    expect(passageRows('Phase: **P3 · SAMPLE step** (the highlight)\nWhat: SAMPLE work, in two parts\nloose SAMPLE line')).toEqual([
+      { label: 'Phase', value: '**P3 · SAMPLE step** (the highlight)' },
+      { label: 'What', value: 'SAMPLE work, in two parts' },
+      { label: null, value: 'loose SAMPLE line' },
+    ]);
+    expect(passageRows('')).toEqual([]);
+  });
+
+  it('groups sentences into short paragraphs', () => {
+    expect(paragraphs('One SAMPLE. Two SAMPLE. Three SAMPLE.')).toEqual(['One SAMPLE. Two SAMPLE.', 'Three SAMPLE.']);
+    expect(paragraphs('As of 2026-11-28 it is built. Next is SX-2.', 1)).toEqual(['As of 2026-11-28 it is built.', 'Next is SX-2.']);
+    expect(paragraphs(null)).toEqual([]);
+  });
+
+  it('finds bold and code inline', () => {
+    expect(inlineParts('a **BUILT** at `sample/path` end')).toEqual([
+      { kind: 'text', text: 'a ' },
+      { kind: 'bold', text: 'BUILT' },
+      { kind: 'text', text: ' at ' },
+      { kind: 'code', text: 'sample/path' },
+      { kind: 'text', text: ' end' },
+    ]);
+    expect(inlineParts('plain')).toEqual([{ kind: 'text', text: 'plain' }]);
   });
 });
