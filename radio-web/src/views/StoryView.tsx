@@ -66,7 +66,7 @@ export function StoryView() {
   const marks: TermMarks = { terms: projectTerms(termList, pid), open: (term) => pid && setCard({ project: pid, term }) };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 px-4 py-6">
+    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Story</h1>
@@ -101,16 +101,6 @@ export function StoryView() {
       )}
 
       {pid && (
-        <TermsPanel
-          project={pid}
-          name={name}
-          list={termList}
-          loading={termsQ.isLoading}
-          ex={ex}
-          onOpen={(term) => setCard({ project: pid, term })}
-        />
-      )}
-      {pid && (
         <TermCard
           project={pid}
           name={name}
@@ -121,6 +111,8 @@ export function StoryView() {
         />
       )}
 
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
+        <div className="min-w-0 space-y-5">
       {sj.phase !== 'idle' && mine && <RunPanel run={sj} sessions={sessions} onDismiss={sj.dismiss} />}
       {sj.phase !== 'idle' && !mine && checking && (
         <p className="text-xs text-muted-fg">
@@ -174,6 +166,20 @@ export function StoryView() {
           ))}
         </div>
       )}
+        </div>
+        {pid && (
+          <aside className="order-first lg:order-last lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
+            <TermsPanel
+              project={pid}
+              name={name}
+              list={termList}
+              loading={termsQ.isLoading}
+              ex={ex}
+              onOpen={(term) => setCard({ project: pid, term })}
+            />
+          </aside>
+        )}
+      </div>
     </div>
   );
 }

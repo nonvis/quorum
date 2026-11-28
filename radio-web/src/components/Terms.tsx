@@ -101,46 +101,6 @@ export function useTermExplain(project: string | null): TermExplain {
   };
 }
 
-function ExplainButtons({ term, ex, className }: { term: string; ex: TermExplain; className?: string }) {
-  const st = ex.get(term);
-  const one = (which: Which, label: string) => (
-    <Button
-      size="sm"
-      variant={st.show === which ? 'secondary' : 'ghost'}
-      disabled={st.loading}
-      aria-pressed={st.show === which}
-      onClick={() => ex.press(term, which)}
-      title={st.result ? undefined : 'One short call (about a cent), kept until the passage changes.'}
-    >
-      {st.loading && st.show === which && <LoaderCircle className="animate-spin" />}
-      {label}
-    </Button>
-  );
-  return (
-    <div className={cn('flex items-center gap-0.5', className)}>
-      {one('simple', 'Simple')}
-      {one('detailed', 'More detail')}
-    </div>
-  );
-}
-
-function Explanation({ term, ex }: { term: string; ex: TermExplain }) {
-  const st = ex.get(term);
-  if (st.error) return <p className="mt-2 text-sm text-danger">{st.error}</p>;
-  if (!st.show) return null;
-  if (!st.result) return <div className="mt-3 h-16 animate-pulse rounded-lg bg-muted" />;
-  const r = st.result;
-  return (
-    <div className="mt-3">
-      <Reading text={st.show === 'simple' ? r.simple : r.detailed} />
-      <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-muted-fg">
-        <span className="tabular-nums">{explainCost(r)}</span>
-        {st.show === 'detailed' && r.related.length > 0 && <span>· related: {r.related.join(', ')}</span>}
-      </div>
-    </div>
-  );
-}
-
 // ── the parts of a card ───────────────────────────────────────────────────────────────────────────────
 
 const SECTION = 'text-[11px] font-semibold uppercase tracking-wider text-muted-fg';
@@ -176,11 +136,11 @@ function Reading({ text }: { text: string | null | undefined }) {
 }
 
 /** The defining passage as labelled rows (Phase, What, Done when …): the first two, the rest on a press. */
-function Passage({ text }: { text: string }) {
+function Passage({ text, rowsShown = 2 }: { text: string; rowsShown?: number }) {
   const rows = passageRows(text);
   const [all, setAll] = useState(false);
   if (rows.length === 0) return null;
-  const shown = all ? rows : rows.slice(0, 2);
+  const shown = all ? rows : rows.slice(0, rowsShown);
   return (
     <div className="mt-3">
       <dl className="divide-y overflow-hidden rounded-lg border">
@@ -191,7 +151,7 @@ function Passage({ text }: { text: string }) {
           </div>
         ))}
       </dl>
-      {rows.length > 2 && (
+      {rows.length > rowsShown && (
         <button type="button" onClick={() => setAll(!all)} className="mt-2 text-xs font-medium text-accent hover:underline">
           {all ? 'Show less' : `Show all ${rows.length} rows`}
         </button>
@@ -298,7 +258,7 @@ export function TermsPanel({
             Terms{terms.length > 0 && <span className="font-normal text-muted-fg"> · {terms.length}</span>}
           </div>
           <div className="text-xs text-muted-fg">
-            Ids from {name}’s own notes, marked in the stories below. Looking one up costs nothing.
+            Ids from {name}’s notes, marked in the stories. A lookup costs nothing.
           </div>
         </div>
         {!open && (
@@ -330,7 +290,7 @@ export function TermsPanel({
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}
 
       {open && found && (
-        <div className="mt-4 space-y-4 rounded-xl border bg-muted/20 p-5">
+        <div className="mt-4 space-y-3 rounded-xl border bg-muted/20 p-4">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 shrink-0 rounded-md bg-accent/15 px-2 py-1 font-mono text-sm font-semibold text-accent">{found.term}</span>
             <div className="min-w-0">
@@ -340,8 +300,12 @@ export function TermsPanel({
               <div className="mt-1"><Defined t={found} /></div>
             </div>
           </div>
-          {found.found && found.passage && <Passage text={found.passage} />}
-          <Mentions list={found.mentions} found={found.found} />
+          {found.found && found.passage && <Passage text={found.passage} rowsShown={1} />}
+          {found.mentions.length > 0 && (
+            <p className="text-xs text-muted-fg">
+              {found.found ? `Used in ${found.mentions.length}${found.mentions.length >= 5 ? '+' : ''} other note(s).` : `Used in ${found.mentions.length} note(s), never defined.`}
+            </p>
+          )}
           {!found.found && found.mentions.length === 0 && (
             <p className="mt-1 text-xs text-muted-fg">No note of {found.project_name}’s uses it either.</p>
           )}
@@ -385,21 +349,29 @@ async function removeTerm(qc: ReturnType<typeof useQueryClient>, project: string
   }
 }
 
-function TermRow({ t, name, ex, onOpen, onRemove }: { t: Term; name: string; ex: TermExplain; onOpen: () => void; onRemove: () => void }) {
+function TermRow({ t, name, onOpen, onRemove }: { t: Term; name: string; ex: TermExplain; onOpen: () => void; onRemove: () => void }) {
   return (
-    <li className="rounded-lg bg-muted/40 px-3 py-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left" title="Open its card">
-          <span className="font-mono text-xs font-semibold">{t.term}</span>
-          <span className={cn('ml-2 text-sm', !t.found && 'text-muted-fg')}>{nameText(t, name)}</span>
-          {t.found && <span className="ml-2 text-[11px] text-muted-fg">{t.ref}</span>}
-        </button>
-        <ExplainButtons term={t.term} ex={ex} />
-        <Button size="icon-sm" variant="ghost" onClick={onRemove} aria-label={`Remove ${t.term}`} title="Take it off the list">
-          <Trash />
-        </Button>
-      </div>
-      <Explanation term={t.term} ex={ex} />
+    <li className="group flex items-start gap-2 rounded-lg px-2 py-2 hover:bg-muted/50">
+      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-start gap-2.5 text-left" title="Open its card">
+        <span className="mt-0.5 shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-xs font-semibold text-accent">{t.term}</span>
+        <span className="min-w-0">
+          <span className={cn('block text-sm leading-snug', t.found ? 'font-medium' : 'text-muted-fg')}>{nameText(t, name)}</span>
+          <span className="block text-[11px] text-muted-fg">
+            {t.found ? t.ref : 'not defined'}
+            {(t.simple || t.detailed) && ' · explained'}
+          </span>
+        </span>
+      </button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="shrink-0 opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
+        onClick={onRemove}
+        aria-label={`Remove ${t.term}`}
+        title="Take it off the list"
+      >
+        <Trash />
+      </Button>
     </li>
   );
 }
