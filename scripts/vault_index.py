@@ -57,7 +57,8 @@ PASTED = re.compile(r"<pasted_content[^>]*>.*?(?:</pasted_content>|\Z)", re.S)
 PROJECT_WORDS = 10
 NOTE_REF = re.compile(r"(?:([A-Za-z][\w&]*) )?([A-Za-z][\w&]*)/(\d{1,3})\b")
 # Claude Code delivers these as a "prompt"; their ids and paths are not a topic.
-HARNESS_PREFIXES = ("<task-notification", "<system-reminder", "<local-command", "<command-")
+HARNESS_PREFIXES = ("<task-notification", "<system-reminder", "<local-command", "<command-",
+                    "<bash-")  # a `!` shell command and its output
 BM25 = "bm25(fts, 10.0, 5.0, 3.0, 1.0)"
 
 
@@ -451,8 +452,12 @@ class Index:
             out.append((p, names))
         return out
 
-    def _note_refs(self, text):
-        """Vault paths of the notes a prompt names as Folder/NN, unarchived."""
+    def _note_refs(self, text, prefer=()):
+        """Vault paths of the notes a prompt names as Folder/NN, unarchived. A
+        Folder/NN found under one of the `prefer` folders (the project the prompt
+        or the session is on) names only those: projects number their folders
+        alike, and in the 11-30 replay the other projects' Run Prompts/40 and
+        MVP/26 were never read."""
         dirs = {}
         for (path,) in self.db.execute("SELECT path FROM docs WHERE source = 'vault'"):
             d = path.rsplit("/", 1)[0] if "/" in path else ""
@@ -464,13 +469,16 @@ class Index:
         out = []
         for m in NOTE_REF.finditer(text):
             two = ("%s %s" % (m.group(1), m.group(2))).lower() if m.group(1) else None
+            found = []
             for d in sorted(dirs.get(two) or dirs.get(m.group(2).lower()) or ()):
                 if is_archived(d + "/"):
                     continue
                 for (path,) in self.db.execute(
                         "SELECT path FROM docs WHERE path GLOB ? ORDER BY path",
                         ("%s/%02d - *" % (d, int(m.group(3))),)):
-                    out.append(path)
+                    found.append(path)
+            mine = [p for p in found if any(p.startswith("vault:" + f) for f in prefer)]
+            out += mine or found
         return out
 
     def prompt_hits(self, prompt, limit=5, seen=()):
@@ -488,19 +496,22 @@ class Index:
         own = PASTED.sub(" ", prompt)
         low = " ".join(own.split()[:PROJECT_WORDS]).lower()
         anchors = [m.group(0) for m in NOTE_REF.finditer(own)]
-        paths = self._note_refs(own)
-        vault_paths = None
+        paths, on, vault_paths = [], [], None
         for p, names in self._projects():
             hit = sorted(n for n in names if re.search(r"(?<![\w-])%s(?![\w])" % re.escape(n), low))
+            index = "memory:MEMORY_%s.md" % str(p.get("name") or "").upper()
+            if hit or index in seen:
+                on += [f.rstrip("/") + "/" for f in p.get("folders") or []]
             if not hit:
                 continue
             anchors.append(hit[0])
-            paths.append("memory:MEMORY_%s.md" % str(p.get("name") or "").upper())
+            paths.append(index)
             if vault_paths is None:
                 vault_paths = [r[0] for r in self.db.execute(
                     "SELECT path FROM docs WHERE source = 'vault' ORDER BY path")]
             for g in p.get("notes") or []:
                 paths += [v for v in vault_paths if fnmatch.fnmatchcase(v, "vault:" + g)]
+        paths = self._note_refs(own, prefer=on) + paths
         hits = []
         for path in dict.fromkeys(paths):
             if path in seen:

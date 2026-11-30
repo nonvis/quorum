@@ -454,6 +454,43 @@ class HookCase(unittest.TestCase):
         self.assertIn("94 - SAMPLE asks.md", c)
         self.assertNotIn("Archive/", c)
 
+    def two_run_prompts(self):
+        for proj, who in (("01_Projects/SampleTwo", "Two"), ("01_Projects/Partners/SampleCo", "Co")):
+            note(self.vault / proj / "Run Prompts" / ("40 - SAMPLE %s Run.md" % who), "run",
+                 title="SAMPLE %s Run" % who)
+        note(self.vault / "01_Projects" / "SampleTwo" / "Run Prompts" / "41 - SAMPLE Two Only.md",
+             "run", title="SAMPLE Two Only")
+
+    def test_a_folder_number_in_two_projects_goes_to_the_named_project(self):
+        self.two_run_prompts()
+        c = self.context(self.hook("for sampletwo -- run Run Prompts/40 and AQ/94"))
+        self.assertIn("40 - SAMPLE Two Run.md", c)
+        self.assertNotIn("SAMPLE Co Run", c)
+        self.assertIn("94 - SAMPLE asks.md", c)
+
+    def test_a_folder_number_in_two_projects_goes_to_the_sessions_project(self):
+        self.two_run_prompts()
+        self.assertIn("MEMORY_SAMPLETWO", self.context(self.hook("let's work on sampletwo")))
+        c = self.context(self.hook("GO on Run Prompts/40"))
+        self.assertIn("40 - SAMPLE Two Run.md", c)
+        self.assertNotIn("SAMPLE Co Run", c)
+
+    def test_a_folder_number_with_no_project_named_still_names_every_match(self):
+        self.two_run_prompts()
+        c = self.context(self.hook("see Run Prompts/40"))
+        self.assertIn("40 - SAMPLE Two Run.md", c)
+        self.assertIn("40 - SAMPLE Co Run.md", c)
+
+    def test_the_named_project_without_that_note_leaves_the_match_elsewhere(self):
+        self.two_run_prompts()
+        self.assertIn("41 - SAMPLE Two Only.md",
+                      self.context(self.hook("for sampleproj -- see Run Prompts/41")))
+
+    def test_a_shell_command_is_not_a_prompt(self):
+        for tag in ("bash-input", "bash-stdout", "bash-stderr"):
+            p = "<%s> cat sampletwo/07 </%s>" % (tag, tag)
+            self.assertEqual(self.context(self.hook(p)), "", tag)
+
     def test_a_note_is_injected_once_per_session(self):
         self.assertIn("28 - Briefing", self.context(self.hook("let's work on sampletwo")))
         self.assertEqual(self.context(self.hook("back to sampletwo")), "")
