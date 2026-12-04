@@ -312,6 +312,7 @@ class FakeRunner:
     def __init__(self):
         self.calls = []
         self.fail = None
+        self.no_report = False
 
     def __call__(self, p, vault, sid, prompt, on_event=None, scratch=None):
         self.calls.append({"project": p["id"], "cwd": str(vault), "session": sid, "prompt": prompt,
@@ -326,6 +327,10 @@ class FakeRunner:
             {"name": "Write", "target": str(v / "00_Inbox" / "01 - Depth draft — B (2026-10-29).md")},
             {"name": "Write", "target": str(v / "Action Queue" / ("99 - Morning report — overnight, night 4: %s (2026-10-29).md" % p["name"]))},
         ]
+        if self.no_report:
+            tools = tools[:3]
+            return {"status": "done", "error": "", "cost": 18.4, "tools": tools,
+                    "result": "The three research lanes are running in the background. I'm waiting on them."}
         for t in tools:
             if on_event:
                 on_event(dict(event="tool", **t))
@@ -405,6 +410,10 @@ def run(vault, pid, runner, store, now, on_event=None, dry_run=False):
     r = runner(p, vault, sid, prompt, on_event=on_event, scratch=scratch)
     ended = datetime.now(timezone.utc).replace(microsecond=0) if os.environ.get("QUORUM_OVERNIGHT_NOW") is None else now
     drafts, report = _written(vault, r.get("tools") or [], pid, date)
+    if r["status"] == "done" and not report:
+        # No morning report = no night (12-05: lanes started in the background, the turn ended, claude -p exited).
+        r = dict(r, status="no-report", error="the session ended without writing its morning report: %s"
+                 % (r.get("result") or "no result")[-200:])
     row.update(ended=ended.isoformat(), status=r["status"], cost=float(r.get("cost") or 0), tools=len(r.get("tools") or []),
                drafts=drafts, report=report, error=r.get("error") or "", result=r.get("result") or "")
     if r["status"] == "done" and hasattr(runner, "spend"):

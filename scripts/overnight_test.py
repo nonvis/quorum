@@ -310,6 +310,19 @@ class NightTest(Case):
         row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
         self.assertEqual(row["status"], "done")
 
+    def test_a_session_that_ends_without_its_report_is_failed_keeps_its_scratch_and_may_be_rerun(self):
+        # 12-05: the lead started its lanes in the background and ended its turn; claude -p exited, the lanes died.
+        self.runner.no_report = True
+        with self.assertRaises(overnight.OvernightError) as cm:
+            overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)
+        self.assertIn("morning report", str(cm.exception))
+        row = self.store.night("sampletwo", "2026-10-29")
+        self.assertEqual(row["status"], "no-report")
+        self.assertIn("background", row["error"])
+        self.assertTrue(self.store.scratch("sampletwo", "2026-10-29").is_dir())
+        self.runner.no_report = False
+        self.assertEqual(overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW)["status"], "done")
+
     def test_dry_run_prints_and_writes_nothing(self):
         row = overnight.run(self.vault, "sampletwo", self.runner, self.store, NOW, dry_run=True)
         self.assertEqual(row["status"], "dry-run")
