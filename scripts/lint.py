@@ -210,6 +210,7 @@ def run(idx, fix_safe=False):
     for m in db.execute("SELECT d.path note, m.root, m.value FROM mentions m JOIN docs d"
                         " ON d.id = m.src WHERE m.kind='path' ORDER BY d.path"):
         if (not m["value"] or "." not in m["value"].rsplit("/", 1)[-1]
+                or m["value"].endswith((".insteadOf", ".pushInsteadOf"))   # git's url.<base>.insteadOf key
                 or vault_index.is_archived(m["note"])):
             continue
         row = idx._repo_of(m["root"], m["value"])

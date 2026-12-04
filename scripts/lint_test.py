@@ -151,6 +151,14 @@ class LintCase(unittest.TestCase):
         d = [(x["note"], x["path"]) for x in self.lint()["dead_mentions"]]
         self.assertEqual(d, [("vault:Note One.md", "~/nonvis/alpha/src/gone.py")])
 
+    def test_a_git_url_insteadof_key_is_config_not_a_dead_mention(self):
+        # A lane brief's `-c url.<path>.insteadOf=<url>` came back as a dead file every night.
+        note(self.vault / "Brief.md", "seed: `git -c url.~/nonvis/alpha/.git/modules/dep.insteadOf=https://example.org/dep.git "
+             "submodule update`", title="Brief", summary='"b"')
+        d = [(x["note"], x["path"]) for x in self.lint()["dead_mentions"]]
+        self.assertNotIn("vault:Brief.md", [n for n, _ in d])
+        self.assertIn(("vault:Note One.md", "~/nonvis/alpha/src/gone.py"), d)     # real dead files still reported
+
     def test_archived_notes_are_not_linted_for_dead_mentions(self):
         note(self.vault / "Archive" / "Moved.md", "was at `~/nonvis/alpha/src/moved_plan.md`",
              title="Moved")
