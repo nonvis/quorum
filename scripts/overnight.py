@@ -175,7 +175,8 @@ def user_prompt(p, sid, now, scratch=None):
             "Read first and follow exactly: `%s`. Its section `%s` is tonight's walls and gap sources; "
             "no other project's section applies tonight.\n"
             "Start: %s KST. Session id: %s. Host: %s.%s\n"
-            "Stop when the morning report is committed and pushed, or at the note's STOP time, whichever is first."
+            "Stop when the morning report is committed (the night never pushes: the morning session pushes), "
+            "or at the note's STOP time, whichever is first."
             % (p["id"], p["name"], p["run_prompt"], p["appendix"], now.astimezone(KST).strftime("%Y-%m-%d %H:%M"),
                sid, socket.gethostname(), (" Scratch: %s" % scratch) if scratch else ""))
 
@@ -240,6 +241,21 @@ def _target(inp):
                inp.get("url") or inp.get("description") or "")[:200]
 
 
+# The night's own git signs nothing: the sandbox hides the signing key, so a signed commit fails mid-night
+# and leaves its files staged. Only the night's process gets this; the owner's git config is untouched.
+UNSIGNED = [("commit.gpgsign", "false"), ("tag.gpgsign", "false")]
+
+
+def night_env(base=None):
+    """The night's environment: the caller's, plus GIT_CONFIG_* entries that turn commit and tag signing off."""
+    env = dict(os.environ if base is None else base)
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for i, (k, v) in enumerate(UNSIGNED, n):
+        env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i] = k, v
+    env["GIT_CONFIG_COUNT"] = str(n + len(UNSIGNED))
+    return env
+
+
 class Runner:
     """ONE `claude -p` from the vault's own cwd (its CLAUDE.md, hooks, allow rules and memory apply), the
     session id chosen here so `quorum spend --session` can meter it. Streams the tool calls as they happen."""
@@ -263,7 +279,7 @@ class Runner:
     def __call__(self, p, vault, sid, prompt, on_event=None, scratch=None):
         try:
             proc = subprocess.Popen(self.command(p, vault, sid, scratch), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, cwd=str(vault))
+                                    stderr=subprocess.PIPE, text=True, cwd=str(vault), env=night_env())
         except OSError as e:
             return {"status": "error", "error": "claude -p could not start: %s" % e, "cost": 0.0, "tools": [], "result": ""}
         proc.stdin.write(prompt)
@@ -334,7 +350,7 @@ class FakeRunner:
         for t in tools:
             if on_event:
                 on_event(dict(event="tool", **t))
-        return {"status": "done", "error": "", "cost": 12.5, "tools": tools, "result": "Night done; report committed and pushed."}
+        return {"status": "done", "error": "", "cost": 12.5, "tools": tools, "result": "Night done; report committed."}
 
 
 # ── a night ─────────────────────────────────────────────────────────────────

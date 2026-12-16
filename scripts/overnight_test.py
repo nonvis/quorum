@@ -239,6 +239,41 @@ class CommandTest(Case):
         self.assertIn("2026-10-29 22:00 KST", text)
         self.assertNotIn("Sang is asleep", text)                # the note says what it is; the prompt only starts it
 
+    def test_the_prompt_leaves_the_push_to_the_morning(self):
+        # The vault's pre-push hook refuses a plain git push; only the owner's push script pushes, which a night can't run.
+        text = overnight.user_prompt(overnight.plan(self.vault, "sampletwo"), "0123abcd-0000-4000-8000-000000000000", NOW)
+        self.assertNotIn("pushed", text)
+        self.assertIn("the morning session pushes", text)
+
+    def test_the_nights_git_commits_unsigned(self):
+        # The sandbox hides the signing key, so a signed commit fails mid-night; the night's own git signs nothing.
+        env = overnight.night_env({"PATH": "/bin"})
+        self.assertEqual(env["PATH"], "/bin")
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
+        self.assertEqual([(env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i]) for i in range(2)],
+                         [("commit.gpgsign", "false"), ("tag.gpgsign", "false")])
+
+    def test_a_callers_git_config_env_is_kept_and_extended(self):
+        env = overnight.night_env({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.pager", "GIT_CONFIG_VALUE_0": "cat"})
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "3")
+        self.assertEqual((env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]), ("core.pager", "cat"))
+        self.assertEqual((env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_KEY_2"]), ("commit.gpgsign", "tag.gpgsign"))
+
+    def test_the_runner_starts_claude_with_the_nights_env(self):
+        seen = {}
+
+        def fake_popen(cmd, **kw):
+            seen.update(kw)
+            raise OSError("stub")
+        real, overnight.subprocess.Popen = overnight.subprocess.Popen, fake_popen
+        try:
+            out = overnight.Runner()(overnight.plan(self.vault, "sampletwo"), self.vault,
+                                     "0123abcd-0000-4000-8000-000000000000", "prompt")
+        finally:
+            overnight.subprocess.Popen = real
+        self.assertEqual(out["status"], "error")
+        self.assertEqual(seen["env"]["GIT_CONFIG_VALUE_%d" % (int(seen["env"]["GIT_CONFIG_COUNT"]) - 2)], "false")
+
 
 class NightTest(Case):
     def test_a_night_records_its_drafts_report_cost_and_session(self):
