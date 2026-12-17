@@ -46,6 +46,9 @@ import vault_index
 
 SKIP_ORPHAN = ("Archive/", "04_Archive/", "00_Inbox/", "Action Queue/", "06_Metadata/",
                "05_Attachments/")
+# A link with another extension (a run's .txt / .log evidence) resolves when a vault
+# file has that name.
+FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 NON_MD = re.compile(r"\.(png|jpe?g|gif|svg|pdf|canvas|base|webp|mp4|mov|csv|xlsx?|pptx?|docx?)$",
                     re.I)
 # Checked on prose (code fences and inline code removed): wikilinks that are not
@@ -123,6 +126,15 @@ def frozen_docs(vault):
     return out
 
 
+def _vault_files(vault):
+    """Lower-cased names of every file in the vault outside dot-dirs."""
+    names = set()
+    for _, dirs, files in os.walk(vault):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        names.update(f.lower() for f in files)
+    return names
+
+
 def allowed_repos(idx):
     return {r["name"]: Path(os.path.expanduser(r["path"])) for r in idx.repos() if r["allowed"]}
 
@@ -156,15 +168,21 @@ def run(idx, fix_safe=False):
             stems = _names(db)
     checks = {}
 
-    dangling = []
+    dangling, vault_files = [], None
     for r in db.execute("SELECT DISTINCT d.path, l.target FROM links l JOIN docs d ON d.id = l.src"
                         " ORDER BY d.path, l.target"):
         t = r["target"]
         if (vault_index.is_archived(r["path"]) or r["path"].startswith("memory:")
-                or "06_Metadata/Templates/" in r["path"]):
-            continue  # a template's placeholder links are meant to dangle
-        if t.lower() not in stems and not NON_MD.search(t):
-            dangling.append({"note": r["path"], "target": t})
+                or "06_Metadata/Templates/" in r["path"] or "05_Attachments/" in r["path"]):
+            continue  # a template's placeholder links are meant to dangle; attachments are frozen copies
+        if t.lower() in stems or NON_MD.search(t):
+            continue
+        if FILE_EXT.search(t):
+            if vault_files is None:
+                vault_files = _vault_files(idx.vault)
+            if t.rsplit("/", 1)[-1].lower() in vault_files:
+                continue
+        dangling.append({"note": r["path"], "target": t})
     checks["dangling_links"] = dangling
 
     # A name several notes share links only the one the link resolves to.

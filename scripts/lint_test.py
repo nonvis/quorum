@@ -112,6 +112,21 @@ class LintCase(unittest.TestCase):
         notes = {x["note"] for x in self.lint()["dangling_links"]}
         self.assertFalse({"vault:Archive/Old.md", "memory:archive/old_mem.md"} & notes)
 
+    def test_attachment_copies_are_not_linted_for_dangling_links(self):
+        """05_Attachments keeps frozen copies (a run prompt, a lane report): their links
+        named notes since deleted, or are code such as [[gnu::noinline]]."""
+        write(self.vault / "05_Attachments" / "Organized" / "run-1" / "prompt.md",
+              "Read [[Deleted Run Prompt]] first; mark it [[gnu::noinline]].\n")
+        self.assertNotIn("vault:05_Attachments/Organized/run-1/prompt.md",
+                         [x["note"] for x in self.lint()["dangling_links"]])
+
+    def test_a_link_to_a_vault_file_with_an_extension_resolves_by_its_name(self):
+        write(self.vault / "05_Attachments" / "Organized" / "run-1" / "plants-1.txt", "x\n")
+        note(self.vault / "Log.md", "evidence [[plants-1.txt]] and [[gone-2.log]]",
+             title="Log", summary='"log"')
+        d = {x["target"] for x in self.lint()["dangling_links"] if x["note"] == "vault:Log.md"}
+        self.assertEqual(d, {"gone-2.log"})
+
     def test_dot_dirs_are_not_notes(self):
         c = self.lint()
         self.assertFalse([p for p in c["orphans"] + c["no_summary"] if "/.claude/" in p
