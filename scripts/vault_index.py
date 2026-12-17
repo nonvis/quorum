@@ -27,6 +27,7 @@ can't be stale when it is read, and nothing has to be scheduled.
 import json
 import subprocess
 import os
+import posixpath
 import re
 import sqlite3
 from pathlib import Path
@@ -143,13 +144,17 @@ def pick_link(src, hint, cands):
     path written in the link, the linker's own source (vault | memory), then the
     note nearest the linker (most leading folders shared, then fewest folders
     below them: its own folder beats a subfolder); the shortest path
-    breaks a tie, which is flagged ambiguous: no reader can tell which was meant."""
+    breaks a tie, which is flagged ambiguous: no reader can tell which was meant.
+    A hint starting with "." (../Archive/Root) is read from the linker's folder."""
     if not cands:
         return None, False
-    if hint:
-        named = [c for c in cands
-                 if ("/" + c.split(":", 1)[1].rpartition("/")[0].lower()).endswith("/" + hint)]
-        cands = named or cands
+    def folder(c):
+        return c.split(":", 1)[1].rpartition("/")[0].lower()
+    if hint.startswith("."):
+        base = posixpath.normpath(posixpath.join(folder(src), hint))
+        cands = [c for c in cands if folder(c) == base] or cands
+    elif hint:
+        cands = [c for c in cands if ("/" + folder(c)).endswith("/" + hint)] or cands
     source = src.split(":", 1)[0]
     cands = [c for c in cands if c.split(":", 1)[0] == source] or cands
     if len(cands) == 1:

@@ -184,6 +184,19 @@ class IndexCase(unittest.TestCase):
                          ["vault:01_Projects/SampleTwo/02 - Decisions.md",
                           "vault:01_Projects/SampleOld/02 - Decisions.md"])
 
+    def test_a_relative_path_in_the_link_names_its_note(self):
+        """[[../Archive/Root/02 - Architecture]] is read from the linker's own folder."""
+        note(self.vault / "01_Projects" / "SampleOld" / "Archive" / "Root" / "02 - Architecture.md", "root")
+        note(self.vault / "01_Projects" / "SampleOld" / "Archive" / "MVP" / "02 - Architecture.md", "mvp")
+        note(self.vault / "01_Projects" / "SampleOld" / "Repos" / "08 - Fork.md",
+             "Read [[../Archive/Root/02 - Architecture|SampleOld/02]] and "
+             "[[../../SampleOld/Archive/MVP/02 - Architecture]].")
+        self.idx.refresh()
+        self.assertEqual([o["path"] for o in self.idx.links("08 - Fork")["outgoing"]],
+                         ["vault:01_Projects/SampleOld/Archive/Root/02 - Architecture.md",
+                          "vault:01_Projects/SampleOld/Archive/MVP/02 - Architecture.md"])
+        self.assertFalse(any(a for _, _, _, a in self.idx.resolved_links()))
+
     def test_a_note_in_the_linkers_folder_beats_one_in_a_subfolder(self):
         for d in ("Bots", "Bots/MM"):
             note(self.vault / d / "00 - Overview.md", d)
