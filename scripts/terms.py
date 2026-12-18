@@ -19,7 +19,7 @@ nor inside P30 or MP3); a word or phrase matches whole, in any case.
 The list: <store>/terms/<project>.json, state the owner made (not derived, so not in index.db); no sweep,
 a term stays until removed. Explain (Radio Studio): ONE call, effort low, over the defining passage and
 the three newest mentions -> {simple, detailed, related}, kept in the term's entry under the sha256 of
-what was sent and remade only when that changes; the $20 cap holds (model_api). Python stdlib only.
+what was sent and remade only when that changes; the monthly cap holds (model_api). Python stdlib only.
 """
 import fcntl
 import hashlib

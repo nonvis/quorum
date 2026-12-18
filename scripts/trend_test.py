@@ -265,7 +265,7 @@ class TellCase(Base):
     def test_the_cap_refuses_before_anything_is_sent(self):
         self.fx.a_week()
         m = model_api.month_of(NOW)
-        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 1}}}))
+        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
         with self.assertRaisesRegex(model_api.CapReached, "nothing was sent"):
             self.fx.tell(must_not_send)
         self.assertFalse(trend.trend_path("sampleapp", self.fx.store_root).exists())

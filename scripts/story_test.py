@@ -444,7 +444,7 @@ class CheckCase(Base):
     def test_the_cap_stops_a_check_before_anything_is_sent(self):
         self.fx.a_day()
         m = model_api.month_of(NOW)
-        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 1}}}))
+        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
         r = self.fx.refresh("sampleapp", never)
         self.assertEqual(len(r["errors"]), 1)
         self.assertIn("cap", r["errors"][0])

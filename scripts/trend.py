@@ -14,7 +14,7 @@
 What is sent: per day, each session's big picture, Sang's decisions with his own words, Claude's own
 calls, what came out as counts and note titles, and the open items. No transcript, no note text, no
 source. The told trend is kept in <store>/trends/<project>.json under the sha256 of what was sent: a
-press with nothing new returns it at $0; a new or changed story makes it stale. The $20 cap holds before
+press with nothing new returns it at $0; a new or changed story makes it stale. The monthly cap holds before
 a request leaves (model_api). Python stdlib only.
 """
 import fcntl

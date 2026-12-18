@@ -35,7 +35,7 @@ import spend_readout
 API = "https://api.anthropic.com"
 VERSION = "2026-10-21"
 DEFAULT_MODEL = "claude-sonnet-5-5"
-MONTHLY_CAP_USD = 20.0       # #138 (Sang 11-28: "yes" to $5 → $20); no knob
+MONTHLY_CAP_USD = 40.0       # #141 (12-18: $20 → $40; #138 had $5 → $20); no knob
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5")   # and every Fable model; never Haiku
 RETRY_STATUS = (429, 500, 502, 503, 529)

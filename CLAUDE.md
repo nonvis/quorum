@@ -28,7 +28,7 @@ What each command does is in `README.md`; the source is the truth.
   Simple / More detail in Radio Studio** (one short call, cached by its passage; a term's lookup is $0).
   Every other command is deterministic and costs $0. Radio and Story call the Anthropic Messages
   API through `scripts/model_api.py` (stdlib `urllib`) on Quorum's own key,
-  `~/.config/quorum/anthropic.key` (0600), with a fixed $20/month cap enforced before a request
+  `~/.config/quorum/anthropic.key` (0600), with a fixed $40/month cap enforced before a request
   leaves; never `claude -p` (overnight keeps the `claude` CLI: it is an agent session with tools).
   Never print or log the key. The core (`quorum_cli.py`, `vault_index.py`, `repo_index.py`,
   `spend_readout.py`, `lint.py`) never imports `radio.py`, `story.py`, `trend.py`, `model_api.py` or anything

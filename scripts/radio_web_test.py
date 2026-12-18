@@ -167,7 +167,7 @@ class WebCase(unittest.TestCase):
         self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
         self.assertEqual((v["project"], v["name"], v["day"]), ("sampleapp", "SampleApp", "2026-10-17"))
         self.assertEqual(set(v["spend"]), {"month", "usd", "cap_usd"})
-        self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (20.0, {"present": True}))
+        self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (40.0, {"present": True}))
         [sess] = v["sessions"]
         self.assertEqual(set(sess), {"id", "short", "started", "last", "live", "first_prompt", "cwd", "checked_at",
                                      "last_check_usd", "pending", "story"})
@@ -276,7 +276,7 @@ class WebCase(unittest.TestCase):
         kept = spend.read_text() if spend.exists() else None
         self.app.fake, self.app._transport = False, (lambda: must_not_send)
         try:
-            spend.write_text(json.dumps({"months": {model_api.month_of(NOW): {"usd": 19.999, "calls": 1}}}))
+            spend.write_text(json.dumps({"months": {model_api.month_of(NOW): {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
             s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
             self.assertEqual(s, 402)
             self.assertIn("nothing was sent", o["error"])

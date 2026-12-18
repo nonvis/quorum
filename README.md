@@ -390,7 +390,7 @@ key is never returned, logged or printed; Radio Studio shows its last 4. Calls
 send no sampling knobs, ask for JSON by schema where the code parses it, and on
 Sonnet 5.5, Opus 5.5 and Fable models enable the server-side refusal fallback; a
 final refusal is an error. Retries: 429 / 5xx / 529, twice, honouring
-`retry-after`. **The cap** is a fixed $20 a month (#138), a hard stop before a
+`retry-after`. **The cap** is a fixed $40 a month (#141), a hard stop before a
 request leaves: the month's spend plus the request's worst case (its bytes counted as
 input tokens, `max_tokens` as output, at list rates) must fit, or nothing is
 sent. Actual costs from each reply's `usage` go to

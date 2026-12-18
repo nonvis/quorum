@@ -426,7 +426,7 @@ class ExplainCase(Base):
 
     def test_the_cap_refuses_before_anything_is_sent(self):
         m = model_api.month_of(NOW)
-        (self.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 1}}}))
+        (self.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
         with self.assertRaises(model_api.CapReached):
             self.explain(must_not_send)
         self.assertIsNone(terms.list_terms("sample", self.store)["terms"][0]["simple"])
@@ -522,7 +522,7 @@ class ApiCase(Base):
         self.app._transport = lambda: must_not_send                 # the real door, and nothing may leave
         model_api.save_key(KEY)
         m = model_api.month_of(datetime.now(timezone.utc))
-        (self.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": 19.999, "calls": 1}}}))
+        (self.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
         self.j("POST", "/api/terms", {"project": "sample", "term": "P3"})
         s, o = self.j("POST", "/api/terms/explain", {"project": "sample", "term": "P3"})
         self.assertEqual(s, 402)
