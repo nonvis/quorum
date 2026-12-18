@@ -135,6 +135,26 @@ class LintCase(unittest.TestCase):
     def test_a_gitignored_file_on_disk_is_not_a_dead_mention(self):
         self.assertNotIn("vault:Env.md", [x["note"] for x in self.lint()["dead_mentions"]])
 
+    def test_a_gitignored_file_absent_on_this_host_is_not_a_dead_mention(self):
+        """A key or state file the repo ignores lives on the host that runs the repo;
+        a host without it can't call the note wrong."""
+        repo = self.home / "nonvis" / "alpha"
+        write(repo / ".gitignore", "data/\n")
+        git(repo, "add", ".gitignore")
+        git(repo, "commit", "-q", "-m", "ignore")
+        note(self.vault / "Keys.md", "the payer key is `~/nonvis/alpha/data/sample.key`",
+             title="Keys", summary='"k"')
+        d = [x["note"] for x in self.lint()["dead_mentions"]]
+        self.assertNotIn("vault:Keys.md", d)
+        self.assertIn("vault:Note One.md", d)          # a tracked file gone is still reported
+
+    def test_a_note_line_saying_the_file_is_absent_or_removed_is_not_a_dead_mention(self):
+        note(self.vault / "Check.md", "Result: `~/nonvis/alpha/.wallet-sample` absent on both hosts.\n"
+             "`~/nonvis/alpha/src/old_tool.py` was removed.\n"
+             "Runs `~/nonvis/alpha/src/missing_tool.py`.\n", title="Check", summary='"c"')
+        d = {x["path"] for x in self.lint()["dead_mentions"] if x["note"] == "vault:Check.md"}
+        self.assertEqual(d, {"~/nonvis/alpha/src/missing_tool.py"})
+
     def test_a_dot_slash_file_in_docs_is_not_dead(self):
         self.assertNotIn("docs/RUN.md", [x["doc"] for x in self.lint()["docs_dead_refs"]])
 

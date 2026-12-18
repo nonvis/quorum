@@ -14,7 +14,8 @@ Checks (each a list in the JSON `checks` object):
   no_summary           live vault notes without a `summary:` (the Note Map is
                        generated from it)
   dead_mentions        ~/… paths in live notes naming a file that is not at HEAD of
-                       an allowlisted repo
+                       an allowlisted repo (a path the repo ignores, or on a line
+                       saying the file is retired, removed or absent, is skipped)
   memory_unindexed     memory files no MEMORY*.md links to
   memory_index_broken  MEMORY*.md rows linking to a missing file
   docs_vault_refs      repo markdown (any tracked, non-vendored .md) that points
@@ -31,7 +32,9 @@ Checks (each a list in the JSON `checks` object):
   locked_docs_missing  notes whose `locked_in: <repo>/<path>` frontmatter names a
                        doc that is not at HEAD
 
-A file counts as present if it is at HEAD or on disk (a gitignored .env is real).
+A file counts as present if it is at HEAD or on disk (a gitignored .env is real); a
+vault mention also when its repo ignores it (a key, an .env or state lives on the host
+that runs the repo, so a host without it can't call the note wrong).
 Memory links resolve by a file's `name:` slug as well as its file name.
 Archived sources (Archive/, memory/archive/) are not linted for dangling links or
 dead mentions, and memory files not for dangling links — memory's own rule is
@@ -78,7 +81,7 @@ FENCE = re.compile(r"```.*?```", re.S)
 INLINE = re.compile(r"`[^`\n]*`")
 WIKI = re.compile(r"\[\[([^\]|#\n]+)(?:[#|][^\]\n]*)?\]\]")
 NOT_A_FILE_LINE = re.compile(r"\b(?:retired|deleted|removed|superseded|renamed|generated|"
-                             r"gitignored|git-ignored)\b", re.I)
+                             r"gitignored|git-ignored|absent)\b", re.I)
 OUTPUT_EXT = (".json", ".jsonl", ".log", ".csv")
 FM_LINE = re.compile(r"^([A-Za-z_][\w-]*):[ \t]+(\S.*)$")
 MEM_LINK = re.compile(r"\]\(([^)\s]+\.md)\)")
@@ -91,6 +94,23 @@ def _present(files, root, f):
     stem, ext = os.path.splitext(f)
     return any(t in files for t in (f + ".example", f + ".template", stem + ".template" + ext,
                                     stem + ".example" + ext))
+
+
+def _ignored(repo, rel):
+    """The repo's .gitignore covers rel: a key, an .env or state file that lives on
+    the host running the repo, never at HEAD."""
+    return repo_index.git(repo, "check-ignore", "-q", "--", rel) is not None
+
+
+def _note_lines(idx, note, value):
+    """The lines of a vault or memory note that name value."""
+    src, rel = note.split(":", 1)
+    root = idx.vault if src == "vault" else idx.memory
+    try:
+        text = (Path(root) / rel).read_text(errors="replace")
+    except (OSError, TypeError):
+        return []
+    return [x for x in text.split("\n") if value in x]
 
 
 def _is_note(path):
@@ -238,8 +258,12 @@ def run(idx, fix_safe=False):
         if name not in repos:
             continue
         rel = m["value"] if row["root"] == m["root"] else m["value"].split("/", 1)[-1]
-        if not at_head(name, rel):
-            dead.append({"note": m["note"], "path": "%s/%s" % (m["root"], m["value"])})
+        if at_head(name, rel) or _ignored(repos[name], rel):
+            continue
+        lines = _note_lines(idx, m["note"], m["value"])
+        if lines and all(NOT_A_FILE_LINE.search(x) for x in lines):
+            continue
+        dead.append({"note": m["note"], "path": "%s/%s" % (m["root"], m["value"])})
     checks["dead_mentions"] = dead
 
     unindexed, broken = [], []
