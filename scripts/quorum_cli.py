@@ -51,6 +51,7 @@ tooling that spends no model tokens:
       a subprocess). See scripts/radio.py.
   quorum story <project> [--refresh]
       Today's work on a project, told from its Claude Code sessions (scripts/story.py).
+      `quorum story` with no project: days with a story per project, and the month's spend ($0).
       Radio and Story call the Anthropic API on Quorum's own key (scripts/model_api.py).
   quorum terms lookup|list|add|remove <project> [<term>]
       A project's ids where its own notes define them, and Story's list of them
@@ -136,7 +137,9 @@ USAGE = """usage: quorum <command> [options]
                   today's work on a project, told from its Claude Code sessions:
                   big picture, decisions (who decided), what came out; --refresh
                   checks each session first, sending only what is new since the
-                  last check (nothing new = no call)
+                  last check (nothing new = no call); with no project: the days
+                  with a story per project among the days kept, the last one, and
+                  this month's spend against the cap ($0)
   terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
                   a project's ids (P3, D17, Notes/34 …) where that project's notes
                   define them: the name given there, the note and line, the

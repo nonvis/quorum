@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """quorum story — an active project's today, told from its Claude Code sessions (#133, #134).
 
+  python3 scripts/story.py
+      With no project: per project the days with a story among the days kept and the last one, and
+      this month's spend against the cap ($0, nothing written; tell_view).
   python3 scripts/story.py <project> [--refresh] [--session <id>] [--fake] [--json]
       Print today's story of each session that touched the project ($0 without --refresh).
   python3 scripts/story.py refresh <project> [--session <id>] [--events] [--fake]
@@ -1606,6 +1609,68 @@ def project_story(pid, projects, vault, store_root=None, now=None, roots=None, h
     return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
 
 
+# ── the Tell numbers ($0) ───────────────────────────────────────────────────
+
+def _told(st):
+    s = st.get("story")
+    return isinstance(s, dict) and bool(s.get("big_picture") or s.get("decisions") or s.get("outputs") or s.get("open"))
+
+
+def tell_view(projects, store_root=None, now=None):
+    """What `quorum story` prints with no project ($0, nothing written, nothing swept): for each active project
+    the days with a story among the days the store keeps (radio_store.STORY_KEEP_DAYS, today the last) and the
+    last such day; the same over any project, with the days since; this month's spend against the cap. A day
+    counts for a project when a story kept that day names it (the state's `projects`); a story kept without
+    them counts for any project only."""
+    now = now or datetime.now(timezone.utc)
+    today = date.fromisoformat(day_of(now))
+    keep = radio_store.STORY_KEEP_DAYS
+    window = [(today - timedelta(days=k)).isoformat() for k in range(keep - 1, -1, -1)]
+    sdir = stories_dir(store_root)
+    days = {pid: [] for pid, c in projects.items() if c.get("active", True)}
+    told_days = []
+    for day in window:
+        named, told = set(), False
+        for f in day_files(sdir, day):
+            st = load_state(f)
+            if not st or not _told(st):
+                continue
+            told = True
+            ps = st.get("projects")
+            named.update(p for p in (ps if isinstance(ps, list) else []) if p in days)
+        if told:
+            told_days.append(day)
+        for p in days:
+            if p in named:
+                days[p].append(day)
+    last = told_days[-1] if told_days else None
+    return {"today": today.isoformat(), "window": [window[0], window[-1]], "keep_days": keep,
+            "projects": [{"id": p, "name": projects[p].get("name") or p, "days": len(d), "last": d[-1] if d else None}
+                         for p, d in days.items()],
+            "any": {"days": len(told_days), "last": last,
+                    "ago": (today - date.fromisoformat(last)).days if last else None},
+            "spend": model_api.spend_month(now)}
+
+
+def _count(n, one):
+    return "%d %s" % (n, one if n == 1 else one + "s")
+
+
+def print_tell(v):
+    print("Stories kept, last %d days (%s → %s, KST)" % (v["keep_days"], v["window"][0], v["window"][1]))
+    w = max([len("any project")] + [len(p["id"]) for p in v["projects"]])
+    for p in v["projects"]:
+        print(("  %-*s  %-7s  last %s" % (w, p["id"], _count(p["days"], "day"), p["last"] or "—")).rstrip())
+    a = v["any"]
+    if a["last"]:
+        when = "today" if a["ago"] == 0 else "%s ago" % _count(a["ago"], "day")
+        print("  %-*s  %d of %d days · last story %s (%s)" % (w, "any project", a["days"], v["keep_days"], a["last"], when))
+    else:
+        print("  %-*s  0 of %d days · no story kept" % (w, "any project", v["keep_days"]))
+    s = v["spend"]
+    print("This month (%s): $%.2f of $%.2f in %s" % (s["month"], s["usd"], s["cap_usd"], _count(s["calls"], "call")))
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def _emit(events):
@@ -1655,18 +1720,21 @@ def print_story(v):
                 print("    - %s" % x)
 
 
-USAGE = """usage: quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
+USAGE = """usage: quorum story
+       quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
        python3 scripts/story.py refresh <project> [--session <id>] [--events] [--fake]
+  With no project: the days with a story per project among the days kept, the last one, and this
+  month's spend against the cap ($0, nothing written).
   Today's work on a project, told from its Claude Code sessions (KST midnight → now).
   --refresh checks each session first: only the part written since the last check is sent, with the
   story so far; nothing new, no call. --fake answers with the fake model ($0, no key read)."""
 
 
 def main(argv):
-    if not argv or argv[0] in ("-h", "--help"):
+    if argv and argv[0] in ("-h", "--help"):
         print(USAGE, file=sys.stderr)
-        return 2 if not argv else 0
-    job = argv[0] == "refresh"
+        return 0
+    job = bool(argv) and argv[0] == "refresh"
     rest = argv[1:] if job else argv
     vault = radio._vault()
     try:
@@ -1674,6 +1742,9 @@ def main(argv):
     except radio_projects.ProjectsError as e:
         print("ERROR: %s" % e, file=sys.stderr)
         return 2
+    if not argv:
+        print_tell(tell_view(projects, now=radio._now()))
+        return 0
     if not rest or rest[0] not in projects:
         print("ERROR: unknown project %r (one of %s)\n\n%s" % (rest[0] if rest else "", ", ".join(sorted(projects)), USAGE),
               file=sys.stderr)

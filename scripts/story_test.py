@@ -943,5 +943,104 @@ class DaysCase(Base):
         self.assertTrue((d / "2026-10-09").is_dir())                     # an 8-day-old day of stories stays
 
 
+class TellCase(Base):
+    """The Tell job's two numbers, `quorum story` with no project: per project the days with a story among the
+    days the store keeps and the last one, and the month's spend against the cap. $0, nothing written."""
+    A, B, C = ["5e551000-aaaa-bbbb-cccc-00000000000%d" % n for n in (1, 2, 3)]
+
+    def put(self, day, sid, projects=None, told=True):
+        st = story.new_state(day, 0)
+        if told:
+            st["story"]["big_picture"] = "SAMPLE story of %s" % day
+        if projects is not None:
+            st["projects"] = projects
+        p = story.state_path(self.fx.store_root / "stories", sid, day)
+        story.save_state(p, st)
+        return p
+
+    def spent(self, usd, calls):
+        (self.fx.config / "anthropic-spend.json").write_text(json.dumps({"months": {model_api.month_of(NOW): {"usd": usd, "calls": calls}}}))
+
+    def view(self, now=NOW, **override):
+        pr = {k: dict(v, active=True) for k, v in self.fx.projects().items()}
+        for k, v in override.items():
+            pr[k].update(v)
+        return story.tell_view(pr, store_root=self.fx.store_root, now=now)
+
+    def test_days_with_a_story_per_project_and_the_last_one(self):
+        self.put("2026-10-17", self.A, ["sampleapp"])
+        self.put("2026-10-14", self.A, ["sampleapp", "sampletool"])    # one session, two projects: a day for each
+        self.put("2026-10-14", self.B, ["sampleapp"])                  # a second session that day: still one day
+        self.put("2026-10-12", self.A, ["sampleapp"], told=False)      # a file with nothing told is no story
+        self.put("2026-10-04", self.C, ["sampletool"])                 # the oldest day kept
+        self.put("2026-10-03", self.C, ["sampletool"])                 # past the days kept: not counted
+        v = self.view()
+        self.assertEqual((v["today"], v["window"], v["keep_days"]), ("2026-10-17", ["2026-10-04", "2026-10-17"], 14))
+        self.assertEqual([(p["id"], p["name"], p["days"], p["last"]) for p in v["projects"]],
+                         [("sampleapp", "SampleApp", 2, "2026-10-17"), ("sampletool", "SampleTool", 2, "2026-10-14"),
+                          ("samplethird", "SampleThird", 0, None)])
+        self.assertEqual(v["any"], {"days": 3, "last": "2026-10-17", "ago": 0})
+
+    def test_a_stop_shows_as_days_since_the_last_story(self):
+        self.put("2026-10-12", self.A, ["sampleapp"])
+        self.assertEqual(self.view()["any"], {"days": 1, "last": "2026-10-12", "ago": 5})
+        self.assertEqual(self.view(now=NOW + timedelta(days=20))["any"], {"days": 0, "last": None, "ago": None})
+
+    def test_a_story_kept_without_its_projects_counts_for_any_project_only(self):
+        self.put("2026-10-16", self.A, None)
+        v = self.view()
+        self.assertEqual(v["any"]["days"], 1)
+        self.assertEqual([p["days"] for p in v["projects"]], [0, 0, 0])
+
+    def test_an_inactive_project_is_not_listed_and_its_story_is_still_a_story(self):
+        self.put("2026-10-16", self.A, ["samplethird"])
+        v = self.view(samplethird={"active": False})
+        self.assertEqual([p["id"] for p in v["projects"]], ["sampleapp", "sampletool"])
+        self.assertEqual(v["any"]["days"], 1)
+
+    def test_the_months_spend_against_the_cap(self):
+        self.assertEqual(self.view()["spend"], {"month": "2026-10", "usd": 0.0, "calls": 0, "cap_usd": model_api.MONTHLY_CAP_USD})
+        self.spent(1.25, 7)
+        self.assertEqual(self.view()["spend"], {"month": "2026-10", "usd": 1.25, "calls": 7, "cap_usd": model_api.MONTHLY_CAP_USD})
+
+    def test_nothing_is_written_and_a_day_past_the_days_kept_is_left_alone(self):
+        old = self.put("2026-10-01", self.A, ["sampleapp"])
+        self.put("2026-10-16", self.B, ["sampleapp"])
+        self.spent(1.25, 7)
+        listing = lambda: sorted((str(p), p.stat().st_mtime_ns) for d in (self.fx.store_root, self.fx.config) for p in d.rglob("*"))
+        before = listing()
+        self.view()
+        self.assertEqual(listing(), before)
+        self.assertTrue(old.exists())              # the sweep belongs to a project's read, never to this one
+
+    def test_the_cli_with_no_project_prints_the_numbers(self):
+        self.put("2026-10-17", self.A, ["sampleapp"])
+        self.put("2026-10-12", self.B, ["sampletool"])
+        self.spent(1.25, 7)
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=NOW.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        env.pop("QUORUM_MODEL_FAKE", None)
+        p = subprocess.run([sys.executable, str(HERE / "story.py")], env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Stories kept, last 14 days (2026-10-04 → 2026-10-17, KST)", p.stdout)
+        self.assertRegex(p.stdout, r"(?m)^  sampleapp +1 day +last 2026-10-17$")
+        self.assertRegex(p.stdout, r"(?m)^  sampletool +1 day +last 2026-10-12$")
+        self.assertRegex(p.stdout, r"(?m)^  samplethird +0 days +last —$")
+        self.assertRegex(p.stdout, r"(?m)^  any project +2 of 14 days · last story 2026-10-17 \(today\)$")
+        self.assertIn("This month (2026-10): $1.25 of $%.2f in 7 calls" % model_api.MONTHLY_CAP_USD, p.stdout)
+        self.assertNotIn(KEY, p.stdout + p.stderr)
+        # five days on with nothing told since: the stop is on the line
+        env["QUORUM_RADIO_NOW"] = (NOW + timedelta(days=5)).isoformat()
+        p = subprocess.run([sys.executable, str(HERE / "story.py")], env=env, capture_output=True, text=True)
+        self.assertRegex(p.stdout, r"(?m)^  any project +2 of 14 days · last story 2026-10-17 \(5 days ago\)$")
+        # the help names both forms and exits 0; an unknown project is still an error
+        h = subprocess.run([sys.executable, str(HERE / "story.py"), "--help"], env=env, capture_output=True, text=True)
+        self.assertEqual(h.returncode, 0)
+        self.assertIn("quorum story <project>", h.stderr)
+        self.assertIn("With no project", h.stderr)
+        x = subprocess.run([sys.executable, str(HERE / "story.py"), "nosuchproject"], env=env, capture_output=True, text=True)
+        self.assertEqual(x.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

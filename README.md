@@ -33,6 +33,7 @@ quorum hook --report [--since <ISO8601>] [--json]
 quorum hook --replay [--sessions N] [--show N] [--json]
 quorum radio <project> [--fake] [--no-voice] [--events]
 quorum radio inputs <project>
+quorum story                     # no project: days with a story per project, the month's spend ($0)
 quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
 quorum terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
 quorum trend <project> [--tell] [--fake] [--json]
@@ -331,7 +332,11 @@ sessions, for an owner who wants the high-level view, not the code.
   path** (`radio_store.STORY_KEEP_DAYS`; recaps keep their 7). A flat
   `stories/<id>.json` kept before this layout moves into its day's folder on first
   load, its projects worked out once by the rule above for that day.
-  `--refresh` checks first; without it `quorum story` is a $0 read.
+  `--refresh` checks first; without it `quorum story <project>` is a $0 read.
+- **The numbers.** `quorum story` with no project prints, for each active project, the days with
+  a story among the 14 kept and the last one; the same over any project, with the days since the
+  last story; and this month's spend against the cap. $0: it writes nothing and sweeps nothing. A
+  story kept without its projects counts for any project only.
 
 ## Trend
 

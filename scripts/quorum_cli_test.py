@@ -95,6 +95,7 @@ class QuorumCliCase(unittest.TestCase):
         self.assertIn("quorum story <project>", p.stderr)
         p = self.run_cli(["--help"])
         self.assertIn("story <project>", p.stderr)
+        self.assertIn("with no project", p.stderr)
         self.assertNotIn("brainstorm <project>", p.stderr)
 
     def test_trend_runs_trend_py(self):
