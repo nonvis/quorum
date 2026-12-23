@@ -416,6 +416,35 @@ class SpendReadoutCase(unittest.TestCase):
         rows = {m["model"]: m for m in json.loads(p.stdout)["models"]}
         self.assertEqual(rows["claude-fable-5-2"]["rate_source"], "exact")
 
+    def test_opus_5_6_and_sonnet_5_6_price_at_their_own_rate(self):
+        """Opus 5.6 $4/$20 and Sonnet 5.6 $2/$10, the 5.5 rows' prices (the
+        claude-api skill's model table in the 2.1.357 bundle and the pricing
+        page, 2026-12-23). Without rows they took the family guesses, $5/$25 and
+        $3/$15."""
+        for mid, want in (("claude-opus-5-6", 0.024), ("claude-sonnet-5-6", 0.012)):
+            with self.subTest(mid):
+                self.assertAlmostEqual(
+                    self.price_of(mid, input_tokens=1000, output_tokens=1000),
+                    want, places=6)
+
+    def test_opus_5_6_and_sonnet_5_6_cache_read_is_flat(self):
+        """$0.20 and $0.10 per MTok (0.05x input), not the 0.1x default."""
+        for mid, want in (("claude-opus-5-6", 0.20), ("claude-sonnet-5-6", 0.10)):
+            with self.subTest(mid):
+                self.assertAlmostEqual(
+                    self.price_of(mid, cache_read_input_tokens=1_000_000),
+                    want, places=6)
+
+    def test_opus_5_6_and_sonnet_5_6_are_exact_rows_not_family_guesses(self):
+        for mid in ("claude-opus-5-6", "claude-sonnet-5-6"):
+            with self.subTest(mid):
+                self.seed_one(mid, input_tokens=1000)        # one transcript file: each seed replaces the last
+                p = self.run_readout(iso(self.now - timedelta(hours=1)), ["--json"])
+                out = json.loads(p.stdout)
+                rows = {m["model"]: m for m in out["models"]}
+                self.assertEqual(rows[mid]["rate_source"], "exact")
+                self.assertEqual(out["family_rate_models"], [])
+
     def test_a_longer_unseen_id_is_not_its_prefix_model(self):
         """claude-opus-5-7 is an unseen model, not claude-opus-5: it must be
         flagged as a family-rate guess, never silently priced as Opus 5."""
