@@ -41,7 +41,7 @@ sys.path.insert(0, str(HERE))
 import radio_projects  # noqa: E402
 
 REPO = HERE.parent
-MODEL = os.environ.get("QUORUM_OVERNIGHT_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("QUORUM_OVERNIGHT_MODEL", "claude-opus-5-6")
 EFFORT = "xhigh"                  # was read from the user's settings, which no longer load
 BUDGET_USD = "60"               # the model stops itself here; a night has cost $10–30 list
 TIMEOUT_S = 3 * 3600              # the run prompt's own STOP is earlier; this is the kill

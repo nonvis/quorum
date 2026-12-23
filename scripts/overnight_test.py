@@ -131,6 +131,16 @@ class CommandTest(Case):
         self.assertIn("--setting-sources", cmd)
         self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "project")  # the vault's hooks + tracked allows
 
+    def test_the_night_runs_on_opus_5_6_with_an_exact_rate_row(self):
+        # The default, read with the env override unset in a fresh interpreter; the night's spend line needs an
+        # exact rate row for whatever model the verb names.
+        env = {k: v for k, v in os.environ.items() if k != "QUORUM_OVERNIGHT_MODEL"}
+        r = subprocess.run([sys.executable, "-c", "import overnight; print(overnight.MODEL)"], cwd=str(HERE), env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "claude-opus-5-6", r.stderr)
+        import spend_readout
+        self.assertEqual(spend_readout.resolve_rate(r.stdout.strip())[1], "exact")
+
     def test_the_effort_is_set_by_the_verb_not_the_users_settings(self):
         cmd = overnight.Runner().command(overnight.plan(self.vault, "sampletwo"), self.vault, "0123abcd-0000-4000-8000-000000000000")
         self.assertIn("--effort", cmd)
