@@ -18,6 +18,8 @@ import overnight  # noqa: E402
 NOW = datetime(2026, 10, 29, 13, 0, tzinfo=timezone.utc)      # 22:00 KST, 10-29
 RUN_PROMPT = "01_Projects/SampleTool/30 - Run Prompt — The Overnight.md"
 LEDGER = "01_Projects/SampleTool/31 - Overnight Ledger.md"
+S2 = "01_Projects/SampleTwo"
+LATER = datetime(2026, 11, 20, 3, 0, tzinfo=timezone.utc)     # 12:00 KST, 11-20: nights to 11-13 are a week old
 
 
 def git(d, *args):
@@ -398,6 +400,146 @@ class ScoreTest(Case):
     def test_a_missing_ledger_scores_nothing(self):
         with self.assertRaises(overnight.OvernightError):
             overnight.score(self.vault, "01_Projects/SampleTool/99 - nope.md")
+
+    # ── the cited score: fixtures ──
+    def _note(self, rel, body=""):
+        p = self.vault / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("---\ntitle: SAMPLE\n---\n%s\n" % body)
+
+    def _ledger(self, *rows, above=""):
+        (self.vault / LEDGER).write_text(
+            "---\ntitle: Overnight Ledger\n---\n# Overnight Ledger\n\n%s\n\n"
+            "| Night | Project | Draft | Lane | Verdict | Landed |\n|---|---|---|---|---|---|\n" % above
+            + "".join("| %s |\n" % " | ".join(r) for r in rows))
+
+    def _score_cli(self, now, *args):
+        env = dict(os.environ, QUORUM_VAULT=str(self.vault), QUORUM_OVERNIGHT_NOW=now.isoformat(),
+                   QUORUM_OVERNIGHT_STORE=str(Path(self.tmp.name) / "store"))
+        return subprocess.run([sys.executable, str(HERE / "overnight.py"), "score"] + list(args), env=env,
+                              capture_output=True, text=True)
+
+    def test_cited_a_design_note_makes_it_cited_and_beyond(self):
+        self._note(S2 + "/Research/16 - SAMPLE alpha.md")
+        self._note(S2 + "/Design/03 - SAMPLE design.md", "built on [[16 - SAMPLE alpha]]")
+        self._ledger(("2026-10-28 n1", "sampletwo", "Inbox/00 SAMPLE draft A", "research", "Keep", "Research/16"))
+        c = overnight.cited(self.vault, LATER)
+        self.assertEqual(c["through"], "2026-11-13")
+        self.assertEqual(c["projects"], {"sampletwo": {"notes": 1, "cited": 1, "beyond": 1, "uncited": [], "missing": []}})
+
+    def test_cited_only_by_the_briefing_the_roadmap_or_the_decisions_is_cited_not_beyond(self):
+        for n, name in (("16", "alpha"), ("17", "beta"), ("18", "gamma"), ("19", "delta")):
+            self._note(S2 + "/Research/%s - SAMPLE %s.md" % (n, name))
+        self._note(S2 + "/28 - Briefing.md", "[[16 - SAMPLE alpha]]")        # the projects file's notes glob
+        self._note(S2 + "/02 - Roadmap.md", "[[17 - SAMPLE beta]]")
+        self._note(S2 + "/06 - Decisions (SAMPLE).md", "[[18 - SAMPLE gamma]]")
+        # a note of that name in a subfolder is no index note: the morning step does not write it
+        self._note(S2 + "/Design/02 - Roadmap of SAMPLE.md", "[[19 - SAMPLE delta]]")
+        self._ledger(*[("2026-10-28 n1", "sampletwo", "Inbox/0%d SAMPLE draft" % i, "research", "Keep", "Research/%s" % n)
+                       for i, n in enumerate(("16", "17", "18", "19"))])
+        s = overnight.cited(self.vault, LATER)["projects"]["sampletwo"]
+        self.assertEqual(s, {"notes": 4, "cited": 4, "beyond": 1, "uncited": [], "missing": []})
+
+    def test_cited_the_overnights_own_files_and_a_note_map_do_not_count(self):
+        self._note(S2 + "/Research/18 - SAMPLE gamma.md")
+        self._note(S2 + "/Research/19 - SAMPLE sibling.md", "[[18 - SAMPLE gamma]]")
+        self._note("Action Queue/05 - Morning report — overnight, sampletwo (SAMPLE).md", "[[18 - SAMPLE gamma]]")
+        self._note("00_Inbox/00 - SAMPLE depth draft.md", "[[18 - SAMPLE gamma]]")
+        self._note(S2 + "/07 - Note Map.md", "[[18 - SAMPLE gamma]]")
+        with open(self.vault / RUN_PROMPT, "a") as f:
+            f.write("\nnext gaps: [[18 - SAMPLE gamma]]\n")
+        self._ledger(("2026-10-28 n1", "sampletwo", "Inbox/00 SAMPLE draft", "research", "Keep", "Research/18"),
+                     above="landed as [[18 - SAMPLE gamma]]")
+        s = overnight.cited(self.vault, LATER)["projects"]["sampletwo"]
+        self.assertEqual(s, {"notes": 1, "cited": 0, "beyond": 0, "uncited": ["Research/18 - SAMPLE gamma"], "missing": []})
+        r = self._score_cli(LATER)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sampletwo   cited 0/1 · beyond 0\n    uncited  Research/18 - SAMPLE gamma\n", r.stdout)
+
+    def test_cited_a_depth_row_into_a_kept_note_scores_one_note(self):
+        self._note(S2 + "/Research/16 - SAMPLE alpha.md")
+        self._note(S2 + "/Design/03 - SAMPLE design.md", "[[16 - SAMPLE alpha]]")
+        self._ledger(("2026-10-28 n1", "sampletwo", "Inbox/00 SAMPLE draft A", "research", "Keep", "Research/16"),
+                     ("2026-10-29 n2", "sampletwo", "Inbox/00 Research/16 §4 SAMPLE", "depth", "Keep", "Research/16 §5"),
+                     ("2026-10-30 n3", "sampletwo", "Inbox/01 Research/16 §5 SAMPLE", "depth", "Keep", "SampleTwo/Research/16 §6 (n3)"))
+        s = overnight.cited(self.vault, LATER)["projects"]["sampletwo"]
+        self.assertEqual((s["notes"], s["cited"], s["beyond"]), (1, 1, 1))
+
+    def test_cited_leaves_out_a_night_younger_than_seven_kst_days(self):
+        for n, name in (("16", "alpha"), ("17", "beta")):
+            self._note(S2 + "/Research/%s - SAMPLE %s.md" % (n, name))
+        self._ledger(("2026-11-13 n1", "sampletwo", "Inbox/00 SAMPLE draft A", "research", "Keep", "Research/16"),
+                     ("2026-11-14 n2", "sampletwo", "Inbox/00 SAMPLE draft B", "research", "Keep", "Research/17"))
+        # 2026-11-19 16:00 UTC is 11-20 01:00 KST: by the KST day the 11-13 night is 7 days old, by the UTC day 6
+        edge = datetime(2026, 11, 19, 16, 0, tzinfo=timezone.utc)
+        c = overnight.cited(self.vault, edge)
+        self.assertEqual(c["through"], "2026-11-13")
+        self.assertEqual(c["projects"]["sampletwo"]["uncited"], ["Research/16 - SAMPLE alpha"])
+        r = self._score_cli(edge)
+        self.assertIn("nights to 2026-11-13", r.stdout)
+        self.assertIn("sampletwo   cited 0/1 · beyond 0", r.stdout)
+        self.assertNotIn("SAMPLE beta", r.stdout)
+        # six days on from the second night nothing is a week old: the cited block is not printed at all
+        r = self._score_cli(datetime(2026, 11, 19, 3, 0, tzinfo=timezone.utc))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sampletwo   kept 2/2 (discarded 0, pending 0) · research 2/2", r.stdout)
+        self.assertNotIn("cited", r.stdout)
+
+    def test_cited_reads_the_landed_cell(self):
+        for cell, want in (
+                ("Research/31, /30, /28 §5", ["31", "30", "28"]),
+                ("Research/42 §5 (n7)", ["42"]),
+                ("Research/104; Design/05 S5 + Pitch/09 §3 marked edits", ["104"]),
+                ("SampleTwo/Research/02 §5", ["02"]),
+                ("Research/12 §5, /13 §4", ["12", "13"]),
+                ("Research/46; ST/72 reworded", ["46"]),
+                ("Research/26; Sample Mode/00 §2, §6 corrected (finding 3)", ["26"]),
+                ("Research/41 §5 (n6); Pitch/04:17 reworded", ["41"]),
+                ("Research/16, /16 §5", ["16"]),
+                ("Research/16; Design/05, /06 §2", ["16"]),          # the bare /06 continues Design's list
+                ("Design/05, /06; 3/4 of Pitch/09", []),
+                ("—", []), ("", [])):
+            self.assertEqual(overnight.landed_notes(cell), want, cell)
+
+    def test_cited_a_landed_number_with_no_file_is_missing_and_named(self):
+        self._note(S2 + "/Research/16 - SAMPLE alpha.md")
+        self._note(S2 + "/Design/03 - SAMPLE design.md", "[[16 - SAMPLE alpha]]")
+        self._ledger(("2026-10-28 n1", "sampletwo", "Inbox/00 SAMPLE draft A", "research", "Keep", "Research/16"),
+                     ("2026-10-28 n1", "sampletwo", "Inbox/01 SAMPLE draft B", "research", "Keep", "Research/02"),
+                     ("2026-10-29 n2", "sampletwo", "Inbox/00 Research/02 §4 SAMPLE", "depth", "Keep", "SampleTwo/Research/02 §5"),
+                     ("2026-10-28 n1", "sampleold", "Inbox/02 SAMPLE draft C", "research", "Keep", "Research/00"))
+        c = overnight.cited(self.vault, LATER)["projects"]
+        self.assertEqual(c["sampletwo"], {"notes": 2, "cited": 1, "beyond": 1, "uncited": [], "missing": ["Research/02"]})
+        self.assertIsNone(c["sampleold"])                                  # a ledger project the projects file no longer has
+        r = self._score_cli(LATER)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sampletwo   cited 1/2 · beyond 1\n    missing  Research/02\n", r.stdout)
+        self.assertIn("sampleold   not in the projects file", r.stdout)
+        r = self._score_cli(LATER, "sampletwo")
+        self.assertNotIn("sampleold", r.stdout)
+
+    def test_cited_scores_keep_rows_only(self):
+        for n, name in (("16", "alpha"), ("40", "dropped"), ("41", "waiting")):
+            self._note(S2 + "/Research/%s - SAMPLE %s.md" % (n, name))
+        self._ledger(("2026-10-28 n1", "sampletwo", "Inbox/00 SAMPLE draft A", "research", "Keep", "Research/16"),
+                     ("2026-10-28 n1", "sampletwo", "Inbox/01 SAMPLE draft B", "research", "Discard", "Research/40"),
+                     ("2026-10-28 n1", "sampletwo", "Inbox/02 SAMPLE draft C", "research", "", "Research/41"))
+        s = overnight.cited(self.vault, LATER)["projects"]["sampletwo"]
+        self.assertEqual(s, {"notes": 1, "cited": 0, "beyond": 0, "uncited": ["Research/16 - SAMPLE alpha"], "missing": []})
+
+    def test_cited_prints_under_the_kept_lines_which_stay_as_they_were(self):
+        self._note(S2 + "/Research/16 - SAMPLE alpha.md")
+        self._note(S2 + "/Design/03 - SAMPLE design.md", "[[16 - SAMPLE alpha]]")       # the setUp ledger: Research/16, /17, /00
+        r = self._score_cli(LATER)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "samplethird kept 1/1 (discarded 0, pending 0) · research 1/1",
+            "sampletwo   kept 2/4 (discarded 1, pending 1) · depth 0/1 · research 2/3",
+            "cited · kept notes of nights to 2026-11-13 · beyond = past the briefing, roadmap and decisions",
+            "samplethird cited 0/1 · beyond 0",
+            "    missing  Research/00",
+            "sampletwo   cited 1/2 · beyond 1",
+            "    missing  Research/17"])
 
 
 class CliTest(Case):

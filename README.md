@@ -482,7 +482,14 @@ day spent on it (`scripts/overnight.py`; `quorum overnight <project>`).
 - **The morning** is a session the owner opens ("check the morning report"): it
   applies the Keep / Discard ticks and appends one row per draft to the vault's
   overnight ledger note (`overnight.ledger`). **`quorum overnight score [project]`**
-  reads that ledger ($0): kept ÷ drafted per project and lane.
+  reads that ledger ($0): kept ÷ drafted per project and lane, and under it the cited
+  score. For the kept notes of nights at least 7 days old (KST), per project: how many a
+  note links to (`cited`), and how many a note other than the project's briefing,
+  `NN - Roadmap*` and `NN - Decision*` does (`beyond`: the morning step writes those
+  links itself). The backlinks are the vault index's, as `quorum links` prints them; a
+  note in the same `Research/` folder, `Action Queue/`, `00_Inbox/`, the run prompt, the
+  ledger and a Note Map never count. An uncited note is listed by name, and a Landed
+  number with no file under the project's `Research/` is listed as `missing`.
 - **Nothing schedules it.** No timer, login item or idle trigger; a mention of the
   note, an injected copy or a briefing row naming it is never a start — the note's
   own first line says so.

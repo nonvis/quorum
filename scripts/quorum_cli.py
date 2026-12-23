@@ -158,7 +158,8 @@ USAGE = """usage: quorum <command> [options]
                   the evening of a day spent on it: one Opus session from the vault
                   runs the overnight run prompt's `## Project: <id>` appendix, writes
                   drafts to 00_Inbox and one morning report to the Action Queue
-                  (per-host record .quorum/overnight/; score = the vault ledger, $0)
+                  (per-host record .quorum/overnight/; score = kept ÷ drafted from the
+                  vault ledger, then the kept notes cited, $0)
   curate [--days N] [--show N] [--json]
                   memory files no session Read or Edited in the last N (30) days,
                   with the bytes their MEMORY*.md rows cost every session ($0;

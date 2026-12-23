@@ -13,12 +13,14 @@ status, cost (the model's own total), the inbox drafts and the morning report th
 the spend line. One night per project per KST day: a done night refuses a second run; a failed or
 timed-out one may be rerun. `quorum overnight score` is $0: it reads the vault's overnight ledger note
 (`overnight.ledger`), where the morning session records Keep / Discard per draft, and prints kept ÷
-drafted per project and lane — the number Decision #127 asked for.
+drafted per project and lane — the number Decision #127 asked for — and under it the cited score: of the
+kept notes of nights at least a week old, how many a note links to, and how many beyond the project's
+briefing, roadmap and decisions (the backlinks are the vault index's; uncited and missing notes by name).
 
 Usage:
   quorum overnight <project> [--dry-run] [--events]     run tonight's night for one project
   quorum overnight list                                 this host's nights, newest first
-  quorum overnight score [project]                      kept ÷ drafted from the vault ledger ($0)
+  quorum overnight score [project]                      kept ÷ drafted, then the kept notes cited ($0)
 Env: QUORUM_VAULT (default ~/nonvis/second-brain) · QUORUM_OVERNIGHT_MODEL · QUORUM_CLAUDE ·
      QUORUM_OVERNIGHT_FAKE=1 (the fake runner, no model call) · QUORUM_OVERNIGHT_STORE · QUORUM_OVERNIGHT_NOW
 Exit: 0 ok · 1 refused or failed (the reason on stderr) · 2 usage
@@ -453,19 +455,25 @@ def _blank():
     return {"drafted": 0, "kept": 0, "discarded": 0, "pending": 0}
 
 
-def score(vault, ledger_rel, pid=None):
-    """kept ÷ drafted per project and lane, from the vault's ledger note: a markdown table
-    `| Night | Project | Draft | Lane | Verdict | Landed |` the morning session appends to ($0)."""
+def _rows(vault, ledger_rel):
+    """The rows of the vault's ledger note, a markdown table `| Night | Project | Draft | Lane | Verdict | Landed |`
+    the morning session appends to, each as its cells."""
     path = Path(vault) / ledger_rel
     if not ledger_rel or not path.is_file():
         raise OvernightError("no overnight ledger at %s" % (path if ledger_rel else "(unset: overnight.ledger in the projects file)"))
-    out = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.startswith("|"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) < 5 or cells[0].lower() == "night" or set(cells[0]) <= set("-: "):
             continue
+        yield cells
+
+
+def score(vault, ledger_rel, pid=None):
+    """kept ÷ drafted per project and lane, from the vault's ledger note ($0)."""
+    out = {}
+    for cells in _rows(vault, ledger_rel):
         project = cells[1].lower()
         if not project or (pid and project != pid):
             continue
@@ -478,6 +486,87 @@ def score(vault, ledger_rel, pid=None):
             d["drafted"] += 1
             d[key] += 1
     return out
+
+
+# A folder path and a note number (`Research/21`, `Proj/Research/02`, `Design/05`), or a bare `/20` after one.
+LANDED = re.compile(r"(?:([A-Za-z][\w&]*(?:/[A-Za-z][\w&]*)*)|(?<![\w/]))/(\d{1,3})\b")
+INDEX_NOTE = re.compile(r"\d{2,3} - (?:Roadmap|Decision)")
+
+
+def landed_notes(cell):
+    """The Research numbers a ledger row's Landed cell names, each once: `Research/31, /30, /28 §5` is three
+    (a bare /NN continues the list), `Research/07; Design/05 §4` is one (another folder says where the note
+    was applied), `Proj/Research/02` is Research/02."""
+    out, research = [], False
+    for m in LANDED.finditer(cell):
+        if m.group(1):
+            research = m.group(1).rsplit("/", 1)[-1] == "Research"
+        if research and m.group(2) not in out:
+            out.append(m.group(2))
+    return out
+
+
+def cited(vault, now, pid=None):
+    """The second score ($0): per project, the kept notes of nights at least 7 KST days old, how many a note links
+    to (`cited`), and how many a note other than the project's index notes does (`beyond`: the briefing and
+    `NN - Roadmap*` / `NN - Decision*` in the project folder get their links from the morning step itself).
+    The backlinks are the vault index's, as `quorum links` prints them. Never a citation: a note in the same
+    Research folder, Action Queue/, 00_Inbox/, the run prompt, the ledger, a Note Map. A Landed number with no
+    file is `missing`. -> {"through": date, "projects": {id: {notes, cited, beyond, uncited, missing} | None}}"""
+    import fnmatch
+    import vault_index
+    vault = Path(vault).resolve()
+    data = radio_projects.read_file(vault)
+    ov = data.get("overnight") or {}
+    through = (now.astimezone(KST).date() - timedelta(days=7)).isoformat()
+    wanted = {}
+    for cells in _rows(vault, ov.get("ledger") or ""):
+        project, night = cells[1].lower(), cells[0][:10]
+        if not cells[4].lower().startswith("keep") or (pid and project != pid):
+            continue
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", night) or night > through:
+            continue
+        nums = wanted.setdefault(project, [])
+        nums += [n for n in landed_notes(cells[5] if len(cells) > 5 else "") if n not in nums]
+    out = {}
+    if not any(wanted.values()):
+        return {"through": through, "projects": out}
+    own = {"vault:" + r for r in (ov.get("run_prompt"), ov.get("ledger")) if r}
+    idx = vault_index.Index(vault / ".quorum" / "index.db", vault, vault_index.default_memory(vault))
+    try:
+        idx.refresh()
+        for project, nums in wanted.items():
+            p = (data.get("projects") or {}).get(project) or {}
+            folder = (p.get("folders") or [""])[0]
+            if not nums:
+                continue
+            if not folder:
+                out[project] = None                 # a ledger project the projects file no longer has
+                continue
+            s = out[project] = {"notes": len(nums), "cited": 0, "beyond": 0, "uncited": [], "missing": []}
+            skip = ("vault:%s/Research/" % folder, "vault:Action Queue/", "vault:00_Inbox/")
+
+            def index_note(path):
+                rel = path.split(":", 1)[1]
+                return (any(fnmatch.fnmatchcase(rel, g) for g in p.get("notes") or [])
+                        or (rel.rpartition("/")[0] == folder and bool(INDEX_NOTE.match(rel.rpartition("/")[2]))))
+
+            for n in nums:
+                files = sorted((vault / folder / "Research").glob("%s - *.md" % n))
+                if not files:
+                    s["missing"].append("Research/%s" % n)
+                    continue
+                r = idx.links("vault:" + files[0].relative_to(vault).as_posix()) or {"backlinks": []}
+                backs = [b["path"] for b in r["backlinks"] if not b["path"].startswith(skip)
+                         and b["path"] not in own and not b["path"][:-3].endswith("Note Map")]
+                beyond = any(not b.startswith("vault:") or not index_note(b) for b in backs)
+                s["cited"] += bool(backs)
+                s["beyond"] += beyond
+                if not backs:
+                    s["uncited"].append("Research/%s" % files[0].stem)
+    finally:
+        idx.close()
+    return {"through": through, "projects": out}
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
@@ -543,6 +632,17 @@ def main(argv):
                 lanes = " · ".join("%s %d/%d" % (k, l["kept"], l["drafted"]) for k, l in sorted(v["by_lane"].items()))
                 print("%-11s kept %d/%d (discarded %d, pending %d) · %s" % (
                     project, v["kept"], v["drafted"], v["discarded"], v["pending"], lanes))
+            c = cited(vault, _now(), pos[0] if pos else None)
+            if c["projects"]:
+                print("cited · kept notes of nights to %s · beyond = past the briefing, roadmap and decisions" % c["through"])
+            for project, v in sorted(c["projects"].items()):
+                if v is None:
+                    print("%-11s not in the projects file" % project)
+                    continue
+                print("%-11s cited %d/%d · beyond %d" % (project, v["cited"], v["notes"], v["beyond"]))
+                for kind in ("uncited", "missing"):
+                    for name in v[kind]:
+                        print("    %s  %s" % (kind, name))
             return 0
         pid = sub
         fake = "--fake" in flags or os.environ.get("QUORUM_OVERNIGHT_FAKE") == "1"
