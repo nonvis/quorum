@@ -206,6 +206,22 @@ class WebCase(unittest.TestCase):
         self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "nope"})[0], 400)
         self.assertEqual(self.j("POST", "/api/stories/refresh", {"project": "sampleapp", "session": "../x"})[0], 400)
 
+    def test_the_overview_and_an_earlier_day(self):
+        s, v = self.j("GET", "/api/stories/overview")
+        self.assertEqual(s, 200, v)
+        self.assertEqual(set(v), {"today", "now", "days", "projects"})
+        self.assertEqual((v["today"], len(v["days"]), v["days"][-1]), ("2026-10-17", 14, "2026-10-17"))
+        app = next(p for p in v["projects"] if p["id"] == "sampleapp")
+        self.assertEqual(set(app), {"id", "name", "cells", "today"})
+        self.assertEqual((len(app["cells"]), set(app["today"])), (14, {"sessions", "live"}))
+        self.assertGreaterEqual(app["today"]["sessions"], 1)
+        s, v = self.j("GET", "/api/stories?project=sampleapp&day=2026-10-16")
+        self.assertEqual((s, v.get("day"), v.get("sessions")), (200, "2026-10-16", []), v)
+        self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
+        for bad in ("2026-10-01", "2026-10-18", "nope"):
+            s, o = self.j("GET", "/api/stories?project=sampleapp&day=" + bad)
+            self.assertEqual((s, set(o)), (400, {"error"}), bad)
+
     def test_one_job_at_a_time_for_recaps_and_stories(self):
         job = self.app._start("story", "sampleapp", [sys.executable, "-c", "import time; time.sleep(20)"])
         try:

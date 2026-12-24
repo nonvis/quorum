@@ -1595,9 +1595,68 @@ def session_view(s, st, detail=False, vault=None):
             "pending": max(0, s["size"] - offset) + sub_pending, "story": story}
 
 
-def project_story(pid, projects, vault, store_root=None, now=None, roots=None, home=None, detail=False):
-    """The project's story today, as the web reads it ($0): {project, name, day, sessions: [...]}."""
+def kept_window(now=None):
+    """The days the store keeps, oldest first, today the last (YYYY-MM-DD)."""
+    today = date.fromisoformat(day_of(now or datetime.now(timezone.utc)))
+    return [(today - timedelta(days=k)).isoformat() for k in range(radio_store.STORY_KEEP_DAYS - 1, -1, -1)]
+
+
+def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False):
+    """An earlier kept day of the project (#151), read from the store alone ($0 and read only: no transcript,
+    no sweep, nothing written): each story told that day that names the project, newest activity first, never
+    live, nothing pending. A day that is not one of the days kept, or not a date, is a ValueError."""
+    if not isinstance(day, str) or not DAY_RE.match(day) or day not in kept_window(now):
+        raise ValueError("not one of the days kept: %r" % (day,))
+    views = []
+    for f in day_files(stories_dir(store_root), day):
+        st = load_state(f)
+        ps = st.get("projects") if st else None
+        if not st or st.get("day") != day or not _told(st) or pid not in (ps if isinstance(ps, list) else []):
+            continue
+        s = {"id": f.stem, "started": st.get("started"), "last": st.get("last"), "live": False, "prompt": None,
+             "cwd": None, "size": st["offset"], "start": None, "subs": {}}
+        views.append(session_view(s, st, detail, vault=_real(vault)))
+    views.sort(key=lambda x: x.get("last") or "", reverse=True)
+    return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
+
+
+def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
+    """What Story's tiles draw (#149; $0, nothing swept, only the scan's own cache written): the days the store
+    keeps and its clock, and for each active project the stories told on each of them (a count a day, today the
+    last) and today's sessions with how many are live."""
     now = now or datetime.now(timezone.utc)
+    days = kept_window(now)
+    sdir = stories_dir(store_root)
+    active = [p for p, c in projects.items() if c.get("active", True)]
+    cells = {p: [0] * len(days) for p in active}
+    for i, day in enumerate(days):
+        for f in day_files(sdir, day):
+            st = load_state(f)
+            if not st or not _told(st):
+                continue
+            ps = st.get("projects")
+            for p in (ps if isinstance(ps, list) else []):
+                if p in cells:
+                    cells[p][i] += 1
+    real = _real(vault)
+    sess = Sessions(store_root, home, now, real).all()
+    out = []
+    for p in active:
+        cfg = projects[p]
+        repos = repo_paths(cfg, roots or radio._roots())
+        folders = [_real(os.path.join(real, f)) for f in cfg.get("folders", [])]
+        mine = [s for s in sess if belongs(s, repos, folders)]
+        out.append({"id": p, "name": cfg.get("name") or p, "cells": cells[p],
+                    "today": {"sessions": len(mine), "live": sum(1 for s in mine if s.get("live"))}})
+    return {"today": days[-1], "now": _iso(now), "days": days, "projects": out}
+
+
+def project_story(pid, projects, vault, store_root=None, now=None, roots=None, home=None, detail=False, day=None):
+    """The project's story today, as the web reads it ($0): {project, name, day, sessions: [...]}. With an
+    earlier `day`, that day from the store alone (day_story)."""
+    now = now or datetime.now(timezone.utc)
+    if day is not None and day != day_of(now):
+        return day_story(pid, projects, vault, day, store_root, now, detail)
     sdir = stories_dir(store_root)
     prepare(sdir, now, projects, vault, roots, home)
     day = day_of(now)

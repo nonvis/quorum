@@ -337,6 +337,12 @@ sessions, for an owner who wants the high-level view, not the code.
   a story among the 14 kept and the last one; the same over any project, with the days since the
   last story; and this month's spend against the cap. $0: it writes nothing and sweeps nothing. A
   story kept without its projects counts for any project only.
+- **The page.** Radio Studio's Story draws a project's day on one screen from what the stories
+  already store ($0, no call): a tile per active project with its 14 kept days and today's sessions,
+  a band of counts, and one row per session with its lane on the day's time axis (above the line who
+  decided, below it what came out). A click opens the session: right now and what is still open
+  first, then every decision and output in the order it happened, commits folded into runs. A step
+  back reads an earlier kept day from the store alone: read only, no transcript needed, no Refresh.
 
 ## Trend
 
@@ -417,8 +423,9 @@ voice. It is never a login item and never restarts itself.
 
 - **The API** (`scripts/radio_web.py`, stdlib) serves the built app and
   `/api/…`: episodes (list, script, `script.md` export, audio with HTTP Range,
-  keep, delete, feedback), stories (`GET /api/stories?project=`, a $0 read;
-  `POST /api/stories/refresh` runs `story.py refresh … --events`), recaps
+  keep, delete, feedback), stories (`GET /api/stories?project=`, a $0 read, with `&day=` an
+  earlier kept day from the store alone; `GET /api/stories/overview`, each active project's 14 kept
+  days and today's sessions, $0; `POST /api/stories/refresh` runs `story.py refresh … --events`), recaps
   (`POST /api/generate` runs `radio.py … --events`; one job at a time across
   both, relayed over SSE; cancel deletes a partial episode), the agent (`GET /
   PUT /api/agent`, `POST /api/agent/check` lists the key's models with no

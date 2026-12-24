@@ -227,14 +227,23 @@ class App:
             raise HttpError(400, "%s is inactive" % pid)
         return projects
 
-    def stories(self, pid):
+    def stories(self, pid, day=None):
+        """Today's story of the project; with `day`, an earlier kept day, read only (#151)."""
         projects = self._active(pid)
-        v = story.project_story(pid, projects, self.vault, store_root=self.store.root, now=self.now(),
-                                roots=self.roots, home=self.env.get("HOME"))
+        try:
+            v = story.project_story(pid, projects, self.vault, store_root=self.store.root, now=self.now(),
+                                    roots=self.roots, home=self.env.get("HOME"), day=day)
+        except ValueError as e:
+            raise HttpError(400, str(e))
         sp = model_api.spend_month(self.now())
         v["spend"] = {"month": sp["month"], "usd": sp["usd"], "cap_usd": sp["cap_usd"]}
         v["agent"] = {"present": model_api.key_status()["present"]}
         return v
+
+    def stories_overview(self):
+        """What Story's tiles draw (#149): each active project's 14 kept days and today's sessions ($0)."""
+        return story.overview(radio_projects.load(self.vault), self.vault, store_root=self.store.root, now=self.now(),
+                              roots=self.roots, home=self.env.get("HOME"))
 
     def refresh(self, body):
         pid = body.get("project")
@@ -511,7 +520,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:1] == ["projects"]:
             return self._projects(parts[1:], m)
         if parts == ["stories"] and m == "GET":
-            return self._send(200, a.stories((q.get("project") or [None])[0]))
+            return self._send(200, a.stories((q.get("project") or [None])[0], (q.get("day") or [None])[0]))
+        if parts == ["stories", "overview"] and m == "GET":
+            return self._send(200, a.stories_overview())
         if parts == ["stories", "refresh"] and m == "POST":
             return self._send(202, {"job": a.refresh(self._json_body()).id})
         if parts[:1] == ["terms"]:

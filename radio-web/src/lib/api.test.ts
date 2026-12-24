@@ -44,7 +44,7 @@ const STORIES: Stories = {
       cwd: '/Users/x/vault',
       checked_at: '2026-11-28T10:30:00Z',
       last_check_usd: 0.012,
-      pending: true,
+      pending: 2048,
       story: {
         big_picture: 'Radio moves to the API.',
         now: 'Writing the Story view.',

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  IDLE_RUN, checkText, choosePick, groupOutputs, modelOption, money, newCount, notePath, orderSessions, priceText,
-  readPick, reduceRun, runBusy, spendText, usd, writePick, PICK_KEY, type StoryRun,
+  IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, groupOutputs, kstHours,
+  lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, orderSessions, priceText, readPick, reduceRun,
+  rowTitle, runBusy, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
-import type { StoryEvent, StoryOutput, StorySession } from './types';
+import type { Story, StoryDecision, StoryEvent, StoryOutput, StorySession } from './types';
 
 describe('money', () => {
   it('reads costs so that a cent never vanishes', () => {
@@ -28,7 +29,7 @@ describe('money', () => {
 
 const session = (over: Partial<StorySession>): StorySession => ({
   id: 'x', short: 'x', started: '2026-11-28T00:00:00Z', last: '2026-11-28T01:00:00Z', live: false, first_prompt: '',
-  cwd: '', checked_at: null, last_check_usd: null, pending: false, story: null, ...over,
+  cwd: '', checked_at: null, last_check_usd: null, pending: 0, story: null, ...over,
 });
 
 describe('sessions', () => {
@@ -185,5 +186,153 @@ describe('a refresh, from its events', () => {
   it('takes a session event without `added` as nothing added', () => {
     const r = play([{ event: 'session', id: 's1', changed: false, cost_usd: 0 } as unknown as StoryEvent]);
     expect(r.results.s1.added).toEqual({ decisions: 0, outputs: 0 });
+  });
+});
+
+
+// ── the day at a glance (#149) and earlier days (#151) ────────────────────────────────────────────────
+
+const DAY = '2026-10-17';
+/** A KST clock time of DAY as the ISO instant the store keeps. */
+const at = (h: number, m = 0) => new Date(Date.parse(`${DAY}T00:00:00+09:00`) + (h * 60 + m) * 60_000).toISOString();
+const told = (over: Partial<Story> = {}): Story => ({ big_picture: 'SAMPLE.', now: null, decisions: [], outputs: [], open: [], ...over });
+const dec = (by: StoryDecision['by'], t: string | null, isNew = false, text = 'SAMPLE decision'): StoryDecision =>
+  ({ text, by, quote: by === 'you' ? 'SAMPLE words' : null, at: t, new: isNew });
+const outp = (kind: StoryOutput['kind'], t: string | null, isNew = false, text = 'SAMPLE output'): StoryOutput =>
+  ({ kind, text, ref: null, at: t, new: isNew });
+
+describe('the day at a glance', () => {
+  it('counts the day: sessions, live ones, who decided, what came out, what is open', () => {
+    const a = session({ id: 'a', live: true, story: told({
+      decisions: [dec('you', at(9)), dec('you', at(9)), dec('claude', at(10))],
+      outputs: [outp('commit', at(9)), outp('commit', at(10)), outp('note', at(10)), outp('push', at(11))],
+      open: ['x', 'y'],
+    }) });
+    const b = session({ id: 'b', story: told({ decisions: [dec('claude', at(12))], outputs: [outp('server', at(12))], open: ['z'] }) });
+    const c = session({ id: 'c', story: null });
+    expect(dayTotals([a, b, c])).toEqual({
+      sessions: 3, live: 1, told: 2, you: 2, claude: 2, open: 3,
+      kinds: { note: 1, commit: 2, push: 1, server: 1, file: 0 },
+    });
+    expect(dayTotals([])).toEqual({ sessions: 0, live: 0, told: 0, you: 0, claude: 0, open: 0, kinds: { note: 0, commit: 0, push: 0, server: 0, file: 0 } });
+  });
+
+  it('reads a KST hour whatever zone the host is in', () => {
+    expect(kstHours('2026-10-17T03:42:00Z', DAY)).toBeCloseTo(12.7, 5);
+    expect(kstHours('2026-10-16T15:00:00Z', DAY)).toBe(0);              // KST midnight
+    expect(kstHours('2026-10-16T14:00:00Z', DAY)).toBe(-1);             // the evening before
+  });
+
+  it('ends the lane of today at the next full hour, at least 6, and an earlier day at 24', () => {
+    expect(laneHours(DAY, DAY, new Date(at(16, 50)))).toBe(17);
+    expect(laneHours(DAY, DAY, new Date(at(17)))).toBe(17);
+    expect(laneHours(DAY, DAY, new Date(at(1, 10)))).toBe(6);
+    expect(laneHours(DAY, DAY, new Date(at(23, 59)))).toBe(24);
+    expect(laneHours('2026-10-15', DAY, new Date(at(16, 50)))).toBe(24);
+    expect(laneHours(DAY, DAY, new Date(Number.NaN))).toBe(24);          // no clock (an older server): the whole day, never a throw
+  });
+
+  it('places a session on the lane and spreads the marks of one minute apart', () => {
+    const s = session({ started: at(12), last: at(16), live: true, story: told({
+      decisions: [dec('claude', at(14)), dec('you', at(14)), dec('you', at(14)), dec('you', at(18))],
+      outputs: [outp('commit', at(14)), outp('note', at(15))],
+    }) });
+    const l = lane(s, DAY, 24, 240);
+    expect([l.start, l.end, l.live]).toEqual([120, 160, true]);
+    expect(l.decisions).toEqual([{ x: 140, kind: 'claude' }, { x: 146, kind: 'you' }, { x: 152, kind: 'you' }, { x: 180, kind: 'you' }]);
+    expect(l.outputs).toEqual([{ x: 140, kind: 'commit' }, { x: 150, kind: 'note' }]);
+  });
+
+  it('draws a crowd of marks closer together so it ends where the session does', () => {
+    const many = Array.from({ length: 11 }, () => dec('you', at(15)));
+    const l = lane(session({ started: at(12), last: at(16), story: told({ decisions: many }) }), DAY, 24, 240);
+    expect(l.decisions.length).toBe(11);
+    expect(l.decisions[0].x).toBe(150);
+    expect(l.decisions[10].x).toBeLessThanOrEqual(l.end + 8 + 20);      // 6 px apart would end at 210
+    expect(l.decisions[10].x).toBeLessThan(210);
+    expect(l.decisions[1].x - l.decisions[0].x).toBeGreaterThanOrEqual(3.5);
+  });
+
+  it('keeps a session of two minutes visible and one begun the day before inside the lane', () => {
+    const short = lane(session({ started: at(1), last: at(1, 2), story: null }), DAY, 24, 240);
+    expect([short.start, short.end]).toEqual([10, 13]);
+    const early = lane(session({ started: '2026-10-16T12:00:00Z', last: at(2), story: null }), DAY, 24, 240);
+    expect([early.start, early.end, early.decisions, early.outputs]).toEqual([0, 20, [], []]);
+    expect(lane(session({ started: at(1), last: at(1), story: told({ outputs: [outp('commit', null)] }) }), DAY, 24, 240).outputs).toEqual([]);
+  });
+
+  it('labels the lane every 3 hours', () => {
+    expect(laneTicks(17, 340)).toEqual([0, 3, 6, 9, 12, 15].map((h) => ({ x: h * 20, label: `${String(h).padStart(2, '0')}:00` })));
+    expect(laneTicks(24, 240).map((t) => t.label)).toEqual(['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00']);
+    expect(laneTicks(6, 60).map((t) => t.x)).toEqual([0, 30]);
+  });
+
+  it('tells a story in the order it happened, his decision first within a minute, commits folded into runs', () => {
+    const s = told({
+      decisions: [dec('you', at(14, 25), false, 'A'), dec('claude', at(14, 33), false, 'B')],
+      outputs: [
+        outp('commit', at(12, 46), false, 'c1'), outp('commit', at(13), false, 'c2'), outp('note', at(14, 12), false, 'n1'),
+        outp('commit', at(14, 14), false, 'c3'), outp('commit', at(14, 27), false, 'c4'), outp('commit', at(14, 33), false, 'c5'),
+        outp('push', at(15), false, 'p1'), outp('commit', null, false, 'c6'),
+      ],
+    });
+    const f = flow(s);
+    expect(f.map((e) => (e.type === 'commits' ? `commits:${e.list.map((o) => o.text).join('+')}` : e.type === 'decision' ? e.d.text : e.o.text))).toEqual([
+      'commits:c1+c2', 'n1', 'commits:c3', 'A', 'commits:c4', 'B', 'commits:c5', 'p1', 'commits:c6',
+    ]);
+    const run = f[0];
+    expect(run.type === 'commits' && [run.at, run.to]).toEqual([at(12, 46), at(13)]);
+    expect(flow(told())).toEqual([]);
+  });
+
+  it('marks nothing new when every item is new: a first check tells the whole session', () => {
+    expect(marksNew(told({ decisions: [dec('you', at(9), true)], outputs: [outp('commit', at(9), true)] }))).toBe(false);
+    expect(marksNew(told({ decisions: [dec('you', at(9), false)], outputs: [outp('commit', at(9), true)] }))).toBe(true);
+    expect(marksNew(told({ decisions: [dec('you', at(9), false)], outputs: [outp('commit', at(9), false)] }))).toBe(false);
+    expect(marksNew(told())).toBe(false);
+  });
+
+  it('titles a row: the first sentence of the big picture, else the prompt without its paste tags, else the id', () => {
+    const bp = 'The gate moved before the screen. Then the note was written.';
+    expect(rowTitle(session({ short: '5e551000', first_prompt: 'ignored', story: told({ big_picture: bp }) }))).toBe('The gate moved before the screen');
+    expect(rowTitle(session({ short: '5e551000', first_prompt: '<pasted_content id="1a2b"> Run the SAMPLE prompt.\n  My readings: one </pasted_content>', story: null })))
+      .toBe('Run the SAMPLE prompt. My readings: one');
+    expect(rowTitle(session({ short: '5e551000', first_prompt: 'x', story: told({ big_picture: '' }) }))).toBe('x');
+    expect(rowTitle(session({ short: '5e551000', first_prompt: null, story: null }))).toBe('Session 5e551000');
+    expect(rowTitle(session({ short: '5e551000', first_prompt: '   ', story: null }))).toBe('Session 5e551000');
+  });
+
+  it('cuts a long title at a word and never mid-word', () => {
+    const long = 'Sang asked for one shared set of testnet settings for every testnet registry on the Mac and the cloud box';
+    expect(cut(long, 40)).toBe('Sang asked for one shared set of testnet…');
+    expect(cut(long, 43)).toBe('Sang asked for one shared set of testnet…');
+    expect(cut('short', 40)).toBe('short');
+    expect(cut('one two, three', 9)).toBe('one two…');
+    expect(rowTitle(session({ story: told({ big_picture: long + '. More.' }) }), 40)).toBe('Sang asked for one shared set of testnet…');
+    expect(firstSentence('v0.5 stays the default. Next.')).toBe('v0.5 stays the default');
+    expect(cleanPrompt('a <pasted_content id="x">b</pasted_content>\n\n c')).toBe('a b c');
+  });
+
+  it('steps the day and stops at both ends', () => {
+    const days = ['2026-10-15', '2026-10-16', '2026-10-17'];
+    expect(stepDay(days, '2026-10-16', -1)).toBe('2026-10-15');
+    expect(stepDay(days, '2026-10-16', 1)).toBe('2026-10-17');
+    expect(stepDay(days, '2026-10-15', -1)).toBeNull();
+    expect(stepDay(days, '2026-10-17', 1)).toBeNull();
+    expect(stepDay(days, '2026-01-01', 1)).toBeNull();
+  });
+
+  it('labels a day by its date, today by name', () => {
+    expect(dayLabel('2026-10-17', '2026-10-17')).toBe('Today · Sat 17 Oct');
+    expect(dayLabel('2026-10-16', '2026-10-17')).toBe('Fri 16 Oct');
+    expect(dayLabel('2026-12-13', '2026-12-24')).toBe('Sun 13 Dec');
+  });
+
+  it('shades a tile cell by its count', () => {
+    expect(cellOpacity(0, 11)).toBe(0);
+    expect(cellOpacity(11, 11)).toBe(1);
+    expect(cellOpacity(1, 11)).toBeGreaterThan(0.3);
+    expect(cellOpacity(1, 11)).toBeLessThan(cellOpacity(6, 11));
+    expect(cellOpacity(3, 0)).toBe(0);
   });
 });

@@ -1,86 +1,130 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  BookOpen, File, FileText, FolderKanban, GitCommitHorizontal, KeyRound, RefreshCw, Server, Upload, X,
-} from 'lucide-react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import { BookOpen, BookText, ChevronDown, ChevronLeft, ChevronRight, FolderKanban, KeyRound, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import { span, when } from '@/lib/format';
+import { hm, span, when } from '@/lib/format';
 import { running, useGeneration } from '@/lib/generation';
 import { href } from '@/lib/route';
 import {
-  OUTPUT_LABEL, checkText, choosePick, groupOutputs, notePath, orderSessions, readPick, runBusy, spendText, usd, writePick,
-  type StoryRun,
+  OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, cleanPrompt, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
+  notePath, orderSessions, readPick, rowTitle, runBusy, spendText, stepDay, storyCounts, usd, writePick,
+  type DayTotals, type FlowEntry, type MarkKind, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
 import { projectTerms } from '@/lib/terms';
-import type { OutputKind, SessionChecked, Story, StoryOutput, StorySession } from '@/lib/types';
+import type { SessionChecked, StoryOutput, StorySession } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Tip } from '@/components/ui/tooltip';
-import { Elapsed, Empty, LiveDot, OnAir, ProjectTile } from '@/components/bits';
+import { Elapsed, Empty, OnAir, ProjectTile, type TileSignal } from '@/components/bits';
+import { LaneAxis, LaneSvg } from '@/components/StoryLane';
+import { MARK_LABEL, Mark } from '@/components/StoryMarks';
 import { Marked, TermCard, TermsPanel, useTermExplain, type TermMarks } from '@/components/Terms';
 
-const OUTPUT_ICON: Record<OutputKind, typeof FileText> = {
-  note: FileText,
-  commit: GitCommitHorizontal,
-  push: Upload,
-  server: Server,
-  file: File,
-};
+/** The lane's width in px: the day from 00:00 to its last hour. */
+const LANE_W = 300;
+/** One grid for the header and every row, so the lanes share one time axis. Below lg only the title and what is open show. */
+const COLS =
+  'grid grid-cols-[28px_minmax(0,1fr)_64px_14px] items-center gap-x-3 lg:grid-cols-[28px_minmax(0,1fr)_314px_104px_116px_64px_14px]';
+const LABEL = 'mt-1.5 text-[11px] uppercase tracking-wider text-muted-fg';
+const BOX_HEAD = 'mb-1 text-[10.5px] font-semibold uppercase tracking-wider';
+const NO_SIGNAL: TileSignal = { cells: Array(14).fill(0), today: { sessions: 0, live: 0 } };
 
-/** Story (#133): an active project's today, told from its Claude Code sessions. */
+/**
+ * Story (#133), read by looking (#149): a project's day on one screen. The tiles say which projects moved, the
+ * band counts the day, each session is one row with its lane on the day's time axis, and a click opens the
+ * session's whole story in the order it happened. Earlier days are one step back (#151).
+ */
 export function StoryView() {
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
   const active = (projects.data ?? []).filter((p) => p.active);
   const [picked, setPicked] = useState<string | null>(() => readPick());
   const pid = choosePick(active, picked);
+  const over = useQuery({ queryKey: ['stories', 'overview'], queryFn: api.storiesOverview, refetchInterval: 60_000 });
+  const today = over.data?.today ?? null;
+  const days = over.data?.days ?? [];
+  // An earlier day, or null for today. A pick that has left the days kept falls back to today.
+  const [dayPick, setDayPick] = useState<string | null>(null);
+  const day = dayPick && dayPick !== today && days.includes(dayPick) ? dayPick : null;
+  const [openId, setOpenId] = useState<string | null>(null);
   const pick = (id: string) => {
     setPicked(id);
     writePick(id);
+    setOpenId(null);
   };
   const q = useQuery({
-    queryKey: ['stories', pid],
-    queryFn: () => api.stories(pid!),
+    queryKey: ['stories', pid, day],
+    queryFn: () => api.stories(pid!, day),
     enabled: !!pid,
-    refetchInterval: 60_000, // $0: keeps the live dots and the news marks current
+    refetchInterval: day ? false : 60_000, // $0: keeps the live dots and the news marks current
   });
   const sj = useStoryJob();
   const g = useGeneration();
   const recapOn = running(g.phase);
   const checking = runBusy(sj.phase);
-  const data = q.data;
+  const data = q.data && q.data.project === pid ? q.data : undefined;
   const noKey = data?.agent.present === false;
   const sessions = orderSessions(data?.sessions ?? []);
   const mine = sj.project === pid;
   const results: Record<string, SessionChecked> = mine ? sj.results : {};
   const blocked = checking || recapOn || noKey;
   const name = data?.name ?? active.find((p) => p.id === pid)?.name ?? pid ?? '';
+  const shown = data?.day ?? day ?? today;
+  const hours = shown ? laneHours(shown, today ?? shown, over.data?.now ? new Date(over.data.now) : new Date()) : 24;
+  const ticks = laneTicks(hours, LANE_W);
+  const totals = dayTotals(sessions);
+  const signals = new Map((over.data?.projects ?? []).map((p) => [p.id, p as TileSignal]));
   // Terms (#139): the project's own list, marked in its stories; a mark opens the term's card.
   const termsQ = useQuery({ queryKey: ['terms', pid], queryFn: () => api.terms(pid!), enabled: !!pid });
   const termList = termsQ.data && termsQ.data.project === pid ? termsQ.data : null;
   const ex = useTermExplain(pid);
   const [card, setCard] = useState<{ project: string; term: string } | null>(null);
+  const [termsOpen, setTermsOpen] = useState(false);
   const cardTerm = card && card.project === pid ? card.term : null;
   const marks: TermMarks = { terms: projectTerms(termList, pid), open: (term) => pid && setCard({ project: pid, term }) };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
+    <div className="mx-auto max-w-7xl space-y-4 px-4 py-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Story</h1>
-          <p className="text-sm text-muted-fg">Today’s work on this project, told from its Claude Code sessions.</p>
+          <p className="text-sm text-muted-fg">
+            {day && today
+              ? `${name}’s work on ${dayLabel(day, today)}, as its stories were kept.`
+              : 'Today’s work on this project, told from its Claude Code sessions.'}
+          </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {today && shown && (
+            <DayStep
+              days={days}
+              day={day ?? today}
+              today={today}
+              onPick={(d) => {
+                setDayPick(d === today ? null : d);
+                setOpenId(null);
+              }}
+            />
+          )}
+          {pid && (
+            <Button variant="outline" size="sm" onClick={() => setTermsOpen(true)}>
+              <BookText /> Terms{termList ? ` · ${termList.terms.length}` : ''}
+            </Button>
+          )}
           {data && <span className="text-xs text-muted-fg">This month: {spendText(data.spend)}</span>}
-          <Button
-            disabled={!pid || blocked || sessions.length === 0}
-            onClick={() => pid && sj.refresh(pid)}
-            title="Check every session of this project: only what is new since the last check is read."
-          >
-            <RefreshCw className={cn(checking && mine && !sj.session && 'animate-spin')} /> Refresh
-          </Button>
+          {!day && (
+            <Button
+              disabled={!pid || blocked || sessions.length === 0}
+              onClick={() => pid && sj.refresh(pid)}
+              title="Check every session of this project: only what is new since the last check is read."
+            >
+              <RefreshCw className={cn(checking && mine && !sj.session && 'animate-spin')} /> Refresh
+            </Button>
+          )}
         </div>
       </div>
 
@@ -93,9 +137,15 @@ export function StoryView() {
           </Empty>
         </Card>
       ) : (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]">
           {active.map((p) => (
-            <ProjectTile key={p.id} p={p} on={p.id === pid} onClick={() => pick(p.id)} />
+            <ProjectTile
+              key={p.id}
+              p={p}
+              on={p.id === pid}
+              onClick={() => pick(p.id)}
+              signal={signals.get(p.id) ?? (over.isError ? null : NO_SIGNAL)}
+            />
           ))}
         </div>
       )}
@@ -110,9 +160,26 @@ export function StoryView() {
           onClose={() => setCard(null)}
         />
       )}
+      {pid && (
+        <Dialog open={termsOpen} onOpenChange={setTermsOpen}>
+          <DialogContent className="max-w-md gap-0 p-3 pt-11">
+            <DialogPrimitive.Title className="sr-only">Terms</DialogPrimitive.Title>
+            <DialogPrimitive.Description className="sr-only">Ids from this project’s notes, marked in its stories.</DialogPrimitive.Description>
+            <TermsPanel
+              project={pid}
+              name={name}
+              list={termList}
+              loading={termsQ.isLoading}
+              ex={ex}
+              onOpen={(term) => {
+                setTermsOpen(false);
+                setCard({ project: pid, term });
+              }}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-        <div className="min-w-0 space-y-5">
       {sj.phase !== 'idle' && mine && <RunPanel run={sj} sessions={sessions} onDismiss={sj.dismiss} />}
       {sj.phase !== 'idle' && !mine && checking && (
         <p className="text-xs text-muted-fg">
@@ -121,7 +188,7 @@ export function StoryView() {
       )}
       {recapOn && <p className="text-xs text-muted-fg">A recap is running; Refresh waits for it.</p>}
 
-      {noKey && (
+      {noKey && !day && (
         <Card className="flex flex-wrap items-center gap-3 p-4">
           <KeyRound className="size-5 shrink-0 text-accent" />
           <div className="min-w-0 flex-1 text-sm">
@@ -134,11 +201,10 @@ export function StoryView() {
         </Card>
       )}
 
-      {!pid ? null : q.isLoading ? (
+      {!pid ? null : q.isLoading || !shown ? (
         <div className="space-y-3">
-          {[0, 1].map((i) => (
-            <div key={i} className="h-48 animate-pulse rounded-xl bg-muted" />
-          ))}
+          <div className="h-16 animate-pulse rounded-xl bg-muted" />
+          <div className="h-64 animate-pulse rounded-xl bg-muted" />
         </div>
       ) : q.isError ? (
         <Card className="p-6 text-sm text-danger">
@@ -146,40 +212,413 @@ export function StoryView() {
         </Card>
       ) : sessions.length === 0 ? (
         <Card>
-          <Empty icon={<BookOpen />} title="Nothing today yet">
-            No Claude Code sessions touched {name} today.
-          </Empty>
+          {day && today ? (
+            <Empty icon={<BookOpen />} title="No story kept">
+              Nothing was told for {name} on {dayLabel(day, today)}.
+            </Empty>
+          ) : (
+            <Empty icon={<BookOpen />} title="Nothing today yet">
+              No Claude Code sessions touched {name} today.
+            </Empty>
+          )}
         </Card>
       ) : (
-        <div className="space-y-4">
-          {sessions.map((s) => (
-            <SessionCard
-              key={s.id}
-              s={s}
-              result={results[s.id] ?? null}
-              disabled={blocked}
-              spinning={checking && mine && (sj.session === s.id || !sj.session)}
-              noKey={noKey}
-              marks={marks}
-              onRefresh={() => pid && sj.refresh(pid, s.id)}
-            />
-          ))}
-        </div>
+        <>
+          <DayBand t={totals} />
+          <Card className="overflow-hidden">
+            <div className={cn(COLS, 'border-b px-4 pb-1.5 pt-2.5 text-[10.5px] uppercase tracking-wider text-muted-fg')}>
+              <span />
+              <span>Session</span>
+              <span className="hidden lg:block">
+                <LaneAxis ticks={ticks} width={LANE_W} />
+              </span>
+              <span className="hidden lg:block">Who decided</span>
+              <span className="hidden lg:block">What came out</span>
+              <span>Open</span>
+              <span />
+            </div>
+            {sessions.map((s) => (
+              <SessionRow
+                key={s.id}
+                s={s}
+                day={shown}
+                hours={hours}
+                ticks={ticks}
+                open={openId === s.id}
+                onToggle={() => setOpenId(openId === s.id ? null : s.id)}
+              >
+                <SessionOpen
+                  s={s}
+                  result={results[s.id] ?? null}
+                  marks={marks}
+                  readOnly={!!day}
+                  disabled={blocked}
+                  spinning={checking && mine && (sj.session === s.id || !sj.session)}
+                  noKey={noKey}
+                  onRefresh={() => pid && sj.refresh(pid, s.id)}
+                />
+              </SessionRow>
+            ))}
+          </Card>
+          <Legend />
+        </>
       )}
+    </div>
+  );
+}
+
+/** ‹ Today · Sat 17 Oct ›: a step over the days the store keeps (#151). */
+function DayStep({ days, day, today, onPick }: { days: string[]; day: string; today: string; onPick: (day: string) => void }) {
+  const prev = stepDay(days, day, -1);
+  const next = stepDay(days, day, 1);
+  return (
+    <div className="flex items-center gap-1">
+      <Button size="icon-sm" variant="outline" disabled={!prev} onClick={() => prev && onPick(prev)} aria-label="The day before">
+        <ChevronLeft />
+      </Button>
+      <span className="min-w-[9.5rem] text-center text-sm font-medium tabular-nums">{dayLabel(day, today)}</span>
+      <Button size="icon-sm" variant="outline" disabled={!next} onClick={() => next && onPick(next)} aria-label="The day after">
+        <ChevronRight />
+      </Button>
+    </div>
+  );
+}
+
+/** His share of the decisions, filled; Claude's is the rest of the outline. */
+function SplitBar({ you, total, className }: { you: number; total: number; className?: string }) {
+  return (
+    <div className={cn('overflow-hidden rounded-full border border-muted-fg/70', className)}>
+      <div className="h-full bg-accent" style={{ width: `${total ? (you / total) * 100 : 0}%` }} />
+    </div>
+  );
+}
+
+/** The day in five numbers. */
+function DayBand({ t }: { t: DayTotals }) {
+  const kinds = OUTPUT_ORDER.filter((k) => t.kinds[k] > 0);
+  return (
+    <Card className="flex flex-wrap items-center gap-x-8 gap-y-3 px-5 py-3">
+      <div>
+        <div className="text-2xl font-semibold leading-none tabular-nums">{t.sessions}</div>
+        <div className={LABEL}>
+          {t.sessions === 1 ? 'session' : 'sessions'}
+          {t.live > 0 && (
+            <>
+              {' · '}
+              <span className="text-ok">{t.live} live</span>
+            </>
+          )}
         </div>
-        {pid && (
-          <aside className="order-first lg:order-last lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
-            <TermsPanel
-              project={pid}
-              name={name}
-              list={termList}
-              loading={termsQ.isLoading}
-              ex={ex}
-              onOpen={(term) => setCard({ project: pid, term })}
-            />
-          </aside>
+      </div>
+      {t.told === 0 ? (
+        <p className="text-sm text-muted-fg">Not told yet — Refresh tells them.</p>
+      ) : (
+        <>
+          <div className="w-56">
+            <SplitBar you={t.you} total={t.you + t.claude} className="h-3" />
+            <div className={LABEL}>
+              <span className="font-semibold text-accent">{t.you} yours</span> · {t.claude} Claude’s decisions
+            </div>
+          </div>
+          <div>
+            <div className="flex min-h-6 items-center gap-4 text-lg font-semibold leading-none tabular-nums">
+              {kinds.map((k) => (
+                <span key={k} className="inline-flex items-center gap-1.5">
+                  <Mark kind={k} className="scale-125" />
+                  {t.kinds[k]}
+                </span>
+              ))}
+            </div>
+            <div className={LABEL}>{kinds.map((k) => OUTPUT_LABEL[k].toLowerCase()).join(' · ') || 'nothing came out yet'}</div>
+          </div>
+          <div className="ml-auto text-right">
+            <div className="text-2xl font-semibold leading-none tabular-nums text-warn">{t.open}</div>
+            <div className={LABEL}>still open</div>
+          </div>
+        </>
+      )}
+    </Card>
+  );
+}
+
+function Legend() {
+  const kinds: MarkKind[] = ['you', 'claude', 'commit', 'note', 'push'];
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted-fg">
+      {kinds.map((k) => (
+        <span key={k} className="inline-flex items-center gap-1.5">
+          <Mark kind={k} />
+          {MARK_LABEL[k]}
+        </span>
+      ))}
+      <span className="ml-auto">Times are KST.</span>
+    </div>
+  );
+}
+
+/** One session, one line: is it live, what it is, when it ran and what happened on its lane, who decided, what came out, what is open. */
+function SessionRow({
+  s, day, hours, ticks, open, onToggle, children,
+}: {
+  s: StorySession;
+  day: string;
+  hours: number;
+  ticks: { x: number; label: string }[];
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  const c = storyCounts(s.story);
+  const decided = c.you + c.claude;
+  const kinds = OUTPUT_ORDER.filter((k) => c.kinds[k] > 0);
+  return (
+    <div className={cn('border-b last:border-b-0', s.live && 'bg-ok/[0.06]')}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className={cn(COLS, 'w-full px-4 py-2 text-left transition-colors hover:bg-muted/40')}
+      >
+        <span className="flex justify-center">
+          {s.live ? (
+            <span className="relative inline-flex size-3" aria-label="live">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-ok opacity-60" />
+              <span className="relative inline-flex size-3 rounded-full bg-ok" />
+            </span>
+          ) : (
+            <span className={cn('inline-flex size-3 rounded-full border border-muted-fg/60', !s.story && 'border-dashed')} />
+          )}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-[14.5px] font-semibold leading-tight" title={cleanPrompt(s.first_prompt) || undefined}>
+            {rowTitle(s, 64)}
+          </span>
+          <span className="mt-1 flex items-center gap-2 whitespace-nowrap text-xs text-muted-fg">
+            <span className="shrink-0 tabular-nums">{span(s.started, s.last)}</span>
+            {s.live && <span className="shrink-0 font-semibold text-ok">live</span>}
+            {s.pending > 0 && (
+              <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+                news
+              </Badge>
+            )}
+            {!s.story && <span className="shrink-0">· not told yet</span>}
+          </span>
+        </span>
+        <span className="hidden lg:block">
+          <LaneSvg l={lane(s, day, hours, LANE_W)} ticks={ticks} width={LANE_W} />
+        </span>
+        <span className="hidden lg:block">
+          {decided > 0 && (
+            <>
+              <SplitBar you={c.you} total={decided} className="h-2" />
+              <span className="mt-1 block text-[11px] text-muted-fg">
+                <span className="font-semibold text-accent">{c.you}</span> you · {c.claude} Claude
+              </span>
+            </>
+          )}
+        </span>
+        <span className="hidden items-center gap-2.5 text-[13px] font-semibold tabular-nums lg:flex">
+          {kinds.map((k) => (
+            <span key={k} className="inline-flex items-center gap-1">
+              <Mark kind={k} />
+              {c.kinds[k]}
+            </span>
+          ))}
+        </span>
+        <span>
+          {c.open > 0 && (
+            <span className="whitespace-nowrap rounded-full border border-warn/50 px-2 py-0.5 text-xs font-semibold text-warn">
+              {c.open} open
+            </span>
+          )}
+        </span>
+        {open ? <ChevronDown className="size-4 text-muted-fg" /> : <ChevronRight className="size-4 text-muted-fg" />}
+      </button>
+      {open && children}
+    </div>
+  );
+}
+
+/** The session's whole story: right now and what is still open first, then everything in the order it happened. */
+function SessionOpen({
+  s, result, marks, readOnly, disabled, spinning, noKey, onRefresh,
+}: {
+  s: StorySession;
+  result: SessionChecked | null;
+  marks: TermMarks;
+  readOnly: boolean;
+  disabled: boolean;
+  spinning: boolean;
+  noKey: boolean;
+  onRefresh: () => void;
+}) {
+  const story = s.story;
+  const cost = checkText(s, result);
+  const now = s.live && story?.now ? story.now : null;
+  return (
+    <div className="space-y-4 border-t bg-muted/20 px-4 pb-4 pt-3 lg:pl-[3.25rem]">
+      {story ? (
+        <>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className={cn('rounded-lg px-3.5 py-2.5', now ? 'bg-ok/10' : 'bg-muted/50')}>
+              {now ? (
+                <>
+                  <div className={cn(BOX_HEAD, 'text-ok')}>Right now</div>
+                  <p className="text-sm leading-relaxed">
+                    <Marked text={now} marks={marks} />
+                  </p>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-muted-fg">
+                    <Marked text={story.big_picture} marks={marks} />
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className={cn(BOX_HEAD, 'text-muted-fg')}>Big picture</div>
+                  <p className="text-sm leading-relaxed">
+                    <Marked text={story.big_picture} marks={marks} />
+                  </p>
+                </>
+              )}
+            </div>
+            <div className="rounded-lg bg-warn/10 px-3.5 py-2.5">
+              <div className={cn(BOX_HEAD, 'text-warn')}>Still open · {story.open.length}</div>
+              {story.open.length === 0 ? (
+                <p className="text-sm text-muted-fg">Nothing.</p>
+              ) : (
+                <ul className="list-disc space-y-1 pl-4 text-[13px] leading-snug">
+                  {story.open.map((t, k) => (
+                    <li key={k}>
+                      <Marked text={t} marks={marks} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+          <FlowList entries={flow(story)} showNew={marksNew(story)} marks={marks} />
+        </>
+      ) : (
+        <p className="rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-fg">
+          {readOnly ? 'Not told.' : noKey ? 'Not told yet — add your key on Agent to tell it.' : 'Not told yet — Refresh tells it.'}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-fg">
+        {s.checked_at && <span>Last check {when(s.checked_at)}</span>}
+        {s.checked_at && cost && <span>·</span>}
+        {cost && <span className="tabular-nums">{cost}</span>}
+        {(s.checked_at || cost) && <span>·</span>}
+        <Tip content={s.cwd || undefined}>
+          <span className="font-mono text-[11px]">{s.short}</span>
+        </Tip>
+        {!readOnly && (
+          <Button size="sm" variant="outline" disabled={disabled} onClick={onRefresh} className="ml-auto">
+            <RefreshCw className={cn(spinning && 'animate-spin')} /> Refresh
+          </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+function NewMark() {
+  return <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">new</Badge>;
+}
+
+/** The story in time order: his rulings on the left in his colour, Claude's calls and what came out on the right. */
+function FlowList({ entries, showNew, marks }: { entries: FlowEntry[]; showNew: boolean; marks: TermMarks }) {
+  let last = '';
+  return (
+    <div className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5">
+      {entries.map((e, k) => {
+        const t = e.at ? hm(e.at) : '';
+        const time = t !== last ? t : '';
+        last = t;
+        return (
+          <Fragment key={k}>
+            <span className="pt-2 text-right text-[11px] tabular-nums text-muted-fg">{time}</span>
+            <FlowItem e={e} showNew={showNew} marks={marks} />
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+const RIGHT = 'ml-[18%]';
+
+function FlowItem({ e, showNew, marks }: { e: FlowEntry; showNew: boolean; marks: TermMarks }) {
+  if (e.type === 'decision') {
+    const you = e.d.by === 'you';
+    return (
+      <div className={cn('rounded-lg px-3 py-2', you ? 'mr-[18%] border-l-[3px] border-accent bg-accent-soft/60' : cn(RIGHT, 'bg-muted/50'))}>
+        <div className="flex items-start gap-2">
+          <Mark kind={you ? 'you' : 'claude'} className="mt-1" />
+          <span className="min-w-0 flex-1 text-sm leading-snug">
+            <Marked text={e.d.text} marks={marks} />
+          </span>
+          {showNew && e.d.new && <NewMark />}
+        </div>
+        {you && e.d.quote && (
+          <blockquote className="mt-1 pl-[18px] text-xs italic leading-relaxed text-muted-fg">
+            “<Marked text={e.d.quote} marks={marks} />”
+          </blockquote>
+        )}
+      </div>
+    );
+  }
+  if (e.type === 'commits') {
+    const n = e.list.length;
+    return (
+      <details className={RIGHT}>
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-lg border border-dashed px-3 py-1 text-xs text-muted-fg hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
+          <Mark kind="commit" />
+          {n} {n === 1 ? 'commit' : 'commits'}
+          {e.at && e.to && e.to !== e.at && hm(e.to) !== hm(e.at) && <span>· to {hm(e.to)}</span>}
+          {showNew && e.list.some((o) => o.new) && <NewMark />}
+        </summary>
+        <ul className="mt-1.5 space-y-1">
+          {e.list.map((o, k) => (
+            <li key={k} className="flex items-start gap-2 rounded-lg bg-muted/40 px-3 py-1.5">
+              <span className="min-w-0 flex-1 text-sm leading-snug">
+                <Marked text={o.text} marks={marks} />
+              </span>
+              {o.ref && <code className="shrink-0 font-mono text-[11px] text-muted-fg">{o.ref.slice(0, 8)}</code>}
+              {showNew && o.new && <NewMark />}
+            </li>
+          ))}
+        </ul>
+      </details>
+    );
+  }
+  return <OutputItem o={e.o} showNew={showNew} marks={marks} />;
+}
+
+function OutputItem({ o, showNew, marks }: { o: StoryOutput; showNew: boolean; marks: TermMarks }) {
+  if (o.kind === 'note' || o.kind === 'file')
+    return (
+      <div className={cn(RIGHT, 'rounded-lg px-3 py-2', o.kind === 'note' ? 'bg-note/10' : 'bg-muted/50')}>
+        <div className="flex items-start gap-2">
+          <Mark kind={o.kind} className="mt-1" />
+          <Tip content={o.ref || undefined}>
+            <code className="min-w-0 flex-1 truncate font-mono text-xs">{notePath(o.ref || o.text)}</code>
+          </Tip>
+          {showNew && o.new && <NewMark />}
+        </div>
+        {o.ref && o.text && (
+          <p className="mt-0.5 pl-[18px] text-[13px] leading-snug text-muted-fg">
+            <Marked text={o.text} marks={marks} />
+          </p>
+        )}
+      </div>
+    );
+  return (
+    <div className={cn(RIGHT, 'flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2')}>
+      <Mark kind={o.kind} className="mt-1" />
+      <span className="min-w-0 flex-1 text-sm leading-snug">
+        <Marked text={o.text} marks={marks} />
+      </span>
+      {o.ref && <code className="shrink-0 font-mono text-[11px] text-muted-fg">{o.ref}</code>}
+      {showNew && o.new && <NewMark />}
     </div>
   );
 }
@@ -223,190 +662,5 @@ function RunPanel({ run, sessions, onDismiss }: { run: StoryRun; sessions: Story
         </div>
       )}
     </Card>
-  );
-}
-
-function SessionCard({
-  s, result, disabled, spinning, noKey, marks, onRefresh,
-}: {
-  s: StorySession;
-  result: SessionChecked | null;
-  disabled: boolean;
-  spinning: boolean;
-  noKey: boolean;
-  marks: TermMarks;
-  onRefresh: () => void;
-}) {
-  const cost = checkText(s, result);
-  return (
-    <Card className="p-5">
-      <div className="flex items-start gap-3">
-        <LiveDot live={s.live} className="mt-1.5 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-fg">
-            <span className="font-medium tabular-nums text-fg">{span(s.started, s.last)}</span>
-            {s.live && <span className="font-medium text-ok">live</span>}
-            <Tip content={s.cwd || undefined}>
-              <span className="font-mono text-[11px]">{s.short}</span>
-            </Tip>
-            {s.pending && (
-              <Tip content="Written to since the last check: Refresh tells it.">
-                <Badge variant="accent">news</Badge>
-              </Tip>
-            )}
-          </div>
-          {s.first_prompt && <p className="mt-1 line-clamp-2 text-sm text-muted-fg">“{s.first_prompt}”</p>}
-        </div>
-        <Button size="sm" variant="outline" disabled={disabled} onClick={onRefresh} className="shrink-0">
-          <RefreshCw className={cn(spinning && 'animate-spin')} /> Refresh
-        </Button>
-      </div>
-
-      {s.story ? (
-        <StoryBody story={s.story} live={s.live} marks={marks} />
-      ) : (
-        <p className="mt-4 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-fg">
-          {noKey ? 'Not told yet — add your key on Agent to tell it.' : 'Not told yet — Refresh tells it.'}
-        </p>
-      )}
-
-      {(s.checked_at || cost) && (
-        <div className="mt-4 flex flex-wrap gap-x-2 border-t pt-3 text-xs text-muted-fg">
-          {s.checked_at && <span>Last check {when(s.checked_at)}</span>}
-          {s.checked_at && cost && <span>·</span>}
-          {cost && <span className="tabular-nums">{cost}</span>}
-        </div>
-      )}
-    </Card>
-  );
-}
-
-function Heading({ children }: { children: React.ReactNode }) {
-  return <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-fg">{children}</h3>;
-}
-
-function NewMark() {
-  return <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">new</Badge>;
-}
-
-function StoryBody({ story, live, marks }: { story: Story; live: boolean; marks: TermMarks }) {
-  const groups = groupOutputs(story.outputs);
-  return (
-    <div className="mt-4 space-y-5">
-      <section>
-        <Heading>Big picture</Heading>
-        <p className="text-sm leading-relaxed">
-          <Marked text={story.big_picture} marks={marks} />
-        </p>
-        {live && story.now && (
-          <div className="mt-2 rounded-lg bg-ok/10 px-3 py-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-ok">Right now</div>
-            <p className="text-sm leading-relaxed">
-              <Marked text={story.now} marks={marks} />
-            </p>
-          </div>
-        )}
-      </section>
-
-      <div className="grid gap-5 md:grid-cols-2">
-        <section className="min-w-0">
-          <Heading>Decisions</Heading>
-          {story.decisions.length === 0 ? (
-            <p className="text-sm text-muted-fg">None yet.</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {story.decisions.map((d, k) => (
-                <li key={k} className={cn('rounded-lg px-3 py-2', d.new ? 'bg-accent-soft/50' : 'bg-muted/40')}>
-                  <div className="flex items-start gap-2">
-                    <Badge variant={d.by === 'you' ? 'accent' : 'outline'} className="mt-0.5 shrink-0">
-                      {d.by === 'you' ? 'you' : 'Claude'}
-                    </Badge>
-                    <span className="min-w-0 flex-1 text-sm leading-snug">
-                      <Marked text={d.text} marks={marks} />
-                    </span>
-                    {d.new && <NewMark />}
-                  </div>
-                  {d.by === 'you' && d.quote && (
-                    <blockquote className="mt-1.5 border-l-2 border-accent/40 pl-2 text-xs italic leading-relaxed text-muted-fg">
-                      “<Marked text={d.quote} marks={marks} />”
-                    </blockquote>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section className="min-w-0">
-          <Heading>What came out</Heading>
-          {groups.length === 0 ? (
-            <p className="text-sm text-muted-fg">Nothing yet.</p>
-          ) : (
-            <div className="space-y-3">
-              {groups.map(([kind, list]) => {
-                const I = OUTPUT_ICON[kind];
-                return (
-                  <div key={kind}>
-                    <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-muted-fg">
-                      <I className="size-3.5" /> {OUTPUT_LABEL[kind]}
-                    </div>
-                    <ul className="space-y-1">
-                      {list.map((o, k) => (
-                        <OutputItem key={k} o={o} kind={kind} marks={marks} />
-                      ))}
-                    </ul>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
-
-      {story.open.length > 0 && (
-        <section>
-          <Heading>Still open</Heading>
-          <ul className="space-y-1 text-sm">
-            {story.open.map((t, k) => (
-              <li key={k} className="flex gap-2">
-                <span className="mt-2 size-1.5 shrink-0 rounded-full bg-accent" />
-                <span>
-                  <Marked text={t} marks={marks} />
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </div>
-  );
-}
-
-function OutputItem({ o, kind, marks }: { o: StoryOutput; kind: OutputKind; marks: TermMarks }) {
-  const box = cn('rounded-lg px-3 py-1.5', o.new ? 'bg-accent-soft/50' : 'bg-muted/40');
-  if (kind === 'note' || kind === 'file')
-    return (
-      <li className={box}>
-        <div className="flex items-start gap-2">
-          <Tip content={o.ref || undefined}>
-            <code className="min-w-0 flex-1 truncate font-mono text-xs">{notePath(o.ref || o.text)}</code>
-          </Tip>
-          {o.new && <NewMark />}
-        </div>
-        {o.ref && o.text && (
-          <p className="mt-0.5 text-sm leading-snug text-muted-fg">
-            <Marked text={o.text} marks={marks} />
-          </p>
-        )}
-      </li>
-    );
-  return (
-    <li className={cn(box, 'flex items-start gap-2')}>
-      <span className="min-w-0 flex-1 text-sm leading-snug">
-        <Marked text={o.text} marks={marks} />
-      </span>
-      {o.ref && <code className="shrink-0 font-mono text-[11px] text-muted-fg">{kind === 'commit' ? o.ref.slice(0, 8) : o.ref}</code>}
-      {o.new && <NewMark />}
-    </li>
   );
 }

@@ -15,6 +15,7 @@ import type {
   SaveResult,
   Script,
   Stories,
+  StoryOverview,
   StoryRefreshRequest,
   TermExplained,
   TermList,
@@ -79,7 +80,10 @@ export const api = {
   role: (sid: string) => call<Role>('GET', `/roles/${sid}`),
   saveRole: (sid: string, text: string) => call<Role>('PUT', `/roles/${sid}`, { text }),
   // Story (#133): $0 to read; a refresh is a job (409 while any job runs), its events on /jobs/<id>/events.
-  stories: (project: string) => call<Stories>('GET', `/stories?project=${encodeURIComponent(project)}`),
+  // `day` (YYYY-MM-DD) reads an earlier kept day from the store alone (#151); the overview feeds the tiles (#149).
+  stories: (project: string, day?: string | null) =>
+    call<Stories>('GET', `/stories?project=${encodeURIComponent(project)}${day ? `&day=${encodeURIComponent(day)}` : ''}`),
+  storiesOverview: () => call<StoryOverview>('GET', '/stories/overview'),
   refreshStories: (req: StoryRefreshRequest) => call<{ job: string }>('POST', '/stories/refresh', req),
   // Terms (#139): a lookup is $0 and adds nothing; explain is one short call, $0 while its passage holds.
   terms: (project: string) => call<TermList>('GET', `/terms?project=${encodeURIComponent(project)}`),

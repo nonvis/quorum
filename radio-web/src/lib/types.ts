@@ -237,12 +237,13 @@ export interface StorySession {
   last: string;
   /** Written to in the last 10 minutes. */
   live: boolean;
-  first_prompt: string;
-  cwd: string;
+  /** Null on an earlier day: it is read from the store alone (#151). */
+  first_prompt: string | null;
+  cwd: string | null;
   checked_at: string | null;
   last_check_usd: number | null;
-  /** Has content not yet told. */
-  pending: boolean;
+  /** Bytes written since the last check: content not yet told. */
+  pending: number;
   story: Story | null;
 }
 
@@ -259,6 +260,16 @@ export interface Stories {
   sessions: StorySession[];
   spend: Spend;
   agent: { present: boolean };
+}
+
+/** What Story's tiles draw (#149): the days the store keeps, and each active project's count of stories a day. */
+export interface StoryOverview {
+  today: string;
+  /** The store's clock: today's lanes end at its next full hour. */
+  now: string;
+  /** Oldest first, today the last. */
+  days: string[];
+  projects: { id: string; name: string; cells: number[]; today: { sessions: number; live: number } }[];
 }
 
 export interface StoryRefreshRequest {

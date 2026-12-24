@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { speakerColor } from '@/lib/speakers';
-import type { Project } from '@/lib/types';
+import { cellOpacity } from '@/lib/story';
+import type { Project, StoryOverview } from '@/lib/types';
 
 export function OnAir({ live = false, className }: { live?: boolean; className?: string }) {
   return (
@@ -21,8 +22,44 @@ export function EpisodeIcon({ className }: { className?: string }) {
   return <Radio className={cn('size-4', className)} aria-label="recap" />;
 }
 
-/** An active project to pick (Story, Recap). */
-export function ProjectTile({ p, on, onClick }: { p: Project; on: boolean; onClick: () => void }) {
+export type TileSignal = Pick<StoryOverview['projects'][number], 'cells' | 'today'>;
+
+/**
+ * An active project to pick (Story, Trend, Recap). With a `signal` (Story, #149) the tile says what moved: a cell
+ * for each kept day, darker for more stories, today outlined, today's sessions and a dot when one is live.
+ */
+export function ProjectTile({ p, on, onClick, signal }: { p: Project; on: boolean; onClick: () => void; signal?: TileSignal | null }) {
+  if (signal) {
+    const max = Math.max(...signal.cells, 1);
+    const n = signal.today.sessions;
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-pressed={on}
+        className={cn(
+          'flex min-w-0 flex-col items-stretch rounded-xl border bg-card px-3 py-2.5 text-left shadow-sm transition-colors hover:border-muted-fg/40',
+          on && 'border-accent ring-1 ring-accent',
+        )}
+      >
+        <span className="flex items-center gap-1.5">
+          <span className="truncate text-sm font-medium">{p.name}</span>
+          {signal.today.live > 0 && <LiveDot live className="shrink-0" />}
+          <span className="ml-auto shrink-0 text-[11px] tabular-nums text-muted-fg">{n ? `${n} today` : '—'}</span>
+        </span>
+        <span className="mt-2 flex gap-[3px]" aria-hidden>
+          {signal.cells.map((c, i) => (
+            <span
+              key={i}
+              className={cn('relative h-3 flex-1 overflow-hidden rounded-[3px] bg-muted', i === signal.cells.length - 1 && 'outline outline-1 outline-offset-1 outline-fg/70')}
+            >
+              {c > 0 && <span className="absolute inset-0 bg-accent" style={{ opacity: cellOpacity(c, max) }} />}
+            </span>
+          ))}
+        </span>
+      </button>
+    );
+  }
   return (
     <button
       type="button"

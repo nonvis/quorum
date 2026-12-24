@@ -4,6 +4,7 @@ import type {
   SessionChecked,
   Spend,
   Story,
+  StoryDecision,
   StoryEvent,
   StoryOutput,
   StorySession,
@@ -174,4 +175,189 @@ export function reduceRun(r: StoryRun, ev: StoryEvent): StoryRun {
       return { ...r, phase: ev.code === 0 ? 'done' : 'failed' };
   }
   return r;
+}
+
+// ── the day at a glance (#149): everything below is drawn from what the story already stores ──────────
+
+const HOUR = 3_600_000;
+
+/** Hours since the KST midnight that starts `day` (YYYY-MM-DD), whatever zone the host is in. */
+export function kstHours(iso: string, day: string): number {
+  return (Date.parse(iso) - Date.parse(`${day}T00:00:00+09:00`)) / HOUR;
+}
+
+/** Where a lane ends: an earlier day at 24:00; today at the next full hour, never before 06:00. */
+export function laneHours(day: string, today: string, now: Date = new Date()): number {
+  if (day !== today) return 24;
+  const h = (now.getTime() - Date.parse(`${day}T00:00:00+09:00`)) / HOUR;
+  return Number.isFinite(h) ? Math.min(24, Math.max(6, Math.ceil(h))) : 24;
+}
+
+export type MarkKind = 'you' | 'claude' | OutputKind;
+export interface LaneMark {
+  x: number;
+  kind: MarkKind;
+}
+export interface Lane {
+  start: number;
+  end: number;
+  live: boolean;
+  /** Above the line: who decided. Marks of one minute sit `gap` apart so each one counts. */
+  decisions: LaneMark[];
+  /** Below the line: what came out. */
+  outputs: LaneMark[];
+}
+
+const KNOWN_KINDS = new Set<string>(['note', 'commit', 'push', 'server', 'file']);
+const kindOf = (o: StoryOutput): OutputKind => (KNOWN_KINDS.has(o.kind) ? o.kind : 'file');
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** One session on the day's time axis, `width` wide from 00:00 to `hours`. An item with no time is not drawn. */
+export function lane(s: StorySession, day: string, hours: number, width: number, gap = 6): Lane {
+  const x = (iso: string) => round1((Math.min(Math.max(kstHours(iso, day), 0), hours) / hours) * width);
+  const start = x(s.started);
+  const end = Math.max(x(s.last), start + 3);
+  const ds = [...(s.story?.decisions ?? [])].filter((d) => d.at).sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!));
+  const true_ = ds.map((d) => x(d.at!));
+  const place = (g: number) => {
+    let last = -Infinity;
+    return true_.map((t) => (last = Math.max(t, last + g)));
+  };
+  let placed = place(gap);
+  // A crowd pushed past the session's end would read as decisions taken after it stopped: draw it closer together.
+  const room = end + 8;
+  if (placed.some((p, i) => p > true_[i] && p > room)) {
+    const spread = placed[placed.length - 1] - true_[0];
+    placed = place(Math.max(3.5, (gap * Math.max(room - true_[0], 0)) / spread));
+  }
+  const decisions: LaneMark[] = ds.map((d, i) => ({ x: round1(placed[i]), kind: d.by === 'you' ? 'you' : 'claude' }));
+  const outputs = (s.story?.outputs ?? []).filter((o) => o.at).map((o) => ({ x: x(o.at!), kind: kindOf(o) as MarkKind }));
+  return { start, end, live: s.live, decisions, outputs };
+}
+
+/** The lane's hour marks, every 3 hours from 00:00. */
+export function laneTicks(hours: number, width: number): { x: number; label: string }[] {
+  const out = [];
+  for (let h = 0; h < hours; h += 3) out.push({ x: round1((h / hours) * width), label: `${String(h).padStart(2, '0')}:00` });
+  return out;
+}
+
+export interface DayTotals {
+  sessions: number;
+  live: number;
+  /** Sessions with a story. */
+  told: number;
+  you: number;
+  claude: number;
+  open: number;
+  kinds: Record<OutputKind, number>;
+}
+
+const noKinds = (): Record<OutputKind, number> => ({ note: 0, commit: 0, push: 0, server: 0, file: 0 });
+
+/** A story's counts: who decided, what came out by kind, what is open. */
+export function storyCounts(story: Story | null | undefined): Pick<DayTotals, 'you' | 'claude' | 'open' | 'kinds'> {
+  const kinds = noKinds();
+  for (const o of story?.outputs ?? []) kinds[kindOf(o)] += 1;
+  const you = (story?.decisions ?? []).filter((d) => d.by === 'you').length;
+  return { you, claude: (story?.decisions.length ?? 0) - you, open: story?.open.length ?? 0, kinds };
+}
+
+/** The day's band: every session's counts, added. */
+export function dayTotals(sessions: StorySession[]): DayTotals {
+  const t: DayTotals = { sessions: sessions.length, live: 0, told: 0, you: 0, claude: 0, open: 0, kinds: noKinds() };
+  for (const s of sessions) {
+    if (s.live) t.live += 1;
+    if (!s.story) continue;
+    t.told += 1;
+    const c = storyCounts(s.story);
+    t.you += c.you;
+    t.claude += c.claude;
+    t.open += c.open;
+    for (const k of OUTPUT_ORDER) t.kinds[k] += c.kinds[k];
+  }
+  return t;
+}
+
+export type FlowEntry =
+  | { type: 'decision'; at: string | null; d: StoryDecision }
+  | { type: 'output'; at: string | null; o: StoryOutput }
+  /** Commits with nothing else between them: one line, opened on a click. */
+  | { type: 'commits'; at: string | null; to: string | null; list: StoryOutput[] };
+
+/**
+ * A story in the order it happened: decisions and outputs merged by their time (his decision before what came
+ * out in the same minute, an item with no time last), then each run of commits folded into one entry.
+ */
+export function flow(story: Story): FlowEntry[] {
+  const when = (at?: string | null) => (at ? Date.parse(at) : Infinity);
+  const items = [
+    ...story.decisions.map((d, i) => ({ t: when(d.at), rank: 0, i, e: { type: 'decision', at: d.at ?? null, d } as FlowEntry })),
+    ...story.outputs.map((o, i) => ({ t: when(o.at), rank: 1, i, e: { type: 'output', at: o.at ?? null, o } as FlowEntry })),
+  ].sort((a, b) => a.t - b.t || a.rank - b.rank || a.i - b.i);
+  const out: FlowEntry[] = [];
+  for (const { e } of items) {
+    const prev = out[out.length - 1];
+    if (e.type === 'output' && kindOf(e.o) === 'commit') {
+      if (prev?.type === 'commits') {
+        prev.list.push(e.o);
+        prev.to = e.at;
+      } else out.push({ type: 'commits', at: e.at, to: e.at, list: [e.o] });
+    } else out.push(e);
+  }
+  return out;
+}
+
+/** Whether the `new` marks say anything: when every item carries one (a first check), none is shown. */
+export function marksNew(story: Story): boolean {
+  const items = [...story.decisions, ...story.outputs];
+  return items.some((i) => i.new) && !items.every((i) => i.new);
+}
+
+/** A prompt as one line: paste tags gone, white space closed up. */
+export function cleanPrompt(p: string | null | undefined): string {
+  return (p ?? '').replace(/<\/?pasted_content[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** The text up to its first full stop, question or exclamation mark that ends a sentence. */
+export function firstSentence(s: string | null | undefined): string {
+  const t = (s ?? '').trim();
+  const m = t.match(/^(.*?)[.!?](\s|$)/);
+  return (m ? m[1] : t).trim();
+}
+
+/** At most `max` characters, cut at a word with an ellipsis. */
+export function cut(s: string, max = 72): string {
+  if (s.length <= max) return s;
+  const head = s.slice(0, max + 1);
+  const at = head.lastIndexOf(' ');
+  return `${(at > 0 ? head.slice(0, at) : s.slice(0, max)).replace(/[\s,;:.]+$/, '')}…`;
+}
+
+/** A row's one line: the big picture's first sentence, else the prompt, else the session's short id. */
+export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story'>, max = 72): string {
+  const t = firstSentence(s.story?.big_picture) || cleanPrompt(s.first_prompt) || `Session ${s.short}`;
+  return cut(t, max);
+}
+
+/** The day before or after among the days kept; null at either end (#151). */
+export function stepDay(days: string[], day: string, by: -1 | 1): string | null {
+  const i = days.indexOf(day);
+  return i < 0 ? null : (days[i + by] ?? null);
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "Sat 17 Oct"; today as "Today · Sat 17 Oct". */
+export function dayLabel(day: string, today: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  const text = `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+  return day === today ? `Today · ${text}` : text;
+}
+
+/** How strongly a tile's day cell is filled: 0 for no story, up to 1 for the busiest day shown. */
+export function cellOpacity(n: number, max: number): number {
+  if (n <= 0 || max <= 0) return 0;
+  return Math.min(1, 0.35 + (0.65 * n) / max);
 }

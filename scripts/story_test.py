@@ -1042,5 +1042,125 @@ class TellCase(Base):
         self.assertEqual(x.returncode, 2)
 
 
+def ts15(h, m=0):
+    return "2026-10-15T%02d:%02d:00.000Z" % (h, m)
+
+
+class GlanceCase(Base):
+    """The one-screen day (#149) and earlier days (#151), both $0: the overview's counts for the tiles, and an
+    earlier kept day read from the store alone. Neither sweeps, neither needs a transcript for a day gone by."""
+    A, B, C = ["5e551000-aaaa-bbbb-cccc-00000000000%d" % n for n in (1, 2, 3)]
+
+    def put(self, day, sid, projects=None, told=True, **over):
+        st = story.new_state(day, 0)
+        if told:
+            st["story"]["big_picture"] = "SAMPLE story of %s" % day
+        if projects is not None:
+            st["projects"] = projects
+        st.update(over)
+        p = story.state_path(self.fx.store_root / "stories", sid, day)
+        story.save_state(p, st)
+        return p
+
+    def pr(self, **override):
+        pr = {k: dict(v, active=True) for k, v in self.fx.projects().items()}
+        for k, v in override.items():
+            pr[k].update(v)
+        return pr
+
+    def overview(self, now=NOW, **override):
+        return story.overview(self.pr(**override), self.fx.vault, store_root=self.fx.store_root, now=now,
+                              roots=self.fx.roots, home=str(self.fx.home))
+
+    def stories(self):
+        return sorted((str(p), p.read_bytes()) for p in (self.fx.store_root / "stories").rglob("*.json")
+                      if p.name != ".scan.json")
+
+    def test_the_overview_counts_stories_per_project_per_day(self):
+        self.put("2026-10-17", self.A, ["sampleapp"])
+        self.put("2026-10-14", self.A, ["sampleapp", "sampletool"])    # one session, two projects: one for each
+        self.put("2026-10-14", self.B, ["sampleapp"])                  # a second story that day: two
+        self.put("2026-10-12", self.A, ["sampleapp"], told=False)      # nothing told is no story
+        self.put("2026-10-04", self.C, ["sampletool"])                 # the oldest day kept
+        self.put("2026-10-03", self.C, ["sampletool"])                 # past the days kept: not counted
+        self.put("2026-10-16", self.B, None)                           # kept without its projects: no tile's
+        v = self.overview()
+        self.assertEqual(set(v), {"today", "now", "days", "projects"})
+        self.assertEqual(v["now"], "2026-10-17T05:00:00Z")            # the store's clock: where the lanes end
+        self.assertEqual((v["today"], len(v["days"]), v["days"][0], v["days"][-1]), ("2026-10-17", 14, "2026-10-04", "2026-10-17"))
+        by = {p["id"]: p for p in v["projects"]}
+        self.assertEqual(list(by), ["sampleapp", "sampletool", "samplethird"])
+        self.assertEqual(set(by["sampleapp"]), {"id", "name", "cells", "today"})
+        at = lambda pid, day: by[pid]["cells"][v["days"].index(day)]
+        self.assertEqual((at("sampleapp", "2026-10-17"), at("sampleapp", "2026-10-14"), at("sampleapp", "2026-10-12")), (1, 2, 0))
+        self.assertEqual((at("sampletool", "2026-10-14"), at("sampletool", "2026-10-04")), (1, 1))
+        self.assertEqual((sum(by["sampleapp"]["cells"]), sum(by["sampletool"]["cells"]), sum(by["samplethird"]["cells"])), (3, 2, 0))
+        self.assertEqual(by["sampleapp"]["name"], "SampleApp")
+
+    def test_the_overview_counts_todays_sessions_and_the_live_ones(self):
+        self.fx.a_day()                                                # a vault session on SampleApp, written 2 minutes ago
+        quiet = self.fx.session(self.fx.repo, sid=self.B)
+        quiet.add({"type": "user", "timestamp": ts(0, 30), "origin": {"kind": "human"}, "promptSource": "typed",
+                   "message": {"role": "user", "content": "an earlier question"}}, mtime=NOW - timedelta(minutes=45))
+        by = {p["id"]: p["today"] for p in self.overview()["projects"]}
+        self.assertEqual(by["sampleapp"], {"sessions": 2, "live": 1})
+        self.assertEqual(by["sampletool"], {"sessions": 0, "live": 0})
+
+    def test_the_overview_lists_only_active_projects_and_sweeps_nothing(self):
+        old = self.put("2026-10-01", self.A, ["sampleapp"])
+        self.put("2026-10-16", self.B, ["samplethird"])
+        before = self.stories()
+        v = self.overview(samplethird={"active": False})
+        self.assertEqual([p["id"] for p in v["projects"]], ["sampleapp", "sampletool"])
+        self.assertEqual(self.stories(), before)
+        self.assertTrue(old.exists())              # the sweep belongs to a project's read of today
+
+    def a_story(self):
+        return {"big_picture": "SAMPLE: the gate moved first.", "now": "",
+                "decisions": [{"text": "SAMPLE his ruling", "by": "you", "quote": "SAMPLE his words", "at": ts15(2), "check": 1},
+                              {"text": "SAMPLE its own call", "by": "claude", "quote": None, "at": ts15(3), "check": 1}],
+                "outputs": [{"kind": "commit", "text": "SAMPLE subject", "ref": "abc1234", "key": "commit:abc1234", "at": ts15(4),
+                             "check": 1, "auto": False}],
+                "open": ["SAMPLE still open"]}
+
+    def test_an_earlier_day_is_read_from_the_store_alone(self):
+        self.put("2026-10-15", self.A, ["sampleapp"], story=self.a_story(), started=ts15(1), last=ts15(5), offset=4096,
+                 checks=[{"at": "2026-10-15T05:00:00Z", "run": 1, "cost_usd": 0.1, "added": {"decisions": 2, "outputs": 1}}],
+                 checked_at="2026-10-15T05:00:00Z", last_check_usd=0.1)
+        self.put("2026-10-15", self.B, ["sampletool"], story=self.a_story(), started=ts15(1), last=ts15(6))
+        self.put("2026-10-15", self.C, ["sampleapp"], told=False)      # a file with nothing told is not a row
+        self.assertFalse(self.fx.projects_dir.exists())                # no transcript at all: none is needed
+        before = self.stories()
+        v = self.fx.view("sampleapp", day="2026-10-15")
+        self.assertEqual((v["project"], v["name"], v["day"]), ("sampleapp", "SampleApp", "2026-10-15"))
+        [s] = v["sessions"]
+        self.assertEqual(set(s), {"id", "short", "started", "last", "live", "first_prompt", "cwd", "checked_at",
+                                  "last_check_usd", "pending", "story"})
+        self.assertEqual((s["id"], s["live"], s["pending"], s["first_prompt"], s["cwd"]), (self.A, False, 0, None, None))
+        self.assertEqual((s["started"], s["last"], s["checked_at"], s["last_check_usd"]),
+                         (ts15(1), ts15(5), "2026-10-15T05:00:00Z", 0.1))
+        self.assertEqual(s["story"]["big_picture"], "SAMPLE: the gate moved first.")
+        self.assertEqual([(d["by"], d["quote"], d["at"]) for d in s["story"]["decisions"]],
+                         [("you", "SAMPLE his words", ts15(2)), ("claude", None, ts15(3))])
+        self.assertEqual([(o["kind"], o["ref"]) for o in s["story"]["outputs"]], [("commit", "abc1234")])
+        self.assertEqual(s["story"]["open"], ["SAMPLE still open"])
+        self.assertEqual(self.stories(), before)                       # read only: nothing written, nothing swept
+
+    def test_an_earlier_day_lists_the_newest_activity_first(self):
+        self.put("2026-10-15", self.A, ["sampleapp"], story=self.a_story(), started=ts15(1), last=ts15(3))
+        self.put("2026-10-15", self.B, ["sampleapp"], story=self.a_story(), started=ts15(2), last=ts15(9))
+        self.assertEqual([s["id"] for s in self.fx.view("sampleapp", day="2026-10-15")["sessions"]], [self.B, self.A])
+
+    def test_a_day_that_is_not_one_of_the_days_kept_is_refused(self):
+        self.put("2026-10-03", self.A, ["sampleapp"])
+        for day in ("2026-10-03", "2026-10-18", "yesterday", "2026-13-40", "", 20261015):
+            with self.assertRaises(ValueError, msg=repr(day)):
+                self.fx.view("sampleapp", day=day)
+
+    def test_today_named_as_the_day_is_todays_read(self):
+        self.fx.a_day()
+        self.assertEqual(self.fx.view("sampleapp", day="2026-10-17"), self.fx.view("sampleapp"))
+
+
 if __name__ == "__main__":
     unittest.main()
