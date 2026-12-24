@@ -383,14 +383,16 @@ model. It is never a login item and never restarts itself.
   headless Chrome at 1440×900 over its DevTools port (node 22 or later, no dependency), in light and
   in dark. It holds the bars the page was built to: the day is one screen (every row inside the window,
   the document no taller than it), at most 400 words before a click, the opened session's first boxes
-  inside the window, one step back to an earlier day with no Refresh, the four tabs and a removed
+  inside the window, the longest headline whole on the live row beside its news mark with no row taller
+  than its lane makes it, one step back to an earlier day with no Refresh, the four tabs and a removed
   tab's link landing on Story, the Terms dialog, no console error. Each check prints its own `OK` or
   `RED` line with its reading, and the media state where it read the page; the verdict line is
   `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store, no key and not
   `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends (`--keep` leaves
   it and says where, `--shots <dir>` saves a picture of each state; Vite keeps its own caches). A host
   that cannot walk gets one line and exit 0: no Chrome (`CHROME=<path>` names one; a path that does not
-  exist is an error), node before 22, or `radio-web` not installed.
+  exist is an error), node before 22, or `radio-web` not installed. A headline's width is the host's
+  font's (the app bundles none), so the headline check names the font it measured.
 
 The vault defaults to `~/nonvis/second-brain` (`QUORUM_VAULT` overrides); its
 memory directory is Claude Code's for that path (`QUORUM_MEMORY` overrides). The

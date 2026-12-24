@@ -6,8 +6,8 @@ import { api, ApiError } from '@/lib/api';
 import { hm, span, when } from '@/lib/format';
 import { href } from '@/lib/route';
 import {
-  OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, cleanPrompt, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, orderSessions, readPick, rowTitle, runBusy, shownRoute, spendText, stepDay, storyCounts, usd, writePick,
+  OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
+  notePath, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, storyCounts, usd, writePick,
   type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
@@ -413,17 +413,23 @@ function SessionRow({
           )}
         </span>
         <span className="min-w-0">
-          <span className="flex items-baseline gap-2 whitespace-nowrap">
-            <span className="truncate text-[14.5px] font-semibold leading-tight" title={cleanPrompt(s.first_prompt) || undefined}>
-              {rowTitle(s, 60)}
+          {/*
+            The headline has the line. Beside the lane the time shows when there is room and gives way whole when
+            there is not (it wraps under the line and is clipped there: clip, so nothing can scroll it back into
+            view); with no lane the time stays and the headline is cut. Live is the dot, never a word here.
+          */}
+          <span className="flex h-[calc(14.5px*1.25)] flex-nowrap items-baseline gap-x-2 gap-y-4 overflow-clip whitespace-nowrap lg:flex-wrap">
+            <span className="flex min-w-0 max-w-full items-baseline gap-2">
+              <span className="truncate text-[14.5px] font-semibold leading-tight" title={rowHover(s)}>
+                {rowTitle(s, 60)}
+              </span>
+              {s.pending > 0 && (
+                <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  news
+                </Badge>
+              )}
             </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-fg">{span(s.started, s.last)}</span>
-            {s.live && <span className="shrink-0 text-xs font-semibold text-ok">live</span>}
-            {s.pending > 0 && (
-              <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
-                news
-              </Badge>
-            )}
           </span>
           <span className="mt-1 flex h-[18px] items-center overflow-hidden whitespace-nowrap text-[11px] text-muted-fg">
             {s.story ? <RouteLine route={shownRoute(s.story.route, s.live)} /> : 'Not told yet'}

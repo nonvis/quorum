@@ -8,6 +8,7 @@
 //   (a) the day is one screen: every row ends inside the window, the document is no taller than it, nothing scrolled
 //   (b) at most 400 words before a click
 //   (c) the first row opened: right now and still open end inside the window, the page not scrolled
+//   (d) the longest headline shows whole on the live row beside its news mark, and no row is taller than its lane makes it
 //   (e) one step back shows the earlier day, and no Refresh
 //   (f) the tabs are Story, Trend, Projects, Agent, and a link to a removed tab lands on Story
 //   (g) the Terms dialog opens
@@ -16,6 +17,7 @@
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
+// A headline's width is the host's font's: the app bundles none, so (d) names the font it measured.
 //
 //   node radio-web/walk.mjs [--shots <dir>] [--keep]
 //     --shots <dir>   save a picture of each state there (the window only)
@@ -36,7 +38,7 @@ const MAX_WORDS = 400;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'e', 'f', 'g', 'h', 'i'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -309,6 +311,8 @@ async function main() {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Log.enable');
+    await send('DOM.enable');
+    await send('CSS.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
     if (shotsDir) mkdirSync(shotsDir, { recursive: true });
     say('web-walk: ' + version + ', node ' + process.version + ', ' + W + '×' + H + ', the SAMPLE day ' + info.day + ' (clock ' + info.now + '), ' + base);
@@ -369,6 +373,18 @@ async function main() {
       if (!shotsDir) return;
       const r = await send('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(shotsDir, name + '.png'), Buffer.from(r.data, 'base64'));
+    };
+    /** The font Chrome drew an element's text with (the app bundles none, so it is the host's). Never part of a verdict. */
+    const fontOf = async (fn, arg) => {
+      try {
+        await send('DOM.getDocument', { depth: 0 });
+        const r = await send('Runtime.evaluate', { expression: inPage(fn, arg) });
+        const { nodeId } = await send('DOM.requestNode', { objectId: r.result.objectId });
+        const { fonts } = await send('CSS.getPlatformFontsForNode', { nodeId });
+        return fonts.map((f) => f.familyName).join(' + ') || 'an unnamed font';
+      } catch {
+        return 'an unnamed font';
+      }
     };
     /** One check in one theme: its own OK or RED line, whatever happens inside it. */
     const check = async (name, theme, fn) => {
@@ -437,6 +453,53 @@ async function main() {
           ok: live && r.shown && r.now <= r.h && r.open <= r.h && r.y === 0, media: r.media,
           text: 'the first row ' + (live ? 'is the live one' : 'IS NOT the live one') + '; opened, right now ends at ' + r.now + ' px and still open at ' + r.open + ' px of ' + r.h +
             ' (margin ' + px(r.h - Math.max(r.now, r.open)) + ')' + (r.shown ? '' : ', NOT SHOWN'),
+        };
+      });
+
+      await check('d', theme, async () => {
+        await today();
+        const r = await evalPage((L, head) => {
+          const rs = L.rows();
+          // A row is as tall as its lane and its padding make it: the title's two lines may not add to that.
+          const over = rs.map((x) => {
+            const lane = x.children[2] && x.children[2].querySelector('svg');
+            const cs = getComputedStyle(x);
+            return lane ? x.getBoundingClientRect().height - lane.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) : null;
+          });
+          const out = {
+            live: !!rs[0] && !!rs[0].querySelector('[aria-label="live"]'), lanes: over.filter((n) => n !== null).length,
+            over: L.px(Math.max(...over.map((n) => n || 0))), tall: L.px(Math.max(...rs.map((x) => x.getBoundingClientRect().height))), media: L.media(),
+          };
+          const title = rs[0] ? L.leaves(head, rs[0])[0] : null;
+          if (!title) return out;
+          // Whole: the text is no wider than its box, the box ends inside its column, and it is what a click there reaches.
+          const range = document.createRange();
+          range.selectNodeContents(title);
+          const box = title.getBoundingClientRect();
+          const cell = rs[0].children[1].getBoundingClientRect();
+          const news = L.leaves('news', rs[0])[0] || null;
+          const quiet = rs[rs.length - 1];
+          return {
+            ...out, found: true, text: L.px(range.getBoundingClientRect().width), box: L.px(box.width),
+            room: L.px(cell.width - (news ? news.getBoundingClientRect().width + 8 : 0)), scroll: title.scrollWidth - title.clientWidth,
+            shown: L.shown(title), inside: box.right <= cell.right + 0.5, news: L.shown(news),
+            time: [...quiet.querySelectorAll('*')].some((e) => e.childElementCount === 0 && /^\d\d:\d\d–\d\d:\d\d$/.test((e.textContent || '').trim()) && L.shown(e)),
+          };
+        }, info.long_headline);
+        const size = info.long_headline.split(' ').length + '-word, ' + info.long_headline.length + '-character headline';
+        if (!r.found) return { ok: false, media: r.media, text: 'the ' + size + ' is not on the first row as written' };
+        const font = await fontOf((L, head) => L.leaves(head, L.rows()[0])[0], info.long_headline);
+        const whole = r.shown && r.inside && r.text <= r.box + 0.5 && r.scroll <= 0;
+        // Cut for want of room the line could have given, or because this host's font is wider than the cell.
+        const why = whole ? ', whole'
+          : r.box + 0.5 < Math.min(r.text, r.room) ? ', CUT: the line gives it ' + r.box + ' px of the ' + r.room + ' it could' : ', CUT: ' + font + ' needs more than the cell has';
+        const flat = r.lanes === info.rows && r.over <= 0.5;
+        return {
+          ok: r.live && whole && r.news && r.time && flat, media: r.media,
+          text: 'the ' + size + ' on the live row is ' + r.text + ' px of ' + font + ' in a ' + r.box + ' px box (' + r.room + ' px beside news)' + why + '; news ' +
+            (r.news ? 'shows' : 'DOES NOT SHOW') + '; a short row ' + (r.time ? 'keeps its time' : 'HAS LOST its time') + '; ' +
+            (flat ? 'no row is taller than its lane makes it (' + r.tall + ' px)' : r.lanes !== info.rows ? 'ONLY ' + r.lanes + ' rows of ' + info.rows + ' have a lane'
+              : 'A ROW IS ' + r.over + ' px TALLER than its lane makes it (' + r.tall + ' px)') + (r.live ? '' : '; THE FIRST ROW IS NOT LIVE'),
         };
       });
 

@@ -11,6 +11,7 @@ import type {
   StoryOutput,
   StorySession,
 } from './types';
+import { span } from './format';
 
 // ── money ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -340,6 +341,11 @@ export function cut(s: string, max = 72): string {
 export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story'>, max = 72): string {
   const t = (s.story?.headline ?? '').trim() || firstSentence(s.story?.big_picture) || cleanPrompt(s.first_prompt) || `Session ${s.short}`;
   return cut(t, max);
+}
+
+/** What a row's title says on hover: when the session ran (KST), then its first prompt. */
+export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_prompt'>): string {
+  return [span(s.started, s.last), cleanPrompt(s.first_prompt)].filter(Boolean).join(' · ');
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, groupOutputs, kstHours,
   lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, orderSessions, priceText, readPick, reduceRun,
-  rowTitle, runBusy, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
+  rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
 import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession } from './types';
 
@@ -340,6 +340,12 @@ describe('the day at a glance', () => {
 // ── the headline and the route (#150) ─────────────────────────────────────────────────────────────────
 
 describe('the headline and the route', () => {
+  it('says on hover when a session ran and its first prompt: a time that gave way to a long headline is one hover away', () => {
+    const s = session({ started: '2026-11-28T00:10:00Z', last: '2026-11-28T02:40:00Z', first_prompt: 'SAMPLE: rebuild\n  the parser' });
+    expect(rowHover(s)).toBe('09:10–11:40 · SAMPLE: rebuild the parser');
+    expect(rowHover(session({ started: '2026-11-28T00:10:00Z', last: '2026-11-28T00:10:30Z', first_prompt: null }))).toBe('09:10');
+  });
+
   it('titles a row by its headline when the story has one', () => {
     const bp = 'The gate moved before the screen. Then the note was written.';
     expect(rowTitle(session({ story: told({ headline: 'SAMPLE gate before the screen', big_picture: bp }) }))).toBe('SAMPLE gate before the screen');
