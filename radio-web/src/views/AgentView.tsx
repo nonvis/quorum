@@ -51,7 +51,7 @@ export function AgentView() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Agent</h1>
         <p className="text-sm text-muted-fg">
-          Story and Recap call Anthropic’s API on Quorum’s own key, kept on this Mac in{' '}
+          Story calls Anthropic’s API on Quorum’s own key, kept on this Mac in{' '}
           <code className="font-mono text-xs">~/.config/quorum/anthropic.key</code> (readable by you only).
         </p>
       </div>
@@ -78,7 +78,7 @@ export function AgentView() {
                 onSaved={(r) => {
                   took(r);
                   setEditing(false);
-                  setMsg({ ok: true, text: 'Saved. Story and Recap use this key from now on.' });
+                  setMsg({ ok: true, text: 'Saved. Story uses this key from now on.' });
                 }}
               />
               </>
@@ -153,7 +153,7 @@ function Saved({ a, busy, run, took, setMsg, onChange }: Common & { took: (r: Ag
                 const r = await api.saveAgent({ model: chosen });
                 took(r);
                 setModel(null);
-                setMsg({ ok: true, text: `Saved. Story and Recap use ${m?.name ?? chosen} from now on.` });
+                setMsg({ ok: true, text: `Saved. Story uses ${m?.name ?? chosen} from now on.` });
               })
             }
           >

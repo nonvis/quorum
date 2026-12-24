@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Radio } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { speakerColor } from '@/lib/speakers';
 import { cellOpacity } from '@/lib/story';
 import type { Project, StoryOverview } from '@/lib/types';
 
@@ -14,18 +12,10 @@ export function OnAir({ live = false, className }: { live?: boolean; className?:
   );
 }
 
-export function SpeakerDot({ id, className }: { id: string; className?: string }) {
-  return <span className={cn('inline-block size-2 shrink-0 rounded-full', className)} style={{ background: speakerColor(id) }} />;
-}
-
-export function EpisodeIcon({ className }: { className?: string }) {
-  return <Radio className={cn('size-4', className)} aria-label="recap" />;
-}
-
 export type TileSignal = Pick<StoryOverview['projects'][number], 'cells' | 'today'>;
 
 /**
- * An active project to pick (Story, Trend, Recap). With a `signal` (Story, #149) the tile says what moved: a cell
+ * An active project to pick (Story, Trend). With a `signal` (Story, #149) the tile says what moved: a cell
  * for each kept day, darker for more stories, today outlined, today's sessions and a dot when one is live.
  */
 export function ProjectTile({ p, on, onClick, signal }: { p: Project; on: boolean; onClick: () => void; signal?: TileSignal | null }) {

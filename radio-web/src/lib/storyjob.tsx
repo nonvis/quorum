@@ -13,9 +13,9 @@ interface Ctl extends StoryRun {
 
 const Ctx = createContext<Ctl | null>(null);
 
-/** The toast for a 409: one job at a time on the server (a story refresh or a recap). */
-export function busyToast() {
-  toast.warning('A job is running', { description: 'A story check or a recap is on; try again when it finishes.' });
+/** The toast for a 409: one job at a time on the server. */
+function busyToast() {
+  toast.warning('A job is running', { description: 'A story check is on; try again when it finishes.' });
 }
 
 /** A story refresh (#134), kept while you browse; a page reload re-attaches to one still running. */

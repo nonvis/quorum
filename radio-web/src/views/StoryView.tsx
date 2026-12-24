@@ -4,7 +4,6 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { BookOpen, BookText, ChevronDown, ChevronLeft, ChevronRight, FolderKanban, KeyRound, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { hm, span, when } from '@/lib/format';
-import { running, useGeneration } from '@/lib/generation';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, cleanPrompt, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
@@ -63,15 +62,13 @@ export function StoryView() {
     refetchInterval: day ? false : 60_000, // $0: keeps the live dots and the news marks current
   });
   const sj = useStoryJob();
-  const g = useGeneration();
-  const recapOn = running(g.phase);
   const checking = runBusy(sj.phase);
   const data = q.data && q.data.project === pid ? q.data : undefined;
   const noKey = data?.agent.present === false;
   const sessions = orderSessions(data?.sessions ?? []);
   const mine = sj.project === pid;
   const results: Record<string, SessionChecked> = mine ? sj.results : {};
-  const blocked = checking || recapOn || noKey;
+  const blocked = checking || noKey;
   const name = data?.name ?? active.find((p) => p.id === pid)?.name ?? pid ?? '';
   const shown = data?.day ?? day ?? today;
   const hours = shown ? laneHours(shown, today ?? shown, over.data?.now ? new Date(over.data.now) : new Date()) : 24;
@@ -186,7 +183,6 @@ export function StoryView() {
           A story check on {active.find((p) => p.id === sj.project)?.name ?? sj.project} is running; Refresh waits for it.
         </p>
       )}
-      {recapOn && <p className="text-xs text-muted-fg">A recap is running; Refresh waits for it.</p>}
 
       {noKey && !day && (
         <Card className="flex flex-wrap items-center gap-3 p-4">

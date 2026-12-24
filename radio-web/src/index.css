@@ -17,13 +17,6 @@
   --ok: oklch(0.6 0.13 155);
   --warn: oklch(0.62 0.13 75);          /* still open */
   --note: oklch(0.58 0.14 250);         /* a note that came out */
-  --spk-host: oklch(0.55 0.02 60);
-  --spk-builder: oklch(0.58 0.15 250);
-  --spk-verifier: oklch(0.6 0.12 185);
-  --spk-architect: oklch(0.56 0.16 300);
-  --spk-product: oklch(0.6 0.17 10);
-  --spk-operator: oklch(0.66 0.14 75);
-  --spk-other: oklch(0.6 0.12 130);
 }
 
 [data-theme="dark"] {
@@ -41,13 +34,6 @@
   --ok: oklch(0.72 0.13 155);
   --warn: oklch(0.8 0.13 80);
   --note: oklch(0.72 0.13 250);
-  --spk-host: oklch(0.72 0.02 70);
-  --spk-builder: oklch(0.72 0.13 250);
-  --spk-verifier: oklch(0.75 0.11 185);
-  --spk-architect: oklch(0.72 0.14 300);
-  --spk-product: oklch(0.74 0.14 10);
-  --spk-operator: oklch(0.8 0.13 80);
-  --spk-other: oklch(0.76 0.12 130);
 }
 
 @theme inline {

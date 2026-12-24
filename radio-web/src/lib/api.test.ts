@@ -63,7 +63,7 @@ const AGENT: Agent = {
   model: 'claude-sonnet-5-5',
   models: [{ id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', in: 3, out: 15 }],
   spend: { month: '2026-11', usd: 0.42, calls: 12, cap_usd: 20 },
-  sent_line: 'Story and Recap send your prompts, Claude’s replies and the names of the tools it used to Anthropic, on this key.',
+  sent_line: 'Story sends your prompts, Claude’s replies and the names of the tools it used to Anthropic, on this key.',
 };
 
 describe('stories', () => {
@@ -212,14 +212,6 @@ describe('terms', () => {
     expect(e).toBeInstanceOf(ApiError);
     expect(e.status).toBe(402);
     expect(e.message).toContain('nothing was sent');
-  });
-});
-
-describe('generate', () => {
-  it('asks for today’s recap: a project, nothing else', async () => {
-    const sent = serve(() => ({ status: 202, body: { job: 'g1' } }));
-    await api.generate({ project: 'sampletool' });
-    expect(sent.map((s) => [s.method, s.url, s.body])).toEqual([['POST', '/api/generate', { project: 'sampletool' }]]);
   });
 });
 

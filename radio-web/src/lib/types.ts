@@ -1,90 +1,3 @@
-/** Episodes are recaps only (#132). */
-export type Kind = 'recap';
-export type Status = 'generating' | 'voicing' | 'ready' | 'unvoiced' | 'failed';
-
-export interface EpisodeMeta {
-  id: string;
-  kind: Kind;
-  project: string;
-  project_name?: string;
-  title: string;
-  created: string;
-  kept: boolean;
-  status: Status;
-  expires: string | null;
-  days_left: number | null;
-  has_audio: boolean;
-  label?: string;
-  duration?: number;
-  lines?: number;
-  calls?: number;
-  cap?: number;
-  spend?: string | null;
-  model?: string | null;
-  spoke?: string[];
-  threads?: string[] | null;
-  error?: string;
-  timings?: Record<string, number>;
-}
-
-export interface Source {
-  id: string;
-  kind: string;
-  ref: string;
-  text?: string;
-  subject?: string;
-}
-
-/** What a line of a one-call script covers (#137): a session (S), a decision (D), a thing that came out (O), an open item (W). */
-export interface LineSource {
-  id: string;
-  kind: 'session' | 'decision' | 'output' | 'open';
-  text: string;
-}
-
-/**
- * A recap line. A one-call script (#137): `kind` is its section (open, thread, decision, calls, came_out,
- * waiting, signoff), with `refs`, `sources` and `appended`. An older panel episode: ask, answer, pass, withdraw,
- * repeat, followup, confirm, correct, open, signoff, with one `source`, a `label`, a `verdict`.
- */
-export interface Line {
-  i: number;
-  speaker: string;
-  name?: string;
-  kind: string;
-  text: string;
-  label?: 'grounded' | 'inferred' | null;
-  source?: Source | null;
-  about?: number | null;
-  on_air: boolean;
-  withdrawn?: boolean;
-  verdict?: string;
-  evidence?: { cmd: string; ok: boolean; chars: number }[];
-  /** The ids of what the line covers (a one-call script only). */
-  refs?: string[];
-  sources?: LineSource[];
-  /** Appended by the program: the script left out a decision of yours or an open item (or gave no open, thread or sign-off). */
-  appended?: boolean;
-}
-
-export interface AudioTiming {
-  duration: number;
-  lines: { i: number; speaker: string; start: number; end: number }[];
-}
-
-export interface Script {
-  kind?: Kind;
-  /** "script": one call wrote it (#137); absent on an older panel episode. */
-  format?: 'script';
-  lines: Line[];
-  threads?: string[];
-  log?: string[];
-  audio?: AudioTiming | null;
-  calls?: { total: number; cap?: number };
-  /** The ids the script left out and the program appended, verbatim. */
-  appended?: { decisions: string[]; open: string[] };
-}
-
 export interface Project {
   id: string;
   name: string;
@@ -113,38 +26,20 @@ export interface SaveResult {
 export interface Health {
   ok: boolean;
   fake: boolean;
-  voice: boolean;
   agent: { present: boolean };
   vault: string;
   store: string;
   running: JobView[];
 }
 
-/** A job on the server: a recap (an episode) or a story refresh. */
-export type JobKind = Kind | 'story';
-
+/** A job on the server: a story refresh. */
 export interface JobView {
   id: string;
-  kind: JobKind;
+  kind: 'story';
   project: string;
-  episode: string | null;
   done: boolean;
   code: number | null;
   started: string;
-}
-
-export type JobEvent =
-  | { event: 'started'; id: string; kind: Kind; project: string }
-  | { event: 'line'; line: Line }
-  | { event: 'log'; text: string }
-  | { event: 'status'; id: string; status: Status }
-  | { event: 'done'; id: string; status: Status; duration?: number }
-  | { event: 'error'; message: string; id?: string; status?: string }
-  | { event: 'exit'; code: number };
-
-/** A recap of today (#136): a project, nothing else (the Operator's invite went with #137). */
-export interface GenerateRequest {
-  project: string;
 }
 
 export interface Candidate {
@@ -159,42 +54,6 @@ export interface Derived {
   warnings: string[];
   mentions: Record<string, number>;
   check: ProjectCheck;
-}
-
-export interface Feedback {
-  id: string;
-  target: 'turn' | 'line';
-  n: number;
-  speaker: string;
-  vote: 'up' | 'down';
-  note: string;
-  at: string;
-}
-
-export interface RoleSummary {
-  id: string;
-  name: string;
-  voice: string;
-  angle: string | null;
-  question: string | null;
-  has_role: boolean;
-  up: number;
-  down: number;
-}
-
-export interface RoleFeedback extends Feedback {
-  episode: string;
-  title: string;
-  kind: Kind;
-  excerpt: string;
-}
-
-export interface Role {
-  id: string;
-  text: string;
-  path: string;
-  feedback: RoleFeedback[];
-  committed?: string | null;
 }
 
 // ── Story (#133, #134): today's sessions of a project, told in three parts ────────────────────────────

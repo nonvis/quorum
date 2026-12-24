@@ -3,17 +3,11 @@ import type {
   AgentCheck,
   AgentSave,
   Candidate,
-  Feedback,
-  Role,
-  RoleSummary,
   Derived,
-  EpisodeMeta,
-  GenerateRequest,
   Health,
   Project,
   ProjectCheck,
   SaveResult,
-  Script,
   Stories,
   StoryOverview,
   StoryRefreshRequest,
@@ -52,19 +46,6 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   health: () => call<Health>('GET', '/health'),
-  episodes: () => call<{ episodes: EpisodeMeta[] }>('GET', '/episodes').then((r) => r.episodes),
-  episode: (id: string) => call<{ meta: EpisodeMeta; script: Script | null }>('GET', `/episodes/${id}`),
-  keep: (id: string, kept: boolean) => call<EpisodeMeta>('POST', `/episodes/${id}/keep`, { kept }),
-  remove: (id: string) => call<{ deleted: string }>('DELETE', `/episodes/${id}`),
-  scriptMd: async (id: string) => {
-    const res = await fetch(`/api/episodes/${id}/script.md`);
-    if (!res.ok) throw new ApiError(res.status, 'no script yet');
-    return res.text();
-  },
-  scriptUrl: (id: string) => `/api/episodes/${id}/script.md?download=1`,
-  audioUrl: (id: string) => `/api/episodes/${id}/audio`,
-  generate: (req: GenerateRequest) => call<{ job: string }>('POST', '/generate', req),
-  cancel: (job: string) => call('POST', `/jobs/${job}/cancel`),
   projects: () => call<{ projects: Project[] }>('GET', '/projects').then((r) => r.projects),
   checkProject: (spec: Partial<Project> & { editing?: string }) => call<ProjectCheck>('POST', '/projects/check', spec),
   candidates: () => call<{ repos: Candidate[]; folders: string[] }>('GET', '/projects/candidates'),
@@ -72,13 +53,6 @@ export const api = {
   addProject: (spec: Omit<Project, 'active'>) => call<SaveResult>('POST', '/projects', spec),
   setActive: (id: string, active: boolean) => call<SaveResult>('PATCH', `/projects/${id}`, { active }),
   editProject: (id: string, fields: Partial<Project>) => call<SaveResult>('PATCH', `/projects/${id}`, fields),
-  feedback: (id: string) => call<{ feedback: Feedback[] }>('GET', `/episodes/${id}/feedback`).then((r) => r.feedback),
-  vote: (id: string, f: { target: 'turn' | 'line'; n: number; vote: 'up' | 'down'; note?: string }) =>
-    call<Feedback>('POST', `/episodes/${id}/feedback`, f),
-  unvote: (id: string, fid: string) => call('DELETE', `/episodes/${id}/feedback/${fid}`),
-  roles: () => call<{ roles: RoleSummary[] }>('GET', '/roles').then((r) => r.roles),
-  role: (sid: string) => call<Role>('GET', `/roles/${sid}`),
-  saveRole: (sid: string, text: string) => call<Role>('PUT', `/roles/${sid}`, { text }),
   // Story (#133): $0 to read; a refresh is a job (409 while any job runs), its events on /jobs/<id>/events.
   // `day` (YYYY-MM-DD) reads an earlier kept day from the store alone (#151); the overview feeds the tiles (#149).
   stories: (project: string, day?: string | null) =>
