@@ -18,7 +18,6 @@ import argparse
 import json
 import mimetypes
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -57,13 +56,6 @@ class HttpError(Exception):
     def __init__(self, code, msg, **extra):
         super().__init__(msg)
         self.code, self.extra = code, extra
-
-
-def voice_ready():
-    """Whether this host still holds the recap's voice install (removed with #143). Nothing here uses it: it stays in
-    /api/health because `quorum web status` (web_ctl.py) prints ", no voice" without it."""
-    return bool(shutil.which("node") and shutil.which("ffmpeg")
-                and (REPO / "radio-voice" / "node_modules" / "kokoro-js").is_dir())
 
 
 class Job:
@@ -119,14 +111,13 @@ class Job:
 
 
 class App:
-    def __init__(self, vault, store_root=None, roots=None, fake=False, voice=None, env=None, dist=DIST):
+    def __init__(self, vault, store_root=None, roots=None, fake=False, env=None, dist=DIST):
         """env: what the child jobs run with (and HOME / QUORUM_RADIO_NOW for the in-process story read)."""
         self.vault = Path(vault)
         self.env = dict(os.environ, **(env or {}))
         self.store_root = Path(store_root) if store_root else radio_store.default_root()
         self.roots = roots or radio_common._roots()
         self.fake = fake
-        self.voice = voice_ready() if voice is None else voice
         self.env.setdefault("QUORUM_RADIO_STORE", str(self.store_root))
         self.env.setdefault("QUORUM_VAULT", str(self.vault))
         self.dist = Path(dist)
@@ -422,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
         m, a = self.command, self.app
         q = parse_qs(u.query)
         if parts == ["health"] and m == "GET":
-            return self._send(200, {"ok": True, "fake": a.fake, "voice": a.voice,
+            return self._send(200, {"ok": True, "fake": a.fake,
                                     "agent": {"present": model_api.key_status()["present"]},
                                     "vault": str(a.vault), "store": str(a.store_root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})

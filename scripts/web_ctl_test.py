@@ -117,6 +117,15 @@ class LifecycleCase(unittest.TestCase):
         self.assertEqual(st.returncode, 3)
         self.assertIn("stopped", st.stdout)
 
+    def test_status_of_a_running_server_has_no_voice_wording(self):
+        """#143: the URL, the pid, the fake-model note, then the vault and the store; nothing of a voice."""
+        self.assertEqual(self.ctl("start", "--fake").returncode, 0)
+        pid = (self.state / "server.pid").read_text()
+        st = self.ctl("status")
+        self.assertEqual((st.returncode, st.stdout.splitlines()), (0, [
+            "Radio Studio: running at http://127.0.0.1:%d (pid %s), fake model" % (self.port, pid),
+            "  vault %s · store %s" % (Path(self.env["QUORUM_VAULT"]).resolve(), self.env["QUORUM_RADIO_STORE"])]), st.stderr)
+
     def test_stop_when_stopped_is_fine(self):
         p = self.ctl("stop")
         self.assertEqual(p.returncode, 0)

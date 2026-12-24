@@ -207,8 +207,8 @@ def status(_args):
         print("Radio Studio: stopped%s" % (" (pid %d does not answer)" % pid if pid else ""))
         return 3
     runs = h.get("running") or []
-    print("Radio Studio: running at %s (pid %d)%s%s%s" % (
-        _url(p), pid, ", fake model" if h.get("fake") else "", "" if h.get("voice") else ", no voice",
+    print("Radio Studio: running at %s (pid %d)%s%s" % (
+        _url(p), pid, ", fake model" if h.get("fake") else "",
         (", generating: %s %s" % (runs[0]["kind"], runs[0]["project"])) if runs else ""))
     print("  vault %s · store %s" % (h.get("vault"), h.get("store")))
     if needs_build(web_dir()):

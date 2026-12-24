@@ -453,7 +453,7 @@ class ApiCase(Base):
         dist.mkdir()
         (dist / "index.html").write_text("<!doctype html><title>Radio</title>")
         self.app = radio_web.App(vault=self.vault, store_root=self.store, roots=[Path(self.tmp.name)], fake=True,
-                                 voice=False, env={"QUORUM_CONFIG_DIR": str(self.config)}, dist=dist)
+                                 env={"QUORUM_CONFIG_DIR": str(self.config)}, dist=dist)
         self.server = radio_web.make_server(self.app, "127.0.0.1", 0)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

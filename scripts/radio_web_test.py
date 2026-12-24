@@ -175,7 +175,7 @@ class WebCase(unittest.TestCase):
         (dist / "assets" / "app.js").write_text("console.log(1)")
         (root / "outside.json").write_text("{}")              # beside dist, never served
         cls.app = radio_web.App(vault=cls.fx.vault, store_root=cls.fx.store_root, roots=[cls.fx.home / "nonvis"],
-                                fake=True, voice=False, env=cls.fx.env(), dist=dist)
+                                fake=True, env=cls.fx.env(), dist=dist)
         cls.server = radio_web.make_server(cls.app, "127.0.0.1", 0)
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -222,9 +222,13 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertTrue(o["ok"])
         self.assertTrue(o["fake"])
-        self.assertFalse(o["voice"])
         self.assertEqual(o["agent"], {"present": True})
         self.assertNotIn('claude', o)          # health has no claude check (#131)
+
+    def test_health_carries_no_voice(self):
+        """#143: the voice install went with the recap; health says nothing of it."""
+        o = self.j("GET", "/api/health")[1]
+        self.assertEqual(set(o), {"ok", "fake", "agent", "vault", "store", "running"})
 
     def test_the_built_app_is_served_with_a_spa_fallback(self):
         s, h, b = self.req("GET", "/")
