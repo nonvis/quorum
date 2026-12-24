@@ -37,6 +37,7 @@ REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
 import radio  # noqa: E402
+import radio_common  # noqa: E402
 import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
 import story  # noqa: E402
@@ -129,7 +130,7 @@ class App:
         self.env = dict(os.environ, **(env or {}))
         # the sweep runs on the same clock the episodes are made with
         self.store = radio_store.Store(store_root, now=self.env.get("QUORUM_RADIO_NOW"))
-        self.roots = roots or radio._roots()
+        self.roots = roots or radio_common._roots()
         self.fake = fake
         self.voice = voice_ready() if voice is None else voice
         self.env.setdefault("QUORUM_RADIO_STORE", str(self.store.root))
@@ -217,7 +218,7 @@ class App:
     # ── stories (#133) ──────────────────────────────────────────────────────
     def now(self):
         v = self.env.get("QUORUM_RADIO_NOW")
-        return radio.parse_when(v) if v else datetime.now(timezone.utc)
+        return radio_common.parse_when(v) if v else datetime.now(timezone.utc)
 
     def _active(self, pid):
         projects = radio_projects.load(self.vault)
@@ -741,7 +742,7 @@ def main(argv):
     ap.add_argument("--fake", action="store_true", help="generate with the fake model and the fake voice (no calls)")
     o = ap.parse_args(argv)
     fake = o.fake or os.environ.get("QUORUM_RADIO_FAKE") == "1"
-    app = App(vault=radio._vault(), fake=fake)
+    app = App(vault=radio_common._vault(), fake=fake)
     srv = make_server(app, "127.0.0.1", o.port)
     print("Radio Studio on http://127.0.0.1:%d (vault %s, store %s%s)" % (
         o.port, app.vault, app.store.root, ", FAKE model" if fake else ""), flush=True)

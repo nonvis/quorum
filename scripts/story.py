@@ -57,12 +57,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
-import radio  # noqa: E402
+import radio_common  # noqa: E402
 import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
 import spend_readout  # noqa: E402
 
-KST = radio.KST
+KST = radio_common.KST
 LIVE_SECONDS = 600
 PROMPT_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 2000, 1500, 200, 200, 1500
 CHUNK_CHARS = 120_000        # ~30K tokens of transcript at ~4 characters a token; with the notes and the
@@ -119,7 +119,7 @@ def _iso(t):
 
 def day_of(now):
     """The KST day a moment falls on, YYYY-MM-DD."""
-    return radio.today_kst(now).astimezone(KST).date().isoformat()
+    return radio_common.today_kst(now).astimezone(KST).date().isoformat()
 
 
 def day_bounds(day):
@@ -130,7 +130,7 @@ def day_bounds(day):
 
 def _kst_hm(ts):
     try:
-        return radio.parse_when(ts).astimezone(KST).strftime("%H:%M")
+        return radio_common.parse_when(ts).astimezone(KST).strftime("%H:%M")
     except (ValueError, TypeError):
         return "--:--"
 
@@ -288,9 +288,9 @@ class Sessions:
         self.dir = stories_dir(store_root)
         self.home = _home(home)
         self.now = now or datetime.now(timezone.utc)
-        self.vault = _real(vault or radio._vault())
-        self.midnight = _iso(radio.today_kst(self.now))[:19]
-        self.day = radio.today_kst(self.now).astimezone(KST).date().isoformat()
+        self.vault = _real(vault or radio_common._vault())
+        self.midnight = _iso(radio_common.today_kst(self.now))[:19]
+        self.day = radio_common.today_kst(self.now).astimezone(KST).date().isoformat()
         self.cache_path = self.dir / ".scan.json"
         try:
             c = json.loads(self.cache_path.read_text())
@@ -302,7 +302,7 @@ class Sessions:
         root = projects_root(self.home)
         skip = _real(os.path.join(self.home, ".cache", "quorum"))
         munged_skip = "".join("-" if c in "/." else c for c in skip)
-        cutoff = radio.today_kst(self.now).timestamp()
+        cutoff = radio_common.today_kst(self.now).timestamp()
         out, dirty = [], False
         if not root.is_dir():
             return out
@@ -400,7 +400,7 @@ def memberships(sess, projects, vault, roots=None):
     """Every project the session belongs to by the #133 rule (kept in its day's state as `projects`, so a past
     day is read without scanning its transcript again)."""
     vault = _real(vault)
-    roots = roots or radio._roots()
+    roots = roots or radio_common._roots()
     out = []
     for pid, cfg in projects.items():
         folders = [_real(os.path.join(vault, f)) for f in cfg.get("folders", [])]
@@ -444,7 +444,7 @@ def today_sessions(pid, projects, vault, roots=None, now=None, home=None, store_
     """The project's sessions today, newest activity first ($0)."""
     cfg = projects[pid]
     vault = _real(vault)
-    repos = repo_paths(cfg, roots or radio._roots())
+    repos = repo_paths(cfg, roots or radio_common._roots())
     folders = [_real(os.path.join(vault, f)) for f in cfg.get("folders", [])]
     scan = scan or Sessions(store_root, home, now, vault)
     out = [s for s in scan.all() if belongs(s, repos, folders)]
@@ -908,7 +908,7 @@ def note_deltas(vault, st, rels):
         if not p.is_file():
             continue
         text = p.read_text(errors="replace")
-        summary = radio._frontmatter_summary(text)
+        summary = radio_common._frontmatter_summary(text)
         if housekeeping(rel, summary):
             continue
         snap = st["notes"].get(rel)
@@ -1518,7 +1518,7 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
     st["last"] = sess.get("last") or st.get("last")
     st["checked_at"] = _iso(now)
     st["last_check_usd"] = 0.0
-    r = _tell(st, sp, sid, path, size, vault, home, now, transport, log, radio.today_kst(now), started=sess.get("started"))
+    r = _tell(st, sp, sid, path, size, vault, home, now, transport, log, radio_common.today_kst(now), started=sess.get("started"))
     res = {"id": sid, "changed": r["changed"], "cost_usd": r["cost_usd"], "added": r["added"], "calls": r["calls"],
            "rebuilt": rebuilt, "closed": None}
     if closed and (closed["calls"] or closed["changed"]):
@@ -1693,7 +1693,7 @@ def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
     out = []
     for p in active:
         cfg = projects[p]
-        repos = repo_paths(cfg, roots or radio._roots())
+        repos = repo_paths(cfg, roots or radio_common._roots())
         folders = [_real(os.path.join(real, f)) for f in cfg.get("folders", [])]
         mine = [s for s in sess if belongs(s, repos, folders)]
         out.append({"id": p, "name": cfg.get("name") or p, "cells": cells[p],
@@ -1849,14 +1849,14 @@ def main(argv):
         return 0
     job = bool(argv) and argv[0] == "refresh"
     rest = argv[1:] if job else argv
-    vault = radio._vault()
+    vault = radio_common._vault()
     try:
-        projects = radio.load_projects(vault)
+        projects = radio_common.load_projects(vault)
     except radio_projects.ProjectsError as e:
         print("ERROR: %s" % e, file=sys.stderr)
         return 2
     if not argv:
-        print_tell(tell_view(projects, now=radio._now()))
+        print_tell(tell_view(projects, now=radio_common._now()))
         return 0
     if not rest or rest[0] not in projects:
         print("ERROR: unknown project %r (one of %s)\n\n%s" % (rest[0] if rest else "", ", ".join(sorted(projects)), USAGE),
@@ -1864,13 +1864,13 @@ def main(argv):
         return 2
     pid, rest = rest[0], rest[1:]
     try:
-        o = radio._opts(rest, ("--session",), ("--events", "--fake", "--refresh", "--json"))
+        o = radio_common._opts(rest, ("--session",), ("--events", "--fake", "--refresh", "--json"))
     except ValueError as e:
         print("ERROR: unknown story argument %r\n\n%s" % (str(e), USAGE), file=sys.stderr)
         return 2
     if o.get("--fake"):
         os.environ["QUORUM_MODEL_FAKE"] = "1"
-    now = radio._now()
+    now = radio_common._now()
     emit = _emit(job and bool(o.get("--events")))
     code = 0
     if job or o.get("--refresh"):
@@ -1883,7 +1883,7 @@ def main(argv):
         def on_session(r):
             emit(event="session", id=r["id"], changed=r["changed"], cost_usd=r["cost_usd"], added=r["added"])
         try:
-            r = refresh_project(pid, projects, vault, radio._roots(), now, session=o.get("--session"), log=log,
+            r = refresh_project(pid, projects, vault, radio_common._roots(), now, session=o.get("--session"), log=log,
                                 on_session=on_session)
         except ValueError as e:
             print("ERROR: %s" % e, file=sys.stderr)
@@ -1899,7 +1899,7 @@ def main(argv):
         code = 1 if r["errors"] else 0
         if job:
             return code
-    v = project_story(pid, projects, vault, now=now, roots=radio._roots())
+    v = project_story(pid, projects, vault, now=now, roots=radio_common._roots())
     if o.get("--json"):
         print(json.dumps(v, indent=1, ensure_ascii=False))
     else:

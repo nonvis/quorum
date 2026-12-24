@@ -29,7 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
-import radio  # noqa: E402
+import radio_common  # noqa: E402
 import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
 import story  # noqa: E402
@@ -446,9 +446,9 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(USAGE, file=sys.stderr)
         return 2 if not argv else 0
-    vault = radio._vault()
+    vault = radio_common._vault()
     try:
-        projects = radio.load_projects(vault)
+        projects = radio_common.load_projects(vault)
     except radio_projects.ProjectsError as e:
         print("ERROR: %s" % e, file=sys.stderr)
         return 2
@@ -457,18 +457,18 @@ def main(argv):
         print("ERROR: unknown project %r (one of %s)\n\n%s" % (pid, ", ".join(sorted(projects)), USAGE), file=sys.stderr)
         return 2
     try:
-        o = radio._opts(rest, (), ("--tell", "--fake", "--json"))
+        o = radio_common._opts(rest, (), ("--tell", "--fake", "--json"))
     except ValueError as e:
         print("ERROR: unknown trend argument %r\n\n%s" % (str(e), USAGE), file=sys.stderr)
         return 2
     if o.get("--fake"):
         os.environ["QUORUM_MODEL_FAKE"] = "1"
-    now = radio._now()
+    now = radio_common._now()
     try:
         if o.get("--tell"):
-            v = tell_trend(pid, projects, vault, now=now, roots=radio._roots())
+            v = tell_trend(pid, projects, vault, now=now, roots=radio_common._roots())
         else:
-            v = trend_view(pid, projects, vault, now=now, roots=radio._roots())
+            v = trend_view(pid, projects, vault, now=now, roots=radio_common._roots())
     except NothingToTell as e:
         print("ERROR: %s" % e, file=sys.stderr)
         return 1
