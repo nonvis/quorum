@@ -545,7 +545,7 @@ class CheckCase(Base):
         self.assertGreater(s["pending"], 0)
         self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "new_decisions": [{"text": "d", "by": "claude", "quote": ""}]}))
         st = self.fx.view("sampleapp")["sessions"][0]["story"]
-        self.assertEqual(set(st), {"big_picture", "now", "decisions", "outputs", "open"})
+        self.assertEqual(set(st), {"big_picture", "now", "headline", "route", "decisions", "outputs", "open"})
         self.assertIsNone(st["now"])
         self.assertEqual(set(st["decisions"][0]), {"text", "by", "quote", "at", "new"})
 
@@ -1160,6 +1160,87 @@ class GlanceCase(Base):
     def test_today_named_as_the_day_is_todays_read(self):
         self.fx.a_day()
         self.assertEqual(self.fx.view("sampleapp", day="2026-10-17"), self.fx.view("sampleapp"))
+
+
+class RouteCase(Base):
+    """The headline and the route (#150): the story check also says what a session is about in at most 8 words and
+    which stages it went through in at most 6 stops of at most 3 words, so a row reads without its paragraph."""
+
+    def view(self):
+        return self.fx.view("sampleapp")["sessions"][0]["story"]
+
+    def test_the_schema_and_the_rules_ask_for_both(self):
+        self.assertIn("headline", story.SCHEMA["required"])
+        self.assertIn("route", story.SCHEMA["required"])
+        stop = story.SCHEMA["properties"]["route"]["items"]
+        self.assertEqual(stop["properties"]["state"]["enum"], ["done", "now", "todo", "stuck"])
+        self.assertEqual(stop["required"], ["label", "state"])
+        self.assertIn("- headline:", story.SYSTEM)
+        self.assertIn("- route:", story.SYSTEM)
+
+    def test_a_reply_stores_the_headline_and_the_route_cut_to_their_limits(self):
+        self.fx.a_day()
+        route = [{"label": "SAMPLE stage number %d reached" % n, "state": "done"} for n in range(1, 8)]
+        route += [{"label": "Gate walk", "state": "now"}, {"label": "Nowhere", "state": "flying"}, {"label": "  ", "state": "done"},
+                  "not a stop"]
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "route": route,
+                                               "headline": "The SAMPLE gate moves before the screen and then some more."}))
+        st = self.view()
+        self.assertEqual(st["headline"], "The SAMPLE gate moves before the screen and")      # 8 words, no full stop
+        self.assertEqual(len(st["route"]), 6)                                                # the last six
+        self.assertEqual(st["route"][-1], {"label": "Gate walk", "state": "now"})
+        self.assertEqual(st["route"][0], {"label": "SAMPLE stage number", "state": "done"})  # 3 words a stop
+        self.assertTrue(all(set(x) == {"label", "state"} and x["state"] in story.ROUTE_STATES for x in st["route"]))
+
+    def test_only_the_last_now_stays_lit(self):
+        self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "headline": "SAMPLE", "route": [
+            {"label": "One", "state": "now"}, {"label": "Two", "state": "now"}, {"label": "Three", "state": "todo"}]}))
+        self.assertEqual([x["state"] for x in self.view()["route"]], ["done", "now", "todo"])
+
+    def test_the_next_check_carries_both_and_an_empty_answer_keeps_what_is_stored(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "The gate moves first.", "headline": "SAMPLE gate before the screen",
+                                               "route": [{"label": "Gate moved", "state": "done"}, {"label": "Note", "state": "now"}]}))
+        t.prompt("now walk it and tell me", ts(3))
+        t.say("Walking it.", ts(3, 1))
+        rec = Recording({"big_picture": "The gate moved first and was walked.", "headline": "", "route": []})
+        self.fx.refresh("sampleapp", rec)
+        [p2] = rec.prompts
+        self.assertIn("Headline: SAMPLE gate before the screen", p2)
+        self.assertIn("Route so far: Gate moved (done) › Note (now)", p2)
+        st = self.view()
+        self.assertEqual(st["headline"], "SAMPLE gate before the screen")
+        self.assertEqual(st["route"], [{"label": "Gate moved", "state": "done"}, {"label": "Note", "state": "now"}])
+        self.assertEqual(st["big_picture"], "The gate moved first and was walked.")
+
+    def test_a_story_kept_before_the_change_reads_with_neither(self):
+        self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "headline": "SAMPLE", "route": [{"label": "One", "state": "done"}]}))
+        [f] = (self.fx.store_root / "stories").rglob("5e551000*.json")
+        st = json.loads(f.read_text())
+        del st["story"]["headline"], st["story"]["route"]                # as a story told before #150 was stored
+        f.write_text(json.dumps(st))
+        v = self.view()
+        self.assertEqual(set(v), {"big_picture", "now", "headline", "route", "decisions", "outputs", "open"})
+        self.assertEqual((v["headline"], v["route"]), (None, []))
+
+    def test_the_fake_model_answers_with_both(self):
+        js = model_api.fake_value(story.SCHEMA)
+        st = story.empty_story()
+        story.apply_reply(st, js, [], 1)
+        self.assertEqual((st["headline"], st["route"]), ("fake headline", [{"label": "fake label", "state": "done"}]))
+
+    def test_the_cli_prints_them(self):
+        self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "headline": "SAMPLE gate before the screen",
+                                               "route": [{"label": "Gate moved", "state": "done"}, {"label": "Note", "state": "now"}]}))
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=NOW.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        p = subprocess.run([sys.executable, str(HERE / "story.py"), "sampleapp"], env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("  SAMPLE gate before the screen", p.stdout)
+        self.assertIn("  Route: Gate moved (done) › Note (now)", p.stdout)
 
 
 if __name__ == "__main__":

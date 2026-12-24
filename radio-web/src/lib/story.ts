@@ -1,6 +1,8 @@
 import type {
   AgentModel,
   OutputKind,
+  RouteState,
+  RouteStop,
   SessionChecked,
   Spend,
   Story,
@@ -334,10 +336,36 @@ export function cut(s: string, max = 72): string {
   return `${(at > 0 ? head.slice(0, at) : s.slice(0, max)).replace(/[\s,;:.]+$/, '')}…`;
 }
 
-/** A row's one line: the big picture's first sentence, else the prompt, else the session's short id. */
+/** A row's one line: the headline (#150), else the big picture's first sentence, else the prompt, else the short id. */
 export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story'>, max = 72): string {
-  const t = firstSentence(s.story?.big_picture) || cleanPrompt(s.first_prompt) || `Session ${s.short}`;
+  const t = (s.story?.headline ?? '').trim() || firstSentence(s.story?.big_picture) || cleanPrompt(s.first_prompt) || `Session ${s.short}`;
   return cut(t, max);
+}
+
+/** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */
+export type StopState = RouteState | 'last';
+export interface ShownRoute {
+  /** Earlier stops folded away because the line is full. */
+  before: number;
+  stops: { label: string; state: StopState }[];
+}
+
+/**
+ * A route for one line of about `budget` characters (a stop costs its label and 5 for its mark and gap): the
+ * earliest stops fold into a count, the last stop always shows.
+ */
+export function shownRoute(route: RouteStop[] | null | undefined, live: boolean, budget = 78): ShownRoute {
+  const all = (route ?? []).map((r) => ({ label: r.label, state: (r.state === 'now' && !live ? 'last' : r.state) as StopState }));
+  let used = 0;
+  let from = all.length;
+  while (from > 0) {
+    const cost = all[from - 1].label.length + 5;
+    const room = budget - (from - 1 > 0 ? 4 : 0); // the "+N" that stands for what stays folded
+    if (from < all.length && used + cost > room) break;
+    used += cost;
+    from -= 1;
+  }
+  return { before: from, stops: all.slice(from) };
 }
 
 /** The day before or after among the days kept; null at either end (#151). */

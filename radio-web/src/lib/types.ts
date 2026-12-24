@@ -221,8 +221,19 @@ export interface StoryOutput {
   new?: boolean;
 }
 
+/** A stop on a session's route (#150): a stage it went through, is in, has said comes next, or is stuck at. */
+export type RouteState = 'done' | 'now' | 'todo' | 'stuck';
+export interface RouteStop {
+  label: string;
+  state: RouteState;
+}
+
 export interface Story {
   big_picture: string;
+  /** What the session is about, in at most 8 words (#150); null for a story told before it. */
+  headline?: string | null;
+  /** Its stages in order, at most 6; empty for a story told before #150. */
+  route?: RouteStop[];
   /** What the session is doing right now (said for a live one). */
   now?: string | null;
   decisions: StoryDecision[];

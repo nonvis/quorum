@@ -8,8 +8,8 @@ import { running, useGeneration } from '@/lib/generation';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, cleanPrompt, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, orderSessions, readPick, rowTitle, runBusy, spendText, stepDay, storyCounts, usd, writePick,
-  type DayTotals, type FlowEntry, type MarkKind, type StoryRun,
+  notePath, orderSessions, readPick, rowTitle, runBusy, shownRoute, spendText, stepDay, storyCounts, usd, writePick,
+  type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
 import { projectTerms } from '@/lib/terms';
@@ -22,7 +22,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Tip } from '@/components/ui/tooltip';
 import { Elapsed, Empty, OnAir, ProjectTile, type TileSignal } from '@/components/bits';
 import { LaneAxis, LaneSvg } from '@/components/StoryLane';
-import { MARK_LABEL, Mark } from '@/components/StoryMarks';
+import { MARK_LABEL, Mark, StopGlyph } from '@/components/StoryMarks';
 import { Marked, TermCard, TermsPanel, useTermExplain, type TermMarks } from '@/components/Terms';
 
 /** The lane's width in px: the day from 00:00 to its last hour. */
@@ -356,6 +356,33 @@ function Legend() {
   );
 }
 
+const STOP: Record<StopState, string> = {
+  done: 'bg-muted text-muted-fg',
+  now: 'bg-ok/20 font-semibold text-ok',
+  last: 'bg-muted text-fg',
+  todo: 'border border-dashed text-muted-fg',
+  stuck: 'bg-warn/20 font-semibold text-warn',
+};
+
+/** A session's stages as a line of stops (#150): passed, here now, next, stuck. The marks and the gaps are drawn, not written. */
+function RouteLine({ route }: { route: ShownRoute }) {
+  if (route.stops.length === 0) return null;
+  return (
+    <span className="flex items-center gap-1 whitespace-nowrap text-[11px]">
+      {route.before > 0 && <span className="rounded-full bg-muted px-1.5 py-px text-muted-fg">+{route.before}</span>}
+      {route.stops.map((r, i) => (
+        <Fragment key={i}>
+          {(i > 0 || route.before > 0) && <span aria-hidden className="text-muted-fg/40 before:content-['›']" />}
+          <span className={cn('inline-flex items-center gap-1 rounded-full px-1.5 py-px', STOP[r.state])}>
+            <StopGlyph state={r.state} />
+            {r.label}
+          </span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 /** One session, one line: is it live, what it is, when it ran and what happened on its lane, who decided, what came out, what is open. */
 function SessionRow({
   s, day, hours, ticks, open, onToggle, children,
@@ -390,18 +417,20 @@ function SessionRow({
           )}
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-[14.5px] font-semibold leading-tight" title={cleanPrompt(s.first_prompt) || undefined}>
-            {rowTitle(s, 64)}
-          </span>
-          <span className="mt-1 flex items-center gap-2 whitespace-nowrap text-xs text-muted-fg">
-            <span className="shrink-0 tabular-nums">{span(s.started, s.last)}</span>
-            {s.live && <span className="shrink-0 font-semibold text-ok">live</span>}
+          <span className="flex items-baseline gap-2 whitespace-nowrap">
+            <span className="truncate text-[14.5px] font-semibold leading-tight" title={cleanPrompt(s.first_prompt) || undefined}>
+              {rowTitle(s, 60)}
+            </span>
+            <span className="shrink-0 text-xs tabular-nums text-muted-fg">{span(s.started, s.last)}</span>
+            {s.live && <span className="shrink-0 text-xs font-semibold text-ok">live</span>}
             {s.pending > 0 && (
               <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
                 news
               </Badge>
             )}
-            {!s.story && <span className="shrink-0">· not told yet</span>}
+          </span>
+          <span className="mt-1 flex h-[18px] items-center overflow-hidden whitespace-nowrap text-[11px] text-muted-fg">
+            {s.story ? <RouteLine route={shownRoute(s.story.route, s.live)} /> : 'Not told yet'}
           </span>
         </span>
         <span className="hidden lg:block">
@@ -459,6 +488,7 @@ function SessionOpen({
     <div className="space-y-4 border-t bg-muted/20 px-4 pb-4 pt-3 lg:pl-[3.25rem]">
       {story ? (
         <>
+          {shownRoute(story.route, s.live).before > 0 && <RouteLine route={shownRoute(story.route, s.live, Infinity)} />}
           <div className="grid gap-3 md:grid-cols-2">
             <div className={cn('rounded-lg px-3.5 py-2.5', now ? 'bg-ok/10' : 'bg-muted/50')}>
               {now ? (

@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, groupOutputs, kstHours,
   lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, orderSessions, priceText, readPick, reduceRun,
-  rowTitle, runBusy, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
+  rowTitle, runBusy, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
-import type { Story, StoryDecision, StoryEvent, StoryOutput, StorySession } from './types';
+import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession } from './types';
 
 describe('money', () => {
   it('reads costs so that a cent never vanishes', () => {
@@ -334,5 +334,34 @@ describe('the day at a glance', () => {
     expect(cellOpacity(1, 11)).toBeGreaterThan(0.3);
     expect(cellOpacity(1, 11)).toBeLessThan(cellOpacity(6, 11));
     expect(cellOpacity(3, 0)).toBe(0);
+  });
+});
+
+// ── the headline and the route (#150) ─────────────────────────────────────────────────────────────────
+
+describe('the headline and the route', () => {
+  it('titles a row by its headline when the story has one', () => {
+    const bp = 'The gate moved before the screen. Then the note was written.';
+    expect(rowTitle(session({ story: told({ headline: 'SAMPLE gate before the screen', big_picture: bp }) }))).toBe('SAMPLE gate before the screen');
+    expect(rowTitle(session({ story: told({ headline: null, big_picture: bp }) }))).toBe('The gate moved before the screen');
+    expect(rowTitle(session({ story: told({ headline: '', big_picture: bp }) }))).toBe('The gate moved before the screen');
+  });
+
+  it('shows a route as told, and the lit stop of a session gone quiet as where it stopped', () => {
+    const route: RouteStop[] = [{ label: 'Gate moved', state: 'done' }, { label: 'Note', state: 'now' }, { label: 'Walk', state: 'todo' }];
+    expect(shownRoute(route, true)).toEqual({ before: 0, stops: route });
+    expect(shownRoute(route, false).stops.map((s) => s.state)).toEqual(['done', 'last', 'todo']);
+    expect(shownRoute(undefined, true)).toEqual({ before: 0, stops: [] });
+    expect(shownRoute([], false)).toEqual({ before: 0, stops: [] });
+  });
+
+  it('folds the earliest stops of a route too long for its line, says how many, and never drops the last', () => {
+    const long: RouteStop[] = ['SAMPLE first stage', 'SAMPLE second stage', 'SAMPLE third stage', 'SAMPLE fourth stage', 'Gate walk']
+      .map((label, i) => ({ label, state: i === 4 ? 'now' : 'done' }));
+    const r = shownRoute(long, true, 50);
+    expect(r.before).toBe(3);
+    expect(r.stops.map((s) => s.label)).toEqual(['SAMPLE fourth stage', 'Gate walk']);
+    expect(shownRoute(long, true, 5)).toEqual({ before: 4, stops: [{ label: 'Gate walk', state: 'now' }] });
+    expect(shownRoute(long, true, 500).before).toBe(0);
   });
 });

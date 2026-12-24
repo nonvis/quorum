@@ -1,4 +1,4 @@
-import type { MarkKind } from '@/lib/story';
+import type { MarkKind, StopState } from '@/lib/story';
 import { cn } from '@/lib/utils';
 
 /**
@@ -56,3 +56,41 @@ export const MARK_LABEL: Record<MarkKind, string> = {
   server: 'server',
   file: 'file',
 };
+
+/** A route stop's state as a mark, so the line reads without its words: passed, here now, stopped here, next, stuck. */
+export function StopGlyph({ state }: { state: StopState }) {
+  const c = 'inline-block shrink-0';
+  switch (state) {
+    case 'done':
+      return (
+        <svg className={c} width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+          <path d="M1.5 5.4 L4 7.8 L8.5 2.4" className="fill-none stroke-current" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'now':
+      return (
+        <svg className={c} width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+          <circle cx="5" cy="5" r="3.4" className="fill-current" />
+        </svg>
+      );
+    case 'stuck':
+      return (
+        <svg className={c} width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+          <path d="M5 1.2 V6" className="stroke-current" strokeWidth="1.8" strokeLinecap="round" />
+          <circle cx="5" cy="8.6" r="1.1" className="fill-current" />
+        </svg>
+      );
+    case 'last':
+      return (
+        <svg className={c} width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+          <circle cx="5" cy="5" r="3" className="fill-none stroke-current" strokeWidth="1.6" />
+        </svg>
+      );
+    default:
+      return (
+        <svg className={c} width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+          <circle cx="5" cy="5" r="3" className="fill-none stroke-current" strokeWidth="1.2" strokeDasharray="2 1.6" />
+        </svg>
+      );
+  }
+}

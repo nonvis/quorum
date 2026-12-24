@@ -343,6 +343,11 @@ sessions, for an owner who wants the high-level view, not the code.
   decided, below it what came out). A click opens the session: right now and what is still open
   first, then every decision and output in the order it happened, commits folded into runs. A step
   back reads an earlier kept day from the store alone: read only, no transcript needed, no Refresh.
+- **The headline and the route.** The same check also returns what the session is about in at most 8
+  words, and its stages in order as at most 6 stops of at most 3 words, each done, now, todo or stuck.
+  The program holds those limits whatever the model writes, keeps one stop lit at most, and keeps what
+  is stored when a check answers with neither. The row is titled by the headline and draws the route;
+  a story told before this reads with neither and is titled by its big picture's first sentence.
 
 ## Trend
 

@@ -185,7 +185,8 @@ class WebCase(unittest.TestCase):
         self.assertIn("story", [j["kind"] for j in self.j("GET", "/api/jobs")[1]["jobs"]])
         [sess] = self.j("GET", "/api/stories?project=sampleapp")[1]["sessions"]
         st = sess["story"]
-        self.assertEqual(set(st), {"big_picture", "now", "decisions", "outputs", "open"})
+        self.assertEqual(set(st), {"big_picture", "now", "headline", "route", "decisions", "outputs", "open"})
+        self.assertEqual((st["headline"], st["route"]), ("fake headline", [{"label": "fake label", "state": "done"}]))
         self.assertEqual(sess["pending"], 0)
         self.assertEqual(sess["last_check_usd"], 0.0)
         self.assertTrue(all(set(o) == {"kind", "text", "ref", "at", "new"} for o in st["outputs"]))
