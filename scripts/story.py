@@ -1147,6 +1147,20 @@ def clean_route(route):
     return out
 
 
+def answered(js):
+    """A reply as the model wrote it, before the program's cut: the headline's words, the route's stops (each entry
+    with a label) and the longest stop's words. Kept on the check's record; nothing reads the three yet."""
+    js = js if isinstance(js, dict) else {}
+
+    def words(s):
+        return len(re.sub(r"\s+", " ", str(s or "")).strip().split(" ")) if str(s or "").strip() else 0
+
+    route = js.get("route")
+    stops = [words(x.get("label")) for x in (route if isinstance(route, list) else []) if isinstance(x, dict)]
+    stops = [n for n in stops if n]
+    return {"headline_words": words(js.get("headline")), "route_stops": len(stops), "stop_words": max(stops, default=0)}
+
+
 def story_so_far(story):
     if not (story["big_picture"] or story["decisions"] or story["open"]):
         return "The story so far: nothing yet (this is the session's first part today)."
@@ -1402,13 +1416,14 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         n_out, touched = merge_outputs(st["story"], found, idx)
         has_text = any(it["text"] for it in ch)
         changed_notes = [d for d in deltas if d["added"]]
-        cost, n_dec, tokens = 0.0, 0, None
+        cost, n_dec, tokens, said = 0.0, 0, None, None
         if has_text or changed_notes:
             fresh = [o for o in st["story"]["outputs"] if o["key"] in touched]
             user = build_user(st["story"], ch, k + 1, len(chunks), fresh, deltas)
             r = model_api.call(SYSTEM, user, schema=SCHEMA, max_tokens=MAX_TOKENS, effort=EFFORT, purpose="story",
                                transport=transport, now=now)
             n_dec = apply_reply(st["story"], r["json"], ch, idx)
+            said = answered(r["json"])
             cost = r["cost_usd"]
             u = r.get("usage") or {}
             tokens = {"in": int(u.get("input_tokens") or 0), "out": int(u.get("output_tokens") or 0)}
@@ -1429,7 +1444,7 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
             subs.update(sub_seen)
         st["checks"].append({"at": _iso(now), "run": run, "from": ch[0]["start"] if ch else st["offset"], "to": st["offset"],
                              "cost_usd": round(cost, 6), "added": {"decisions": n_dec, "outputs": n_out},
-                             "tokens": tokens})
+                             "tokens": tokens, "answered": said})
         st["checks"] = st["checks"][-CHECKS_KEPT:]
         res["cost_usd"] += cost
         st["last_check_usd"] = round(res["cost_usd"], 6)

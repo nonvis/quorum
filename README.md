@@ -274,6 +274,10 @@ sessions, for an owner who wants the high-level view, not the code.
   The program holds those limits whatever the model writes (a line it cuts does not end on a joining
   word), keeps one stop lit at most, and keeps what is stored when a check answers with neither. The row is titled by the headline and draws the route;
   a story told before this reads with neither and is titled by its big picture's first sentence.
+  Each check's record also keeps three counts of the answer as the model wrote it, before that cut
+  (`answered`: the headline's words, the route's stops, the longest stop's words). Nothing reads them
+  yet: they say whether a route's early stages were dropped by the model or by the limit. A check
+  that made no call records none.
 
 ## Trend
 

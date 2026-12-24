@@ -1249,5 +1249,97 @@ class RouteCase(Base):
         self.assertIn("  Route: Gate moved (done) › Note (now)", p.stdout)
 
 
+
+class AnsweredCase(Base):
+    """What the model answered before the program's cut: each check record keeps the headline's words, the route's
+    stops and the longest stop's words as the model wrote them. Nothing reads them: the view and the CLI are as
+    they were, and a story stored before the count reads as before."""
+
+    def checks(self):
+        [f] = (self.fx.store_root / "stories").rglob("5e551000*.json")
+        return json.loads(f.read_text())["checks"]
+
+    def test_a_check_records_the_answer_as_the_model_wrote_it(self):
+        self.fx.a_day()
+        route = [{"label": "SAMPLE stage number %d" % n, "state": "done"} for n in range(1, 8)]
+        route += [{"label": "SAMPLE gate walk over every page", "state": "now"}, {"label": "  ", "state": "done"}, "not a stop"]
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "route": route,
+                                               "headline": "The SAMPLE gate moves before the screen and then some more."}))
+        self.assertEqual(self.checks()[-1]["answered"], {"headline_words": 11, "route_stops": 8, "stop_words": 6})
+        st = self.fx.view("sampleapp")["sessions"][0]["story"]             # what is kept is still cut
+        self.assertEqual((len(st["headline"].split()), len(st["route"])), (7, 6))
+        self.assertEqual(st["route"][-1]["label"], "SAMPLE gate walk")
+
+    def test_an_empty_answer_counts_nothing_and_no_call_records_none(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "headline": "", "route": []}))
+        self.assertEqual(self.checks()[-1]["answered"], {"headline_words": 0, "route_stops": 0, "stop_words": 0})
+        tid = t.tool("Bash", {"command": 'git commit -qm "Tools only" && git log --oneline -1'}, ts(4))
+        t.result(tid, "def5678 Tools only", ts(4, 1))
+        self.fx.refresh("sampleapp", never)
+        last = self.checks()[-1]
+        self.assertIsNone(last["tokens"])
+        self.assertIsNone(last["answered"])
+
+    def test_an_answer_of_another_shape_counts_what_is_there(self):
+        self.assertEqual(story.answered(None), {"headline_words": 0, "route_stops": 0, "stop_words": 0})
+        self.assertEqual(story.answered({"headline": 7, "route": "SAMPLE"}), {"headline_words": 1, "route_stops": 0, "stop_words": 0})
+        self.assertEqual(story.answered({"headline": "  SAMPLE   two  ", "route": [{"label": "One", "state": "flying"}, {"state": "done"}]}),
+                         {"headline_words": 2, "route_stops": 1, "stop_words": 1})
+
+    def test_each_part_of_a_long_span_records_its_own_answer(self):
+        t = self.fx.session(self.fx.vault)
+        t.tool("Write", {"file_path": str(self.fx.vault / "01_Projects/SampleApp/61 - Long.md")}, ts(1))
+        self.fx.note("01_Projects/SampleApp/61 - Long.md", "# L\n\nSAMPLE-LONG-NOTE\n")
+        for k in range(12):
+            t.prompt("SAMPLE-PROMPT-%02d " % k + "w" * 900, ts(1, k + 1))
+        one = {"big_picture": "bp", "headline": "SAMPLE one two", "route": [{"label": "One", "state": "done"}]}
+        two = {"big_picture": "bp", "headline": "SAMPLE one two three four five six seven eight nine",
+               "route": [{"label": "SAMPLE stop %d" % n, "state": "done"} for n in range(9)]}
+        old = story.CHUNK_CHARS
+        story.CHUNK_CHARS = 5000
+        try:
+            rec = Recording(one, two)
+            self.fx.refresh("sampleapp", rec)
+        finally:
+            story.CHUNK_CHARS = old
+        self.assertGreater(len(rec.prompts), 1)
+        got = [c["answered"] for c in self.checks()]
+        self.assertEqual(len(got), len(rec.prompts))
+        self.assertEqual(got[0], {"headline_words": 3, "route_stops": 1, "stop_words": 1})
+        self.assertEqual(got[-1], {"headline_words": 10, "route_stops": 9, "stop_words": 3})
+
+    def test_a_story_stored_before_the_count_reads_as_before_and_nothing_reads_the_count(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "headline": "SAMPLE gate before the screen",
+                                               "route": [{"label": "Gate moved", "state": "done"}]}))
+        with_count = self.fx.view("sampleapp", detail=True)
+        [f] = (self.fx.store_root / "stories").rglob("5e551000*.json")
+        st = json.loads(f.read_text())
+        for c in st["checks"]:
+            del c["answered"]                                            # as a check was recorded before the count
+        f.write_text(json.dumps(st))
+        self.assertEqual(self.fx.view("sampleapp", detail=True), with_count)
+        t.prompt("now walk it and tell me", ts(3))
+        t.say("Walking it.", ts(3, 1))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp, walked", "headline": "SAMPLE gate before the screen",
+                                               "route": [{"label": "Gate moved", "state": "done"}, {"label": "Walk", "state": "now"}]}))
+        checks = self.checks()
+        self.assertNotIn("answered", checks[0])
+        self.assertEqual(checks[-1]["answered"], {"headline_words": 5, "route_stops": 2, "stop_words": 2})
+
+    def test_the_fake_model_s_answer_is_counted_and_the_cli_reads_as_it_did(self):
+        self.fx.a_day()
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=NOW.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        env.pop("QUORUM_MODEL_FAKE", None)
+        p = subprocess.run([sys.executable, str(HERE / "story.py"), "sampleapp", "--refresh", "--fake", "--json"],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.checks()[-1]["answered"], {"headline_words": 2, "route_stops": 1, "stop_words": 2})
+        self.assertNotIn("answered", p.stdout)
+        self.assertNotIn("headline_words", p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
