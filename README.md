@@ -1,8 +1,9 @@
 # Quorum
 
 Deterministic, local tooling around a Claude Code workspace. Python standard
-library only; no build step. Two verbs call a model: `quorum radio` and
-`quorum overnight` (below); everything else is $0. Radio Studio (`quorum web start`) is the one web front: a
+library only; no build step. A model is called by `quorum story --refresh`,
+`quorum trend --tell`, a term's explanation in Radio Studio and `quorum overnight`
+(below); everything else is $0. Radio Studio (`quorum web start`) is the one web front: a
 React app over a stdlib API on 127.0.0.1.
 
 Quorum began as a C++ daemon that orchestrated Claude Code agents with a web
@@ -31,8 +32,6 @@ quorum hook                      # Claude Code UserPromptSubmit hook (stdin JSON
 quorum hook on|off|status
 quorum hook --report [--since <ISO8601>] [--json]
 quorum hook --replay [--sessions N] [--show N] [--json]
-quorum radio <project> [--fake] [--no-voice] [--events]
-quorum radio inputs <project>
 quorum story                     # no project: days with a story per project, the month's spend ($0)
 quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
 quorum terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
@@ -177,12 +176,7 @@ quorum version
   neither side. It prints fired / useful prompts, precision and coverage;
   `--show N` lists the last N fired prompts with each hit marked.
 
-## Radio
-
-`quorum radio <project>` is a short spoken recap of **one project's today** for
-its owner, run by hand (some projects get no work on a given day). The listener
-is the owner, so there is no screen or trust gate. It is told from the day's
-**stories** (`quorum story`, below), never from git logs or note diffs.
+## The projects and the store
 
 - **The projects file** lives in the vault, `06_Metadata/quorum-projects.json`
   (so it syncs between hosts and the repo holds no vault paths). It maps each
@@ -194,81 +188,13 @@ is the owner, so there is no screen or trust gate. It is told from the day's
   own `github.com/nonvis` repos (from its remote URL) and joins the index
   allowlist, and each save commits exactly the files it wrote, by pathspec, then
   pushes (a failed push is reported).
-- **Today only**: KST midnight → now. A range, a date, `--since` or `--until` is
-  refused ("Today only"). When no Claude Code session touched the project today
-  it refuses at $0: `nothing on <project> today`.
-- **Stories first.** A recap checks the project's sessions (incremental and
-  cheap: only what was written since the last check is sent; a story is made
-  where there is none), then reads the stories as they stand.
-- **One script, one call (#137).** After the stories, ONE structured-output
-  call (the Agent tab's model, effort `medium`) turns all of today's stories for
-  the project into the spoken script, in a fixed order: the **open** (the day's
-  shape) → the day's **thread** in a few sentences (with several sessions, the
-  main thread first) → **every decision of the owner's**, in his own words where
-  a quote exists, each with what it led to → **Claude's own calls**, briefly →
-  **what came out**, grouped (notes, commits and pushes, servers; no source
-  code, no file-by-file list) → **what is waiting on the owner** (the open items)
-  → a one-line **sign-off**. Plain spoken English; no hand-overs, no questions
-  to other voices, no talk about the show, no doubt raised; about 2–4 minutes
-  for one session, longer only as a multi-session day needs. Each line comes
-  back as `{section, text, refs}`, `refs` being the ids of the decisions (`D`),
-  outputs (`O`) and open items (`W`) it covers.
-- **The program, not the model,** keeps the shape: the sections in their order,
-  one open line and one sign-off (its own when the model gave none), the day's
-  thread from the stories' big pictures when the model gave none, ids never read
-  aloud, and a sentence that hands over ("let's hear from"), addresses a voice
-  or says something is not proven dropped before air. **Coverage is code's:**
-  any decision of the owner's that no decision line cites, and any open item no
-  waiting line cites, gets its own line in its section, read verbatim (the
-  decision with his quote; "Still open: …"); `script.md` marks those lines.
-- **`radio/cast.json`** (tracked) is the cast, the same for every project. Each
-  section has its voice, assigned by code: the open and the sign-off → **Host**,
-  the thread → **Chronicler**, the owner's decisions and Claude's calls →
-  **Architect**, what came out → **Builder**, what is waiting → **Operator**. The
-  Verifier, Product, the Historian and the Cartographer have no section and sit
-  out (they keep their voices). Each voice is bound to **one Kokoro voice and
-  one stereo position for its lifetime**; `radio/voices.lock` records every voice
-  ever held, and the loader refuses a duplicate voice, a voice outside Kokoro's
-  English presets, a changed voice for a locked id, and a retired id's voice for
-  a new one. Only an owner override changes a voice: an entry in the lock's
-  `overrides` naming the id, the voice it replaces and the ruling that made it
-  (`QR-n`); the replaced voice stays reserved. A cast edit without one fails.
-- **The model** is the Anthropic Messages API on Quorum's own key (below);
-  `--fake` uses model_api's fake with a deterministic script of every section
-  ($0, no key read). If the call fails nothing is kept. The episode's spend
-  line is `recap 1 call $x + story checks n call(s) $y`, from each reply's
-  `usage` at list rates.
-- **The store.** Every episode goes to the per-host store
-  `.quorum/radio/<id>/` in this checkout (`QUORUM_RADIO_STORE` overrides; never
-  tracked): `meta.json`, `script.json` (the lines — each with its section as
-  `kind`, its speaker, its `refs` and their `sources` — and the audio timings),
-  `script.md` (the export: the window, the voices by section, the script by
-  section with what each line covers, the program log, the call and the spend
-  line) and `audio.mp3` (`--no-voice` skips it). The id is
-  `YYYYMMDD-HHMMSS-<kind>-<project>` (KST). A new episode is unkept; an unkept
-  one is deleted 7 days after it was made, swept whenever the store is listed (no
-  timer). Keep makes it permanent; delete is immediate. Nothing goes to the
-  vault: the script is exported by hand. `--events` prints one JSON object per
-  line (`started`, `line`, `log`, `status`, `done` or `error`) for the web.
-  Episodes made before #137 (the desk panel: questions, answers, the Verifier's
-  verdicts, withdrawals) still play and display.
-- **Roles.** A recap reads one role file: the host's, `radio/roles/host.md`, and
-  only its `## Recap` section, appended to the call's instructions as the owner's
-  style guide. The other role files describe their voices on the Roles page and
-  are not read by a recap.
-- **The tuning loop.** In Radio Studio, 👍 / 👎 (with a note) on a recap line is
-  kept with the episode (`feedback.json`); the **Roles** page shows each role file
-  beside the votes against it, and Save commits the file to this repo. A vote on
-  any line of a one-call script lands on the host's page (the one role that
-  shapes it); an older episode's votes stay with their speakers.
-- **Timings.** Every `--events` line carries `t` (seconds since the start), and
-  the episode's meta keeps its phase times (`stories`, `script`, `voice`, `total`).
+- **The store** is per host, `.quorum/radio/` in this checkout
+  (`QUORUM_RADIO_STORE` overrides; never tracked): `stories/`, `terms/` and
+  `trends/` (below).
 
-Brainstorm (one question put to a room of specialties) was removed on
-2026-11-28; git history keeps it. The desk panel (each specialty answering one
-question from its own slice, the Verifier's evidence reads, the Operator's
-invite and its joining on a break) was removed on 2026-11-28 (#137) for the one
-script.
+The spoken recap (`quorum radio`: one project's day written as a script and read
+by a cast of voices, with its Listen, Recap and Roles tabs) was removed with #143,
+as Brainstorm was with #132; git history keeps both.
 
 ## Story
 
@@ -329,7 +255,7 @@ sessions, for an owner who wants the high-level view, not the code.
   told on the day of the call. Then the new day starts a new file at its first
   record. A full refresh also finishes yesterday's sessions that stopped before
   midnight. After that a past day is never written again. Stories are kept **14 days by the day in their
-  path** (`radio_store.STORY_KEEP_DAYS`; recaps keep their 7). A flat
+  path** (`radio_store.STORY_KEEP_DAYS`). A flat
   `stories/<id>.json` kept before this layout moves into its day's folder on first
   load, its projects worked out once by the rule above for that day.
   `--refresh` checks first; without it `quorum story <project>` is a $0 read.
@@ -399,7 +325,8 @@ lookup <project> <term>`):
 
 ## The model and the key
 
-`scripts/model_api.py` (stdlib, `urllib`) is Radio and Story's one door to a model:
+`scripts/model_api.py` (stdlib, `urllib`) is Radio Studio's one door to a model
+(Story, Trend and Terms):
 the Anthropic Messages API on **Quorum's own key**, `~/.config/quorum/anthropic.key`
 (0600 in a 0700 folder; `QUORUM_CONFIG_DIR` overrides), never another app's. The
 key is never returned, logged or printed; Radio Studio shows its last 4. Calls
@@ -414,8 +341,8 @@ sent. Actual costs from each reply's `usage` go to
 (one rate table in the repo). `quorum overnight` is different: an agent session
 with tools, it keeps the `claude` CLI.
 
-The stdlib core never imports radio, story, terms, trend or the model door: the CLI runs
-them as subprocesses, and the TTS lives in the sidecar.
+The stdlib core never imports story, terms, trend or the model door: the CLI runs
+them as subprocesses.
 
 ## Radio Studio
 
@@ -423,19 +350,17 @@ them as subprocesses, and the TTS lives in the sidecar.
 lockfile did), starts `scripts/radio_web.py` detached on
 `http://127.0.0.1:4747` (pid + log in `.quorum/web/`) and opens the browser;
 `quorum web stop` stops it; `status`, `logs [-f]`; `quorum web dev` runs Vite
-with hot reload on 5173 in front of the API. `--fake` runs the fake model and
-voice. It is never a login item and never restarts itself.
+with hot reload on 5173 in front of the API. `--fake` runs the fake
+model. It is never a login item and never restarts itself.
 
 - **The API** (`scripts/radio_web.py`, stdlib) serves the built app and
-  `/api/…`: episodes (list, script, `script.md` export, audio with HTTP Range,
-  keep, delete, feedback), stories (`GET /api/stories?project=`, a $0 read, with `&day=` an
+  `/api/…`: stories (`GET /api/stories?project=`, a $0 read, with `&day=` an
   earlier kept day from the store alone; `GET /api/stories/overview`, each active project's 14 kept
-  days and today's sessions, $0; `POST /api/stories/refresh` runs `story.py refresh … --events`), recaps
-  (`POST /api/generate` runs `radio.py … --events`; one job at a time across
-  both, relayed over SSE; cancel deletes a partial episode), the agent (`GET /
+  days and today's sessions, $0; `POST /api/stories/refresh` runs
+  `story.py refresh … --events` as a job: one at a time, relayed over SSE, cancellable), the agent (`GET /
   PUT /api/agent`, `POST /api/agent/check` lists the key's models with no
   tokens, `DELETE /api/agent/key`; the key is never returned), projects (list,
-  check, add, edit, (de)activate), roles and terms (`GET /api/terms?project=`,
+  check, add, edit, (de)activate), terms (`GET /api/terms?project=`,
   `POST /api/terms/lookup` ($0, adds nothing), `POST /api/terms` (add),
   `POST /api/terms/explain` (one short call, synchronous; 402 at the cap),
   `DELETE /api/terms/<project>/<term>`) and the trend (`GET /api/trend?project=`,
@@ -444,9 +369,9 @@ voice. It is never a login item and never restarts itself.
   a foreign `Host` or `Origin` (the Vite dev origin is allowed).
 - **The app** (`radio-web/`, Vite + React + TypeScript, Tailwind, Radix
   primitives, TanStack Query; exact pins, `package-lock.json` tracked,
-  `node_modules/` and `dist/` not): **Listen**, **Story**, **Trend**, **Recap**,
-  **Projects**, **Roles** and **Agent**. One player plays across views (space,
-  ←/→). `npm test` runs its unit tests.
+  `node_modules/` and `dist/` not): **Story**, **Trend**, **Projects** and
+  **Agent**. It opens on Story, and so does an old link to a tab that was removed.
+  `npm test` runs its unit tests.
 
 The vault defaults to `~/nonvis/second-brain` (`QUORUM_VAULT` overrides); its
 memory directory is Claude Code's for that path (`QUORUM_MEMORY` overrides). The
@@ -506,7 +431,7 @@ day spent on it (`scripts/overnight.py`; `quorum overnight <project>`).
   note, an injected copy or a briefing row naming it is never a start — the note's
   own first line says so.
 - **A second host** needs only `git pull` here (the verb; `make doctor` says
-  "claude on PATH (radio, overnight)") and a pull of the vault (the note,
+  "claude on PATH (overnight)") and a pull of the vault (the note,
   the projects file's `overnight` key, the allow rules). The record
   `.quorum/overnight/` is per host, so `quorum overnight list` shows that host's
   nights only; run a project's night on one host per evening. Claude Code's
@@ -533,17 +458,14 @@ scripts/vault_index.py     the vault index (and its tests)
 scripts/repo_index.py      the per-repo index (and its tests)
 scripts/lint.py            quorum lint (and its tests)
 scripts/curate.py          quorum curate (and its tests)
-scripts/radio.py           quorum radio: today's inputs from the stories, the one-call script, its voices and coverage, the export, the voice job (and its tests)
 scripts/story.py           quorum story: today's sessions of a project, incremental checks, the story (and its tests)
 scripts/terms.py           quorum terms: a project's ids looked up in its own notes, the list, the cached explain (and its tests)
 scripts/trend.py           quorum trend: a project's last 7 days from the kept stories, the one cached call (and its tests)
 scripts/model_api.py       the Anthropic Messages API on Quorum's own key: the cap, the ledger, the fake (and its tests)
-scripts/radio_store.py     the per-host episode store (and its tests)
+scripts/radio_common.py    what Story, Trend and Radio Studio's API share: the day in KST, the clock, the vault, the projects (and its tests)
+scripts/radio_store.py     the per-host store: where it is, how long a day's stories stay (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)
 scripts/radio_web.py       Radio Studio's API (and its tests); scripts/web_ctl.py = quorum web
-radio/cast.json            the cast: each voice's bound Kokoro voice + pan and what it reads on air; radio/voices.lock
-radio/roles/<id>.md        each specialty's tuned role; a recap reads only host.md's ## Recap (its style guide)
-radio-voice/               the Node voice sidecar (Kokoro + ffmpeg)
 radio-web/                 Radio Studio, the React app
 scripts/install.sh, doctor.sh
 templates/skills/          the three linked skills

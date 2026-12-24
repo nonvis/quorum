@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Radio Studio: the React front for `quorum radio` (QR-22). Served by scripts/radio_web.py; started by `quorum web start`.",
+  "description": "Radio Studio: the React front for Story, Trend, Projects and Agent (QR-22). Served by scripts/radio_web.py; started by `quorum web start`.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

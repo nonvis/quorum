@@ -10,7 +10,7 @@ __pycache__/
 .idea/
 .vscode/
 
-# Radio voice sidecar
+# The removed voice sidecar (#143): its install stays on a host until that host drops it
 radio-voice/node_modules/
 
 # Radio Studio web app
