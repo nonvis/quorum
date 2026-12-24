@@ -1,23 +1,164 @@
 #!/usr/bin/env python3
-"""Tests for radio_web.py — the Radio Studio API (QR-22, QR-25, #131–#136): a real server on
+"""Tests for radio_web.py — the Radio Studio API (QR-22, QR-25, #131–#136, #143): a real server on
 an ephemeral port over a fixture vault, store, HOME (today's sessions) and config dir (the key),
-the recap and the story refresh run in their fake mode; no network, never the real key."""
+the story refresh runs in its fake mode; no network, never the real key."""
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import model_api  # noqa: E402
 import radio_web  # noqa: E402
-from radio_test import CAST, LOCK, NOW, Fixture, git  # noqa: E402
+import story  # noqa: E402
+import story_test  # noqa: E402
 
 KEY_TAIL = "…abcd"        # the fixture's key ends in abcd
+
+# The projects file lives in the vault (QR-24); the fixture vault gets this copy.
+PROJECTS_JSON = {'v': 1,
+                 'note': "Radio's projects (QR-8, QR-24): briefing notes, vault folders, repos, concept note; `active` defaults to "
+                         'true.',
+                 'projects': {'sampleidle': {'name': 'SampleIdle',
+                                           'notes': ['01_Projects/SampleIdle/08 - *.md'],
+                                           'folders': ['01_Projects/SampleIdle'],
+                                           'repos': ['sampleidle'],
+                                           'concept': ['01_Projects/SampleIdle/00 - *.md']},
+                              'sampletwo': {'name': 'SampleTwo',
+                                             'notes': ['01_Projects/SampleTwo/28 - *.md', '01_Projects/SampleThree/Plans/00 - *.md'],
+                                             'folders': ['01_Projects/SampleTwo', '01_Projects/SampleThree'],
+                                             'repos': ['sampletwo', 'sample-repo'],
+                                             'concept': ['01_Projects/SampleTwo/00 - *.md']},
+                              'sampleapp': {'name': 'SampleApp',
+                                          'notes': ['01_Projects/SampleApp/13 - *.md'],
+                                          'folders': ['01_Projects/SampleApp'],
+                                          'repos': ['sampleapp', 'sampleapp-screen'],
+                                          'concept': ['01_Projects/SampleApp/00 - *.md']},
+                              'samplepartner': {'name': 'SamplePartner',
+                                          'notes': ['01_Projects/Partners/SampleCo/SampleProj/21 - *.md',
+                                                    '01_Projects/Partners/SampleCo/SampleSub/00 - *.md'],
+                                          'folders': ['01_Projects/Partners/SampleCo'],
+                                          'repos': [],
+                                          'concept': ['01_Projects/Partners/SampleCo/SampleProj/00 - *.md']},
+                              'sampletool': {'name': 'SampleTool',
+                                             'notes': ['01_Projects/SampleTool/15 - *.md'],
+                                             'folders': ['01_Projects/SampleTool'],
+                                             'repos': ['sampletool'],
+                                             'concept': ['01_Projects/SampleTool/00 - *.md']}}}
+
+
+def git(cwd, *args, env=None):
+    e = dict(os.environ)
+    e.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+              "GIT_COMMITTER_EMAIL": "t@t"})
+    e.update(env or {})
+    return subprocess.run(["git", "-C", str(cwd)] + list(args), env=e, check=True,
+                          capture_output=True, text=True).stdout
+
+
+# ── a fixture: a git vault + repos + today's sessions, "now" = 14:00 KST ────
+
+NOW = datetime(2026, 10, 17, 5, 0, tzinfo=timezone.utc)       # 14:00 KST
+GATE_NOTE = "01_Projects/SampleApp/57 - SAMPLE Gate Wired In (Build Log, 2026-10-17).md"
+MERGE = "Merge sample-v0.6-wire: the sample gate wired in"
+
+
+class Fixture:
+    """A vault and repos with things git and the notes say happened today that no session did, and one SampleApp
+    session whose transcript says what it did."""
+
+    def __init__(self, root):
+        self.root = root
+        self.home = root / "home"
+        self.vault = self.home / "vault"
+        self.memory = root / "memory"
+        self.store_root = root / "store"
+        self.config = root / "config"
+        for p in (self.vault / "06_Metadata", self.memory, self.home / "nonvis"):
+            p.mkdir(parents=True)
+        (self.vault / "06_Metadata" / "quorum-projects.json").write_text(json.dumps(PROJECTS_JSON, indent=2))
+        git(self.vault, "init", "-q", "-b", "main")
+        self.note("01_Projects/SampleApp/13 - Briefing — Where SampleApp Is (rolling).md",
+                  "---\nsummary: \"SampleApp's briefing\"\n---\n# S\n\n## §3 Owed\n- BRIEFING-OWED-ROW\n", NOW - timedelta(days=3))
+        self.note(GATE_NOTE, "---\nsummary: \"The gate merged; 31 tests green\"\n---\n# G\n\nTests: 31 green.\n",
+                  NOW - timedelta(days=1))
+        self.note("01_Projects/SampleApp/58 - Rooms (Design, 2026-10-17).md",
+                  "---\nsummary: \"rooms\"\n---\n# R\n\nRuled: ZEBRA-NOTE-DIFF.\n", NOW - timedelta(hours=2))  # git only
+        self.note("01_Projects/SampleIdle/08 - Briefing — Where SampleIdle Is (rolling).md", "# M\n", NOW - timedelta(days=3))
+        self.repo("sampleapp", [("old sampleapp work", "2026-10-10T00:00:00Z"),
+                              ("GIT-ONLY-COMMIT: nobody's session made this", "2026-10-17T00:20:00Z"),
+                              (MERGE, "2026-10-17T00:40:00Z")])
+        self.repo("sampleapp-screen", [("SAMPLE gate candidate", "2026-10-17T00:39:00Z")])
+        self.repo("sampleidle", [("old sampleidle work", "2026-10-10T00:00:00Z")])
+        self.keep = {k: os.environ.get(k) for k in ("HOME", "QUORUM_CONFIG_DIR", "QUORUM_MODEL_FAKE")}
+        os.environ.update(HOME=str(self.home), QUORUM_CONFIG_DIR=str(self.config))
+        os.environ.pop("QUORUM_MODEL_FAKE", None)
+        model_api.save_key("sk-ant-SAMPLE-abcd")                # a made-up key, shorter than a real one
+        story._REPO_OF.clear()
+        # Today's one SampleApp session, run inside the repo.
+        repo = self.home / "nonvis" / "sampleapp"
+        t = self.transcript = story_test.Transcript(
+            self.home / ".claude" / "projects" / "".join("-" if c in "/." else c for c in str(repo))
+            / "5e551000-0000-0000-0000-0000000000aa.jsonl", repo)
+        t.prompt("put the safety check first, ahead of everything else; keep it simple", story_test.ts(0, 30))
+        t.say("Wiring the gate in, then I'll merge and log the walk.", story_test.ts(0, 31))
+        tid = t.tool("Bash", {"command": 'git commit -m "%s"' % MERGE}, story_test.ts(0, 40))
+        t.result(tid, "[main %s] %s\n 3 files changed" % (self.sha("sampleapp", MERGE), MERGE), story_test.ts(0, 40, 5))
+        t.tool("Write", {"file_path": str(self.vault / GATE_NOTE), "content": "x"}, story_test.ts(0, 45))
+        (self.vault / GATE_NOTE).write_text("---\nsummary: \"The gate merged; 31 tests green\"\n---\n# G\n\nTests: 31 green.\n"
+                                            "Walked on main at 09:45.\n")
+        tid = t.tool("Bash", {"command": "git push"}, story_test.ts(0, 50))
+        t.result(tid, "To github.com:nonvis/sampleapp.git\n   1111111..2222222  main -> main", story_test.ts(0, 50, 5))
+        t.say("Done: merged, walked and logged.", story_test.ts(0, 55))
+
+    def restore(self):
+        for k, v in self.keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def note(self, rel, text, when):
+        p = self.vault / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        self.commit(when.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def commit(self, when):
+        git(self.vault, "add", "-A")
+        git(self.vault, "commit", "-q", "--allow-empty", "-m", "notes",
+            env={"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+
+    def repo(self, name, commits):
+        r = self.home / "nonvis" / name
+        r.mkdir()
+        git(r, "init", "-q", "-b", "main")
+        for i, c in enumerate(commits):
+            subject, when = c[0], c[1]
+            f = r / ("src/f%d.txt" % i)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(subject + "\n")
+            git(r, "add", ".")
+            git(r, "commit", "-q", "-m", subject, env={"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+
+    def sha(self, repo, subject):
+        for line in git(self.home / "nonvis" / repo, "log", "--format=%h %s").splitlines():
+            if line.split(" ", 1)[1] == subject:
+                return line.split(" ", 1)[0]
+
+    def env(self):
+        return {"HOME": str(self.home), "QUORUM_VAULT": str(self.vault), "QUORUM_MEMORY": str(self.memory),
+                "QUORUM_RADIO_NOW": NOW.isoformat(), "QUORUM_RADIO_STORE": str(self.store_root),
+                "QUORUM_CONFIG_DIR": str(self.config)}
 
 
 class WebCase(unittest.TestCase):
@@ -28,18 +169,13 @@ class WebCase(unittest.TestCase):
         cls.fx = Fixture(root)
         git(cls.fx.vault, "add", "-A")
         git(cls.fx.vault, "commit", "-qm", "projects", "--allow-empty")
-        cls.cast_p, cls.lock_p = root / "cast.json", root / "voices.lock"
-        shutil.copy(CAST, cls.cast_p)
-        shutil.copy(LOCK, cls.lock_p)
         dist = root / "dist"
         (dist / "assets").mkdir(parents=True)
         (dist / "index.html").write_text("<!doctype html><title>Radio</title>")
         (dist / "assets" / "app.js").write_text("console.log(1)")
-        cls.roles = root / "roles"
-        shutil.copytree(radio_web.radio.ROLES_DIR, cls.roles)
+        (root / "outside.json").write_text("{}")              # beside dist, never served
         cls.app = radio_web.App(vault=cls.fx.vault, store_root=cls.fx.store_root, roots=[cls.fx.home / "nonvis"],
-                                fake=True, voice=False, env=cls.fx.env(), dist=dist, cast_path=cls.cast_p,
-                                lock_path=cls.lock_p, commit_cast=False, roles_dir=cls.roles)
+                                fake=True, voice=False, env=cls.fx.env(), dist=dist)
         cls.server = radio_web.make_server(cls.app, "127.0.0.1", 0)
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -73,8 +209,8 @@ class WebCase(unittest.TestCase):
         self.assertIn("text/event-stream", h.get("Content-Type", ""))
         return [json.loads(x[6:]) for x in b.decode().split("\n") if x.startswith("data: ")]
 
-    def generate(self, body, path="/api/generate"):
-        s, o = self.j("POST", path, body)
+    def refresh(self, body):
+        s, o = self.j("POST", "/api/stories/refresh", body)
         self.assertEqual(s, 202, o)
         ev = self.events(o["job"])
         return o["job"], ev
@@ -99,7 +235,7 @@ class WebCase(unittest.TestCase):
         self.assertIn("javascript", h["Content-Type"])
         s, h, b = self.req("GET", "/episodes/some-id")
         self.assertEqual((s, b"<title>Radio</title>" in b), (200, True))
-        s, h, b = self.req("GET", "/assets/../../cast.json")
+        s, h, b = self.req("GET", "/assets/../../outside.json")
         self.assertNotEqual(s, 200)
 
     def test_an_unknown_api_path_is_404_json(self):
@@ -107,10 +243,29 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 404)
         self.assertIn("error", o)
 
+    def test_the_recap_endpoints_are_gone(self):
+        """#143: the episodes, their feedback, the roles and generate answer as any path that never was."""
+        for m, p, body in (("GET", "/api/episodes", None), ("GET", "/api/episodes/x", None), ("DELETE", "/api/episodes/x", None),
+                           ("POST", "/api/episodes/x/keep", {"kept": True}), ("GET", "/api/episodes/x/script.md", None),
+                           ("GET", "/api/episodes/x/audio", None), ("GET", "/api/episodes/x/feedback", None),
+                           ("POST", "/api/episodes/x/feedback", {"target": "line", "n": 0, "vote": "up"}),
+                           ("DELETE", "/api/episodes/x/feedback/f1", None), ("GET", "/api/roles", None),
+                           ("GET", "/api/roles/host", None), ("PUT", "/api/roles/host", {"text": "x"}),
+                           ("POST", "/api/generate", {"project": "nope"})):
+            with self.subTest(path="%s %s" % (m, p)):
+                s, o = self.j(m, p, body)
+                self.assertEqual((s, o.get("error")), (404, "no such API: %s %s" % (m, p)))
+
+    def test_what_stays_answers(self):
+        for p in ("health", "stories?project=sampleapp", "stories/overview", "trend?project=sampleapp", "terms?project=sampleapp",
+                  "projects", "agent", "jobs"):
+            with self.subTest(path=p):
+                self.assertEqual(self.j("GET", "/api/" + p)[0], 200)
+
     # ── the walls ──────────────────────────────────────────────────────────
 
     def test_a_foreign_origin_is_refused(self):
-        s, o = self.j("POST", "/api/episodes/x/keep", {"kept": True}, headers={"Origin": "http://evil.example"})
+        s, o = self.j("POST", "/api/stories/refresh", {"project": "sampleapp"}, headers={"Origin": "http://evil.example"})
         self.assertEqual(s, 403)
 
     def test_a_foreign_host_header_is_refused(self):
@@ -175,7 +330,7 @@ class WebCase(unittest.TestCase):
                          ("5e551000", None, None, None))
         self.assertTrue(sess["first_prompt"].startswith("put the safety check first"))
         self.assertGreater(sess["pending"], 0)
-        job, ev = self.generate({"project": "sampleapp"}, "/api/stories/refresh")
+        job, ev = self.refresh({"project": "sampleapp"})
         kinds = [e["event"] for e in ev]
         self.assertEqual((kinds[0], kinds[-2], kinds[-1]), ("started", "done", "exit"))
         self.assertEqual((ev[0]["kind"], ev[0]["project"], ev[-1]["code"]), ("story", "sampleapp", 0))
@@ -191,7 +346,7 @@ class WebCase(unittest.TestCase):
         self.assertEqual(sess["last_check_usd"], 0.0)
         self.assertTrue(all(set(o) == {"kind", "text", "ref", "at", "new"} for o in st["outputs"]))
         self.assertTrue(all(set(d) == {"text", "by", "quote", "at", "new"} for d in st["decisions"]))
-        job, ev = self.generate({"project": "sampleapp", "session": sess["id"]}, "/api/stories/refresh")
+        job, ev = self.refresh({"project": "sampleapp", "session": sess["id"]})
         self.assertEqual([e for e in ev if e["event"] == "session"][0]["changed"], False)   # nothing new: no call
 
     def test_stories_refusals(self):
@@ -223,12 +378,11 @@ class WebCase(unittest.TestCase):
             s, o = self.j("GET", "/api/stories?project=sampleapp&day=" + bad)
             self.assertEqual((s, set(o)), (400, {"error"}), bad)
 
-    def test_one_job_at_a_time_for_recaps_and_stories(self):
+    def test_one_job_at_a_time(self):
         job = self.app._start("story", "sampleapp", [sys.executable, "-c", "import time; time.sleep(20)"])
         try:
-            for path, body in (("/api/generate", {"project": "sampleapp"}), ("/api/stories/refresh", {"project": "sampleapp"})):
-                s, o = self.j("POST", path, body)
-                self.assertEqual((s, set(o)), (409, {"error"}), path)
+            s, o = self.j("POST", "/api/stories/refresh", {"project": "sampleapp"})
+            self.assertEqual((s, set(o)), (409, {"error"}))
             running = self.j("GET", "/api/health")[1]["running"]
             self.assertEqual([(r["kind"], r["project"], r["done"]) for r in running], [("story", "sampleapp", False)])
             self.assertTrue({"id", "kind", "project", "started", "done"} <= set(running[0]))
@@ -250,7 +404,7 @@ class WebCase(unittest.TestCase):
         s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
         self.assertEqual((s, set(o)), (400, {"error"}))                  # nothing kept yet: nothing to tell
         self.assertIn("no story is kept", o["error"])
-        job, ev = self.generate({"project": "sampleapp"}, "/api/stories/refresh")
+        job, ev = self.refresh({"project": "sampleapp"})
         self.assertEqual(ev[-1]["code"], 0)
         today = self.j("GET", "/api/trend?project=sampleapp")[1]["days"][-1]
         self.assertEqual((today["day"], today["has_story"], today["sessions"]), ("2026-10-17", True, 1))
@@ -287,7 +441,7 @@ class WebCase(unittest.TestCase):
 
         def must_not_send(*a):
             raise AssertionError("a request was sent")
-        job, ev = self.generate({"project": "sampleapp"}, "/api/stories/refresh")
+        job, ev = self.refresh({"project": "sampleapp"})
         shutil.rmtree(self.fx.store_root / "trends", ignore_errors=True)
         spend = self.fx.config / "anthropic-spend.json"
         kept = spend.read_text() if spend.exists() else None
@@ -343,118 +497,17 @@ class WebCase(unittest.TestCase):
         self.j("PUT", "/api/agent", {"key": key})
         self.assertEqual(self.j("GET", "/api/agent")[1]["key"]["tail"], KEY_TAIL)
 
-    # ── episodes ───────────────────────────────────────────────────────────
+    # ── jobs and gone routes ───────────────────────────────────────────────
 
-    def test_generate_a_recap_then_play_keep_export_and_delete(self):
-        job, ev = self.generate({"project": "sampleapp"})
-        kinds = [e["event"] for e in ev]
-        self.assertEqual((kinds[0], ev[0]["kind"]), ("started", "recap"))
-        self.assertIn("line", kinds)
-        self.assertNotIn("room", kinds)
-        self.assertEqual(kinds[-1], "exit")
-        self.assertEqual(ev[-1]["code"], 0)
-        eid = ev[0]["id"]
-        s, o = self.j("GET", "/api/episodes")
-        self.assertIn(eid, [m["id"] for m in o["episodes"]])
-        s, o = self.j("GET", "/api/episodes/%s" % eid)
-        self.assertEqual(o["meta"]["status"], "unvoiced")
-        self.assertTrue(o["script"]["lines"])
-        s, h, b = self.req("GET", "/api/episodes/%s/script.md?download=1" % eid)
-        self.assertEqual(s, 200)
-        self.assertIn("attachment", h["Content-Disposition"])
-        self.assertIn(b"## Script", b)
-        self.assertEqual(self.req("GET", "/api/episodes/%s/room.md" % eid)[0], 404)        # the room went with Brainstorm
-        s, o = self.j("POST", "/api/episodes/%s/keep" % eid, {"kept": True})
-        self.assertTrue(o["kept"])
-        s, o = self.j("DELETE", "/api/episodes/%s" % eid)
-        self.assertEqual(s, 200)
-        self.assertEqual(self.j("GET", "/api/episodes/%s" % eid)[0], 404)
-
-    def test_feedback_and_roles(self):
-        """The tuning loop: vote on a recap line, read it on the role page that shapes it, edit the role. A one-call
-        script (#137) is shaped by the host role's `## Recap` section alone: its votes are the host's; an older
-        episode's votes stay with their speakers."""
-        job, ev = self.generate({"project": "sampleapp"})
-        eid = ev[0]["id"]
-        sc = self.j("GET", "/api/episodes/%s" % eid)[1]["script"]
-        self.assertEqual(sc["format"], "script")
-        line = next(l for l in sc["lines"] if l["speaker"] == "builder")
-        s, f = self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": line["i"], "vote": "down",
-                                                                  "note": "say the repo"})
-        self.assertEqual((s, f["speaker"]), (200, "host"))
-        self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "turn", "n": 0, "vote": "up"})[0], 400)
-        self.assertEqual(self.j("POST", "/api/episodes/%s/feedback" % eid, {"target": "line", "n": 999, "vote": "up"})[0], 400)
-        s, roles = self.j("GET", "/api/roles")
-        h = next(r for r in roles["roles"] if r["id"] == "host")
-        self.assertGreaterEqual(h["down"], 1)
-        self.assertNotIn("angle", h)
-        s, role = self.j("GET", "/api/roles/host")
-        self.assertIn("## Recap", role["text"])
-        self.assertNotIn("## Room", role["text"])
-        fb = next(x for x in role["feedback"] if x["episode"] == eid)
-        self.assertEqual((fb["note"], fb["excerpt"]), ("say the repo", line["text"]))
-        st = __import__("radio_store").Store(self.fx.store_root)
-        old = st.new("recap", "sampleapp", NOW, {"title": "SampleApp (old panel)", "status": "unvoiced"})
-        st.write_script(old, {"v": 5, "lines": [{"i": 0, "speaker": "host", "kind": "ask", "text": "What changed?", "on_air": True},
-                                                {"i": 1, "speaker": "builder", "kind": "answer", "text": "I know X.", "on_air": True}]}, "# x\n")
-        s, f = self.j("POST", "/api/episodes/%s/feedback" % old, {"target": "line", "n": 1, "vote": "up"})
-        self.assertEqual((s, f["speaker"]), (200, "builder"))
-        s, role = self.j("GET", "/api/roles/builder")
-        self.assertIn("## Method", role["text"])
-        self.assertEqual(next(x for x in role["feedback"] if x["episode"] == old)["excerpt"], "I know X.")
-        st.delete(old)
-        s, r = self.j("PUT", "/api/roles/builder", {"text": "# Builder\n\nRead first, always.\n"})
-        self.assertEqual(s, 200, r)
-        self.assertEqual((self.roles / "builder.md").read_text(), "# Builder\n\nRead first, always.\n")
-        self.assertEqual(self.j("PUT", "/api/roles/nobody", {"text": "x"})[0], 404)
-        self.assertEqual(self.j("PUT", "/api/roles/builder", {"text": ""})[0], 400)
-        fid = self.j("GET", "/api/episodes/%s/feedback" % eid)[1]["feedback"][0]["id"]
-        self.assertEqual(self.j("DELETE", "/api/episodes/%s/feedback/%s" % (eid, fid))[0], 200)
-
-    def test_generate_refusals(self):
-        for body in ({"project": "nope"}, {"kind": "brainstorm", "project": "sampleapp", "question": "Gate first?"},
-                     {"project": "sampleapp", "range": "week"}, {"project": "sampleapp", "question": "why?"}):
-            s, o = self.j("POST", "/api/generate", body)
-            self.assertEqual((s, set(o)), (400, {"error"}), body)
-
-    def test_an_old_tabs_with_is_ignored(self):
-        """#137: the Operator's invite is gone (what waits on Sang is always in the script); an old browser tab that
-        still sends `with` gets its recap, not a 400."""
-        for w in (["operator"], ["builder"], "x"):
-            job, ev = self.generate({"project": "sampleapp", "with": w})
-            self.assertEqual(ev[-1], dict(ev[-1], event="exit", code=0), w)
-            argv = self.app.jobs[job].proc.args
-            self.assertNotIn("--with", argv)
-            self.j("DELETE", "/api/episodes/%s" % ev[0]["id"])
+    def test_a_job_that_fails_ends_with_the_reason(self):
+        job = self.app._start("story", "sampleapp", [sys.executable, "-c", "import sys; sys.exit('SAMPLE reason')"])
+        ev = self.events(job.id)
+        self.assertEqual([(e["event"], e.get("message"), e.get("code")) for e in ev],
+                         [("error", "SAMPLE reason", None), ("exit", None, 1)])
 
     def test_the_brainstorm_routes_are_gone(self):
         for m, p in (("GET", "/api/cast"), ("POST", "/api/cast"), ("POST", "/api/roles/builder/replay")):
             self.assertEqual(self.j(m, p, {} if m == "POST" else None)[0], 404, p)
-
-    def test_a_refused_recap_ends_its_job_with_the_reason(self):
-        job, ev = self.generate({"project": "sampleidle"})
-        self.assertEqual(ev[-1]["event"], "exit")
-        self.assertNotEqual(ev[-1]["code"], 0)
-        self.assertTrue(any(e["event"] == "error" and "nothing on sampleidle" in e["message"] for e in ev))
-
-    def test_audio_is_served_with_ranges(self):
-        st = __import__("radio_store").Store(self.fx.store_root)
-        eid = st.new("recap", "sampletool", NOW, {"title": "SampleTool (2026-10-17)", "status": "ready"})
-        st.audio_path(eid).write_bytes(bytes(range(256)) * 4)
-        s, h, b = self.req("GET", "/api/episodes/%s/audio" % eid)
-        self.assertEqual((s, len(b), h["Accept-Ranges"]), (200, 1024, "bytes"))
-        self.assertEqual(h["Content-Type"], "audio/mpeg")
-        s, h, b = self.req("GET", "/api/episodes/%s/audio" % eid, headers={"Range": "bytes=10-19"})
-        self.assertEqual((s, b, h["Content-Range"]), (206, bytes(range(10, 20)), "bytes 10-19/1024"))
-        s, h, b = self.req("GET", "/api/episodes/%s/audio" % eid, headers={"Range": "bytes=1000-"})
-        self.assertEqual((s, len(b)), (206, 24))
-        s, h, b = self.req("GET", "/api/episodes/%s/audio" % eid, headers={"Range": "bytes=5000-"})
-        self.assertEqual(s, 416)
-        st.delete(eid)
-
-    def test_a_bad_episode_id_is_404(self):
-        for p in ("/api/episodes/..%2F..%2Fetc", "/api/episodes/nope", "/api/episodes/nope/audio"):
-            self.assertEqual(self.req("GET", p)[0], 404, p)
 
 
 if __name__ == "__main__":

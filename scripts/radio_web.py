@@ -4,22 +4,20 @@ and the built React app (radio-web/dist).
 
   python3 scripts/radio_web.py [--port 4747] [--fake]
 
-Episodes come from the per-host store (radio_store), projects from the vault
-(radio_projects), stories from scripts/story.py (#133), a project's terms from
+Projects come from the vault (radio_projects), stories from scripts/story.py (#133),
+kept in the per-host store (radio_store), a project's terms from
 scripts/terms.py (#139: looked up $0, listed in the store, explained in one
 short call), a project's last 7 days from scripts/trend.py (#140: the days $0, the
 week told in one synchronous call), the key, model and spend from scripts/model_api.py
-(#131, #135; the key is never returned). A recap runs
-`radio.py <project> --events` and a story refresh `story.py refresh <project>
---events` as a child process, one job at a time; their JSON lines are relayed
-over SSE. Started and stopped by `quorum web start|stop` (scripts/web_ctl.py);
-never a login item.
+(#131, #135; the key is never returned). A story refresh runs
+`story.py refresh <project> --events` as a child process, one job at a time; its JSON
+lines are relayed over SSE. Started and stopped by `quorum web start|stop`
+(scripts/web_ctl.py); never a login item.
 """
 import argparse
 import json
 import mimetypes
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -36,7 +34,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
-import radio  # noqa: E402
 import radio_common  # noqa: E402
 import radio_projects  # noqa: E402
 import radio_store  # noqa: E402
@@ -49,7 +46,7 @@ DEFAULT_PORT = 4747
 DEV_PORT = 5173
 JOB_KEEP = 50
 # What leaves the Mac (#135): the condensed transcript (story.py's limits) and the added lines of the vault notes.
-SENT_LINE = ("Story and Recap send these to Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
+SENT_LINE = ("Story sends these to Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
              "used with their short arguments and the first 200 characters of each tool's output, subagents' reports, "
              "and the lines added to the vault notes a session wrote. A term's Simple / More detail sends the passage "
              "that defines it and the lines of up to three notes that use it. Trend's Tell the week sends the week's kept "
@@ -63,7 +60,8 @@ class HttpError(Exception):
 
 
 def voice_ready():
-    """The sidecar, its pinned weights' package and ffmpeg: what an MP3 needs."""
+    """Whether this host still holds the recap's voice install (removed with #143). Nothing here uses it: it stays in
+    /api/health because `quorum web status` (web_ctl.py) prints ", no voice" without it."""
     return bool(shutil.which("node") and shutil.which("ffmpeg")
                 and (REPO / "radio-voice" / "node_modules" / "kokoro-js").is_dir())
 
@@ -73,7 +71,7 @@ class Job:
         self.id = uuid.uuid4().hex[:12]
         self.kind, self.project = kind, project
         self.events, self.cond = [], threading.Condition()
-        self.episode, self.code, self.stderr = None, None, []
+        self.code, self.stderr = None, []
         self.started = time.time()
         self.proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                                      start_new_session=True)
@@ -96,8 +94,6 @@ class Job:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            if ev.get("event") == "started":
-                self.episode = ev.get("id")
             self.push(ev)
         self.proc.stdout.close()
         self.code = self.proc.wait()
@@ -117,103 +113,28 @@ class Job:
                 pass
 
     def view(self):
-        return {"id": self.id, "kind": self.kind, "project": self.project, "episode": self.episode,
+        return {"id": self.id, "kind": self.kind, "project": self.project,
                 "done": bool(self.done), "code": self.code, "events": len(self.events),
                 "started": datetime.fromtimestamp(self.started, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
 class App:
-    def __init__(self, vault, store_root=None, roots=None, fake=False, voice=None, env=None, dist=DIST,
-                 cast_path=radio.CAST_FILE, lock_path=radio.LOCK_FILE, commit_cast=True, roles_dir=None):
+    def __init__(self, vault, store_root=None, roots=None, fake=False, voice=None, env=None, dist=DIST):
         """env: what the child jobs run with (and HOME / QUORUM_RADIO_NOW for the in-process story read)."""
         self.vault = Path(vault)
         self.env = dict(os.environ, **(env or {}))
-        # the sweep runs on the same clock the episodes are made with
-        self.store = radio_store.Store(store_root, now=self.env.get("QUORUM_RADIO_NOW"))
+        self.store_root = Path(store_root) if store_root else radio_store.default_root()
         self.roots = roots or radio_common._roots()
         self.fake = fake
         self.voice = voice_ready() if voice is None else voice
-        self.env.setdefault("QUORUM_RADIO_STORE", str(self.store.root))
+        self.env.setdefault("QUORUM_RADIO_STORE", str(self.store_root))
         self.env.setdefault("QUORUM_VAULT", str(self.vault))
         self.dist = Path(dist)
-        self.cast_path, self.lock_path, self.commit_cast = Path(cast_path), Path(lock_path), commit_cast
-        self.roles_dir = Path(roles_dir or radio.ROLES_DIR)
         self.jobs, self.lock = {}, threading.Lock()
 
     # ── projects ────────────────────────────────────────────────────────────
     def projects(self):
         return [dict(cfg, id=pid) for pid, cfg in radio_projects.load(self.vault).items()]
-
-    # ── roles and feedback (the tuning loop) ────────────────────────────────
-    def _speaker_of(self, eid, target, n):
-        sc = self.store.script(eid) or {}
-        rows = (sc.get("room") or {}).get("turns", []) if target == "turn" else sc.get("lines", [])
-        row = next((x for x in rows if x.get("n", x.get("i")) == n), None)
-        if not row or row["speaker"] == radio.HOST and target == "turn" and row.get("kind") != "close":
-            return None, None
-        return row["speaker"], row["text"]
-
-    def add_feedback(self, eid, body):
-        if body.get("target") != "line":
-            raise HttpError(400, "feedback is on a recap line (target: line); room turns went with Brainstorm (#132)")
-        try:
-            n = int(body.get("n"))
-        except (TypeError, ValueError):
-            raise HttpError(400, "n must be a line number")
-        speaker, _ = self._speaker_of(eid, "line", n)
-        if not speaker:
-            raise HttpError(400, "no such line %s in this episode" % body.get("n"))
-        if (self.store.script(eid) or {}).get("format") == "script":
-            # #137: one call writes the whole script, shaped by the host role's `## Recap` section alone, so a vote
-            # on any of its lines is the host's to tune (an older episode's votes stay with their speakers).
-            speaker = radio.HOST
-        try:
-            return self.store.add_feedback(eid, dict(body, n=n, speaker=speaker))
-        except ValueError as e:
-            raise HttpError(400, str(e))
-
-    def roles(self):
-        counts = {}
-        for m in self.store.list():
-            for f in self.store.feedback(m["id"]):
-                c = counts.setdefault(f["speaker"], {"up": 0, "down": 0})
-                c[f["vote"]] += 1
-        return [{"id": d["id"], "name": d["name"], "voice": d["voice"], "recap": d["recap"],
-                 "question": d["reads"].get("question") or None, "has_role": (self.roles_dir / ("%s.md" % d["id"])).exists(),
-                 **counts.get(d["id"], {"up": 0, "down": 0})}
-                for d in radio.load_cast(self.cast_path, self.lock_path)]
-
-    def role(self, sid):
-        if sid not in {d["id"] for d in radio.load_cast(self.cast_path, self.lock_path)}:
-            raise HttpError(404, "no specialty %s" % sid)
-        p = self.roles_dir / ("%s.md" % sid)
-        fb = []
-        for m in self.store.list():
-            for f in self.store.feedback(m["id"]):
-                if f["speaker"] == sid:
-                    _, text = self._speaker_of(m["id"], f["target"], f["n"])   # old room-turn votes stay readable
-                    fb.append(dict(f, episode=m["id"], title=m.get("title"), kind=m["kind"], excerpt=(text or "")[:600]))
-        fb.sort(key=lambda x: x["at"], reverse=True)
-        return {"id": sid, "text": p.read_text() if p.exists() else "", "path": str(p), "feedback": fb}
-
-    def save_role(self, sid, text):
-        self.role(sid)
-        text = (text or "").strip()
-        if len(text) < 20:
-            raise HttpError(400, "a role needs some text")
-        p = self.roles_dir / ("%s.md" % sid)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text + "\n")
-        committed = None
-        if self.commit_cast:
-            rel = str(p.relative_to(REPO))
-            subprocess.run(["git", "-C", str(REPO), "add", "--", rel], capture_output=True)
-            c = subprocess.run(["git", "-C", str(REPO), "commit", "-q", "-m", "radio: tune the %s role" % sid, "--", rel],
-                               capture_output=True, text=True)
-            if c.returncode == 0:
-                committed = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
-                                           capture_output=True, text=True).stdout.strip()
-        return dict(self.role(sid), committed=committed)
 
     # ── stories (#133) ──────────────────────────────────────────────────────
     def now(self):
@@ -232,7 +153,7 @@ class App:
         """Today's story of the project; with `day`, an earlier kept day, read only (#151)."""
         projects = self._active(pid)
         try:
-            v = story.project_story(pid, projects, self.vault, store_root=self.store.root, now=self.now(),
+            v = story.project_story(pid, projects, self.vault, store_root=self.store_root, now=self.now(),
                                     roots=self.roots, home=self.env.get("HOME"), day=day)
         except ValueError as e:
             raise HttpError(400, str(e))
@@ -243,7 +164,7 @@ class App:
 
     def stories_overview(self):
         """What Story's tiles draw (#149): each active project's 14 kept days and today's sessions ($0)."""
-        return story.overview(radio_projects.load(self.vault), self.vault, store_root=self.store.root, now=self.now(),
+        return story.overview(radio_projects.load(self.vault), self.vault, store_root=self.store_root, now=self.now(),
                               roots=self.roots, home=self.env.get("HOME"))
 
     def refresh(self, body):
@@ -268,7 +189,7 @@ class App:
 
     def term_list(self, pid):
         self._active(pid)
-        return terms.list_terms(pid, self.store.root)
+        return terms.list_terms(pid, self.store_root)
 
     def term_lookup(self, body):
         pid, projects, term = self._term_body(body)
@@ -280,7 +201,7 @@ class App:
     def term_add(self, body):
         pid, projects, term = self._term_body(body)
         try:
-            return terms.add(pid, term, self.vault, self.store.root, projects, now=self.now())
+            return terms.add(pid, term, self.vault, self.store_root, projects, now=self.now())
         except ValueError as e:
             raise HttpError(400, str(e))
 
@@ -288,7 +209,7 @@ class App:
         """One short call, synchronous; $0 when what it would read is what the kept explanation read."""
         pid, projects, term = self._term_body(body)
         try:
-            return terms.explain(pid, term, self.vault, self.store.root, projects, transport=self._transport(),
+            return terms.explain(pid, term, self.vault, self.store_root, projects, transport=self._transport(),
                                  fake=True if self.fake else None, now=self.now())
         except KeyError:
             raise HttpError(404, "%s is not on %s's terms: add it first" % (term.strip(), projects[pid]["name"]))
@@ -302,7 +223,7 @@ class App:
     def term_remove(self, pid, term):
         self._active(pid)
         try:
-            return terms.remove(pid, term, self.store.root)
+            return terms.remove(pid, term, self.store_root)
         except ValueError as e:
             raise HttpError(400, str(e))
         except KeyError:
@@ -311,7 +232,7 @@ class App:
     # ── trend (#140): the last 7 days ($0), the week told in one call ─────
     def trend(self, pid):
         projects = self._active(pid)
-        return trend.trend_view(pid, projects, self.vault, store_root=self.store.root, now=self.now(), roots=self.roots,
+        return trend.trend_view(pid, projects, self.vault, store_root=self.store_root, now=self.now(), roots=self.roots,
                                 home=self.env.get("HOME"))
 
     def trend_tell(self, body):
@@ -319,7 +240,7 @@ class App:
         pid = body.get("project")
         projects = self._active(pid)
         try:
-            return trend.tell_trend(pid, projects, self.vault, store_root=self.store.root, now=self.now(), roots=self.roots,
+            return trend.tell_trend(pid, projects, self.vault, store_root=self.store_root, now=self.now(), roots=self.roots,
                                     home=self.env.get("HOME"), transport=self._transport(),
                                     fake=True if self.fake else None)
         except trend.NothingToTell as e:
@@ -380,29 +301,16 @@ class App:
         model_api.remove_key()
         return self.agent()
 
-    # ── jobs: a recap or a story refresh, one at a time ─────────────────────
+    # ── jobs: a story refresh, one at a time ────────────────────────────────
     def _start(self, kind, pid, argv):
         with self.lock:
             if any(not j.done for j in self.jobs.values()):
-                raise HttpError(409, "a job is already running (a recap or a story refresh); wait for it or cancel it")
+                raise HttpError(409, "a job is already running (a story refresh); wait for it or cancel it")
             job = Job(kind, pid, argv, self.env)
             self.jobs[job.id] = job
             for old in sorted(self.jobs.values(), key=lambda j: j.started)[:-JOB_KEEP]:
                 self.jobs.pop(old.id, None)
         return job
-
-    def generate(self, body):
-        """A recap of today (#136): {project}. A `with` (the Operator's invite, removed with #137: what waits on Sang is
-        always in the script) is ignored, so an old browser tab that still sends it is not refused."""
-        if body.get("kind") not in (None, "recap"):
-            raise HttpError(400, "only a recap is made here (Brainstorm was removed, #132)")
-        if body.get("range") not in (None, "today") or body.get("question") is not None:
-            raise HttpError(400, "Today only: a recap covers today (ranges, dates and questions were removed, #136)")
-        pid = body.get("project")
-        self._active(pid)
-        argv = [sys.executable, str(HERE / "radio.py"), pid]
-        argv += ["--events"] + (["--fake"] if self.fake else []) + ([] if self.voice else ["--no-voice"])
-        return self._start("recap", pid, argv)
 
     def job(self, jid):
         j = self.jobs.get(jid)
@@ -516,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["health"] and m == "GET":
             return self._send(200, {"ok": True, "fake": a.fake, "voice": a.voice,
                                     "agent": {"present": model_api.key_status()["present"]},
-                                    "vault": str(a.vault), "store": str(a.store.root),
+                                    "vault": str(a.vault), "store": str(a.store_root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})
         if parts[:1] == ["projects"]:
             return self._projects(parts[1:], m)
@@ -540,35 +448,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, a.agent_check(self._json_body()))
         if parts == ["agent", "key"] and m == "DELETE":
             return self._send(200, a.agent_remove_key())
-        if parts[:1] == ["episodes"] and len(parts) >= 3 and parts[2] == "feedback":
-            if len(parts) == 3 and m == "GET":
-                try:
-                    return self._send(200, {"feedback": a.store.feedback(parts[1])})
-                except KeyError:
-                    raise HttpError(404, "no episode %s" % parts[1])
-            if len(parts) == 3 and m == "POST":
-                try:
-                    return self._send(200, a.add_feedback(parts[1], self._json_body()))
-                except KeyError:
-                    raise HttpError(404, "no episode %s" % parts[1])
-            if len(parts) == 4 and m == "DELETE":
-                try:
-                    a.store.remove_feedback(parts[1], parts[3])
-                except KeyError:
-                    raise HttpError(404, "no episode %s" % parts[1])
-                return self._send(200, {"deleted": parts[3]})
-        if parts[:1] == ["episodes"]:
-            return self._episodes(parts[1:], m, q)
-        if parts == ["roles"] and m == "GET":
-            return self._send(200, {"roles": a.roles()})
-        if len(parts) == 2 and parts[0] == "roles":
-            if m == "GET":
-                return self._send(200, a.role(parts[1]))
-            if m == "PUT":
-                return self._send(200, a.save_role(parts[1], self._json_body().get("text")))
-        if parts == ["generate"] and m == "POST":
-            job = a.generate(self._json_body())
-            return self._send(202, {"job": job.id})
         if parts == ["jobs"] and m == "GET":
             return self._send(200, {"jobs": [j.view() for j in sorted(a.jobs.values(), key=lambda j: -j.started)]})
         if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "events" and m == "GET":
@@ -580,11 +459,6 @@ class Handler(BaseHTTPRequestHandler):
                 if j.done:
                     break
                 time.sleep(0.1)
-            if j.episode:
-                try:
-                    a.store.delete(j.episode)
-                except KeyError:
-                    pass
             return self._send(200, j.view())
         raise HttpError(404, "no such API: %s %s" % (m, u.path))
 
@@ -639,63 +513,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, a.term_remove(rest[0], "/".join(rest[1:])))
         raise HttpError(404, "no such API")
 
-    def _episodes(self, rest, m, q):
-        st = self.app.store
-        try:
-            if not rest and m == "GET":
-                eps = st.list()
-                for k in ("project", "kind"):
-                    if q.get(k):
-                        eps = [e for e in eps if e.get(k) == q[k][0]]
-                return self._send(200, {"episodes": eps})
-            if len(rest) == 1 and m == "GET":
-                meta = next((e for e in st.list(sweep=False) if e["id"] == rest[0]), None) or st.meta(rest[0])
-                return self._send(200, {"meta": meta, "script": st.script(rest[0])})
-            if len(rest) == 1 and m == "DELETE":
-                st.delete(rest[0])
-                return self._send(200, {"deleted": rest[0]})
-            if rest[1:] == ["keep"] and m == "POST":
-                return self._send(200, st.keep(rest[0], bool(self._json_body().get("kept", True))))
-            if rest[1:] == ["script.md"] and m == "GET":
-                md = st.script_md(rest[0])
-                if md is None:
-                    raise HttpError(404, "no script yet")
-                h = {"Content-Disposition": 'attachment; filename="%s.md"' % rest[0]} if q.get("download") else {}
-                return self._send(200, md, "text/markdown; charset=utf-8", h)
-            if rest[1:] == ["audio"] and m in ("GET", "HEAD"):
-                return self._audio(st, rest[0])
-        except KeyError:
-            raise HttpError(404, "no episode %s" % rest[0])
-        raise HttpError(404, "no such API")
-
-    def _audio(self, st, eid):
-        p = st.audio(eid)
-        if not p:
-            raise HttpError(404, "no audio for %s" % eid)
-        size = p.stat().st_size
-        rng = self.headers.get("Range")
-        base = {"Accept-Ranges": "bytes"}
-        if not rng:
-            return self._send(200, p.read_bytes(), "audio/mpeg", base)
-        mm = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
-        if not mm or (not mm.group(1) and not mm.group(2)):
-            raise HttpError(416, "bad range")
-        if mm.group(1):
-            start = int(mm.group(1))
-            end = min(int(mm.group(2)), size - 1) if mm.group(2) else size - 1
-        else:
-            start, end = max(0, size - int(mm.group(2))), size - 1
-        if start >= size or end < start:
-            self.send_response(416)
-            self.send_header("Content-Range", "bytes */%d" % size)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        with open(p, "rb") as f:
-            f.seek(start)
-            body = f.read(end - start + 1)
-        self._send(206, body, "audio/mpeg", dict(base, **{"Content-Range": "bytes %d-%d/%d" % (start, end, size)}))
-
     def _sse(self, job):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -739,13 +556,13 @@ def make_server(app, host="127.0.0.1", port=DEFAULT_PORT):
 def main(argv):
     ap = argparse.ArgumentParser(prog="radio_web", description="Radio Studio's API + the built web app, on 127.0.0.1")
     ap.add_argument("--port", type=int, default=int(os.environ.get("QUORUM_WEB_PORT") or DEFAULT_PORT))
-    ap.add_argument("--fake", action="store_true", help="generate with the fake model and the fake voice (no calls)")
+    ap.add_argument("--fake", action="store_true", help="run with the fake model (no calls)")
     o = ap.parse_args(argv)
     fake = o.fake or os.environ.get("QUORUM_RADIO_FAKE") == "1"
     app = App(vault=radio_common._vault(), fake=fake)
     srv = make_server(app, "127.0.0.1", o.port)
     print("Radio Studio on http://127.0.0.1:%d (vault %s, store %s%s)" % (
-        o.port, app.vault, app.store.root, ", FAKE model" if fake else ""), flush=True)
+        o.port, app.vault, app.store_root, ", FAKE model" if fake else ""), flush=True)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     try:
         srv.serve_forever()

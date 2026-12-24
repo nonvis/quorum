@@ -920,8 +920,8 @@ class DaysCase(Base):
         fx.view("sampleapp")                                               # nothing left to move
         self.assertEqual(sorted(p.relative_to(d).as_posix() for p in d.glob("*/*.json")), sorted(got))
 
-    def test_stories_are_kept_fourteen_days_by_the_day_and_recaps_seven(self):
-        self.assertEqual((radio_store.STORY_KEEP_DAYS, radio_store.KEEP_DAYS), (14, 7))
+    def test_stories_are_kept_fourteen_days_by_the_day(self):
+        self.assertEqual(radio_store.STORY_KEEP_DAYS, 14)
         d = self.fx.store_root / "stories"
         for day in ("2026-10-03", "2026-10-04", "2026-10-09", "2026-10-17"):
             (d / day).mkdir(parents=True)
@@ -934,12 +934,9 @@ class DaysCase(Base):
             f.write_text("{}")
         os.utime(stray_old, ((NOW - timedelta(days=15)).timestamp(),) * 2)
         os.utime(stray_new, ((NOW - timedelta(days=8)).timestamp(),) * 2)
-        store = radio_store.Store(self.fx.store_root)
-        old = store.new("recap", "sampleapp", NOW - timedelta(days=8), {"title": "SAMPLE recap", "status": "ready"})
         story.sweep(d, NOW)
         self.assertEqual(sorted(x.name for x in d.iterdir() if x.is_dir()), ["2026-10-04", "2026-10-09", "2026-10-17"])
         self.assertEqual(sorted(x.name for x in d.glob("*.json")), [stray_new.name])
-        self.assertNotIn(old, [m["id"] for m in store.list(NOW)])        # a recap still goes after 7 days
         self.assertTrue((d / "2026-10-09").is_dir())                     # an 8-day-old day of stories stays
 
 

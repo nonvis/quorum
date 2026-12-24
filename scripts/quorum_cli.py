@@ -46,13 +46,10 @@ tooling that spends no model tokens:
       disables it. Each call appends a line to <vault>/.quorum/hook.log (session,
       anchor count, hit paths — never the prompt). `hook --replay` scores the
       matcher on past sessions (scripts/hook_replay.py).
-  quorum radio <project> | inputs <project>
-      One project's today on air, told from the day's stories (scripts/radio.py, run as
-      a subprocess). See scripts/radio.py.
   quorum story <project> [--refresh]
       Today's work on a project, told from its Claude Code sessions (scripts/story.py).
       `quorum story` with no project: days with a story per project, and the month's spend ($0).
-      Radio and Story call the Anthropic API on Quorum's own key (scripts/model_api.py).
+      Story calls the Anthropic API on Quorum's own key (scripts/model_api.py).
   quorum terms lookup|list|add|remove <project> [<term>]
       A project's ids where its own notes define them, and Story's list of them
       (scripts/terms.py, run as a subprocess; $0).
@@ -77,7 +74,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SPEND_SCRIPT = REPO / "scripts" / "spend_readout.py"
-RADIO_SCRIPT = REPO / "scripts" / "radio.py"
 STORY_SCRIPT = REPO / "scripts" / "story.py"
 TERMS_SCRIPT = REPO / "scripts" / "terms.py"
 TREND_SCRIPT = REPO / "scripts" / "trend.py"
@@ -127,12 +123,6 @@ USAGE = """usage: quorum <command> [options]
   hook --replay [--sessions N] [--show N] [--json]
                   the newest N (40) vault sessions' prompts through today's
                   matcher, scored by the notes each turn then Read ($0)
-  radio <project> [--fake] [--no-voice]
-                  one project's today (KST) as a spoken recap: the day's stories
-                  (checked first) told as ONE script in one call — the thread, your
-                  decisions, Claude's calls, what came out, what waits on you — then
-                  an MP3 in bound voices, in the per-host store (.quorum/radio/;
-                  unkept ones go after 7 days)
   story <project> [--refresh] [--session <id>] [--fake] [--json]
                   today's work on a project, told from its Claude Code sessions:
                   big picture, decisions (who decided), what came out; --refresh
@@ -149,10 +139,8 @@ USAGE = """usage: quorum <command> [options]
                   day: sessions, decisions, what came out, gaps said ($0);
                   --tell tells the week in ONE call, kept until a story changes
   web start [--fake] | stop | status | logs [-f] | dev | build
-                  Radio Studio on http://127.0.0.1:4747: Story, Recap, Projects,
-                  Roles, Agent (the key, the model, this month's spend)
-  radio inputs <project>
-                  today's inputs from the stories, as the recap reads them (JSON, $0)
+                  Radio Studio on http://127.0.0.1:4747: Story, Trend, Projects,
+                  Agent (the key, the model, this month's spend)
   overnight <project> [--dry-run] [--events] | overnight list | overnight score [project]
                   tonight's night of vault work for one project, started by you on
                   the evening of a day spent on it: one Opus session from the vault
@@ -932,13 +920,8 @@ def cmd_curate(args):
     return 0
 
 
-def cmd_radio(args):
-    """Radio runs in its own process: the core never imports it (QR-1)."""
-    return subprocess.call([sys.executable, str(RADIO_SCRIPT)] + list(args))
-
-
 def cmd_story(args):
-    """Story runs in its own process like radio: the core never imports it."""
+    """Story runs in its own process: the core never imports it."""
     return subprocess.call([sys.executable, str(STORY_SCRIPT)] + list(args))
 
 
@@ -953,12 +936,12 @@ def cmd_trend(args):
 
 
 def cmd_web(args):
-    """Radio Studio's start/stop (QR-23), in its own process like radio."""
+    """Radio Studio's start/stop (QR-23), in its own process like story."""
     return subprocess.call([sys.executable, str(REPO / "scripts" / "web_ctl.py")] + list(args))
 
 
 def cmd_overnight(args):
-    """Overnight (Decision #128) in its own process, like radio: the core never imports it."""
+    """Overnight (Decision #128) in its own process, like story: the core never imports it."""
     return subprocess.call([sys.executable, str(REPO / "scripts" / "overnight.py")] + list(args))
 
 
@@ -1002,8 +985,6 @@ def main(argv):
         return cmd_lint(rest)
     if sub == "curate":
         return cmd_curate(rest)
-    if sub == "radio":
-        return cmd_radio(rest)
     if sub == "story":
         return cmd_story(rest)
     if sub == "terms":
@@ -1012,6 +993,10 @@ def main(argv):
         return cmd_trend(rest)
     if sub == "web":
         return cmd_web(rest)
+    if sub == "radio":
+        print("ERROR: `quorum radio` was removed (vault Quorum Decision Log #143, ruled 2026-12-18): the spoken recap is "
+              "gone. quorum story <project> is today's story; quorum web start opens Radio Studio.", file=sys.stderr)
+        return 2
     if sub == "study":
         print("ERROR: `quorum study` was removed on 2026-10-29 (vault Quorum Decision Log #129): "
               "a plain Claude session with the repo added does the same.", file=sys.stderr)

@@ -104,6 +104,21 @@ class QuorumCliCase(unittest.TestCase):
         self.assertIn("quorum trend <project>", p.stderr)
         self.assertIn("trend <project> [--tell]", self.run_cli(["--help"]).stderr)
 
+    def test_radio_is_removed_naming_the_decision(self):
+        """#143: the spoken recap went; Story is today's read. The verb exits 2 whatever follows it, and --help is without it."""
+        for args in (["radio", "sampleapp"], ["radio", "sampleapp", "--fake", "--no-voice"], ["radio", "inputs", "sampleapp"],
+                     ["radio", "--help"], ["radio"]):
+            with self.subTest(args=args):
+                p = self.run_cli(args)
+                self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+                self.assertIn("#143", p.stderr)
+                self.assertIn("quorum story <project>", p.stderr)
+        listed = self.run_cli(["--help"]).stderr
+        for gone in ("radio <project>", "radio inputs", "recap", "Roles"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, listed)
+        self.assertIn("web start", listed)                       # Radio Studio stays
+
     def test_study_is_removed_naming_the_decision(self):
         p = self.run_cli(["study", "list"])
         self.assertEqual(p.returncode, 2)

@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import web_ctl  # noqa: E402
-from radio_test import Fixture  # noqa: E402
+from radio_web_test import Fixture  # noqa: E402
 
 
 def touch(p, t):

@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
-import radio  # noqa: E402
+import radio_common  # noqa: E402
 import story  # noqa: E402
 import story_test  # noqa: E402
 import trend  # noqa: E402
@@ -96,7 +96,7 @@ class Fixture:
                 os.environ[k] = v
 
     def projects(self):
-        return radio.load_projects(self.vault)
+        return radio_common.load_projects(self.vault)
 
     @property
     def sdir(self):
