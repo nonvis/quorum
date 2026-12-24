@@ -1,5 +1,5 @@
 # Quorum — deterministic Python tooling (spend readout; the vault index). No build.
-.PHONY: help test web-test install uninstall doctor web
+.PHONY: help test web-test web-walk install uninstall doctor web
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -10,6 +10,9 @@ test: ## Run every python test, then the web app's tests when it is installed
 
 web-test: ## Typecheck + unit-test Radio Studio's app
 	@echo "== radio-web" && cd radio-web && npm run --silent typecheck && npm test --silent
+
+web-walk: ## Walk Story's page in headless Chrome on a SAMPLE day (after a change under radio-web/src)
+	@node radio-web/walk.mjs
 
 web: ## Start Radio Studio (quorum web start)
 	@python3 scripts/web_ctl.py start

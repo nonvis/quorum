@@ -5,10 +5,12 @@ the story refresh runs in its fake mode; no network, never the real key."""
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -512,6 +514,46 @@ class WebCase(unittest.TestCase):
     def test_the_brainstorm_routes_are_gone(self):
         for m, p in (("GET", "/api/cast"), ("POST", "/api/cast"), ("POST", "/api/roles/builder/replay")):
             self.assertEqual(self.j(m, p, {} if m == "POST" else None)[0], 404, p)
+
+
+
+class DistCase(unittest.TestCase):
+    """--dist: the command serves another build than radio-web/dist. The page walk (make web-walk) builds into
+    its own scratch, so the build a running Radio Studio serves is never rewritten under it."""
+
+    def test_the_command_serves_the_build_it_is_pointed_at(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "vault" / "06_Metadata").mkdir(parents=True)
+            (root / "vault" / "06_Metadata" / "quorum-projects.json").write_text(json.dumps({"v": 1, "projects": {}}))
+            dist = root / "walk-dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<!doctype html><title>SAMPLE-WALK-BUILD</title>")
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            env = dict(os.environ, HOME=str(root), QUORUM_VAULT=str(root / "vault"), QUORUM_RADIO_STORE=str(root / "store"),
+                       QUORUM_CONFIG_DIR=str(root / "config"), QUORUM_WEB_QUIET="1")
+            p = subprocess.Popen([sys.executable, str(HERE / "radio_web.py"), "--port", str(port), "--fake", "--dist", str(dist)],
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                body = None
+                for _ in range(100):
+                    if p.poll() is not None:
+                        break
+                    try:
+                        with urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=1) as r:
+                            body = r.read()
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                self.assertIsNotNone(body, "the server did not answer%s" % (": " + p.stderr.read() if p.poll() is not None else ""))
+                self.assertIn(b"SAMPLE-WALK-BUILD", body)
+            finally:
+                p.terminate()
+                p.wait(timeout=10)
+                p.stdout.close()
+                p.stderr.close()
 
 
 if __name__ == "__main__":

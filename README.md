@@ -376,6 +376,21 @@ model. It is never a login item and never restarts itself.
   `node_modules/` and `dist/` not): **Story**, **Trend**, **Projects** and
   **Agent**. It opens on Story, and so does an old link to a tab that was removed.
   `npm test` runs its unit tests.
+- **The page walk** (`make web-walk`, after a change under `radio-web/src`; `make test` does not run it):
+  `radio-web/walk.mjs` builds a SAMPLE day (`scripts/story_sample.py`: one project, seven told sessions
+  and one not, one live, an earlier kept day) and the app into a scratch directory of its own, serves
+  them with `radio_web.py --fake --dist <scratch>/dist` on a free port with the clock pinned, and drives
+  headless Chrome at 1440×900 over its DevTools port (node 22 or later, no dependency), in light and
+  in dark. It holds the bars the page was built to: the day is one screen (every row inside the window,
+  the document no taller than it), at most 400 words before a click, the opened session's first boxes
+  inside the window, one step back to an earlier day with no Refresh, the four tabs and a removed
+  tab's link landing on Story, the Terms dialog, no console error. Each check prints its own `OK` or
+  `RED` line with its reading, and the media state where it read the page; the verdict line is
+  `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store, no key and not
+  `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends (`--keep` leaves
+  it and says where, `--shots <dir>` saves a picture of each state; Vite keeps its own caches). A host
+  that cannot walk gets one line and exit 0: no Chrome (`CHROME=<path>` names one; a path that does not
+  exist is an error), node before 22, or `radio-web` not installed.
 
 The vault defaults to `~/nonvis/second-brain` (`QUORUM_VAULT` overrides); its
 memory directory is Claude Code's for that path (`QUORUM_MEMORY` overrides). The
@@ -447,7 +462,8 @@ day spent on it (`scripts/overnight.py`; `quorum overnight <project>`).
 ```bash
 make install   # ~/.local/bin/quorum -> scripts/quorum_cli.py, plus three skills into ~/.claude/skills
 make doctor    # read-only check
-make test      # every scripts/*_test.py
+make test      # every scripts/*_test.py, then the app's unit tests
+make web-walk  # Story's page in headless Chrome on a SAMPLE day: run it after a change under radio-web/src
 ```
 
 The three skills linked into `~/.claude/skills` (`sui-dev-skills`,
@@ -470,7 +486,8 @@ scripts/radio_common.py    what Story, Trend and Radio Studio's API share: the d
 scripts/radio_store.py     the per-host store: where it is, how long a day's stories stay (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)
 scripts/radio_web.py       Radio Studio's API (and its tests); scripts/web_ctl.py = quorum web
-radio-web/                 Radio Studio, the React app
+scripts/story_sample.py    the SAMPLE day the page walk renders: made-up sessions told by a scripted model (and its tests)
+radio-web/                 Radio Studio, the React app; radio-web/walk.mjs = make web-walk
 scripts/install.sh, doctor.sh
 templates/skills/          the three linked skills
 ```

@@ -2,7 +2,7 @@
 """Radio Studio's API (QR-22): Python stdlib, 127.0.0.1 only, one port for the API
 and the built React app (radio-web/dist).
 
-  python3 scripts/radio_web.py [--port 4747] [--fake]
+  python3 scripts/radio_web.py [--port 4747] [--fake] [--dist <dir>]
 
 Projects come from the vault (radio_projects), stories from scripts/story.py (#133),
 kept in the per-host store (radio_store), a project's terms from
@@ -548,9 +548,10 @@ def main(argv):
     ap = argparse.ArgumentParser(prog="radio_web", description="Radio Studio's API + the built web app, on 127.0.0.1")
     ap.add_argument("--port", type=int, default=int(os.environ.get("QUORUM_WEB_PORT") or DEFAULT_PORT))
     ap.add_argument("--fake", action="store_true", help="run with the fake model (no calls)")
+    ap.add_argument("--dist", help="serve this build of the app instead of radio-web/dist (the page walk's own build)")
     o = ap.parse_args(argv)
     fake = o.fake or os.environ.get("QUORUM_RADIO_FAKE") == "1"
-    app = App(vault=radio_common._vault(), fake=fake)
+    app = App(vault=radio_common._vault(), fake=fake, dist=o.dist or DIST)
     srv = make_server(app, "127.0.0.1", o.port)
     print("Radio Studio on http://127.0.0.1:%d (vault %s, store %s%s)" % (
         o.port, app.vault, app.store_root, ", FAKE model" if fake else ""), flush=True)
