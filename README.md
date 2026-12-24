@@ -345,8 +345,8 @@ sessions, for an owner who wants the high-level view, not the code.
   back reads an earlier kept day from the store alone: read only, no transcript needed, no Refresh.
 - **The headline and the route.** The same check also returns what the session is about in at most 8
   words, and its stages in order as at most 6 stops of at most 3 words, each done, now, todo or stuck.
-  The program holds those limits whatever the model writes, keeps one stop lit at most, and keeps what
-  is stored when a check answers with neither. The row is titled by the headline and draws the route;
+  The program holds those limits whatever the model writes (a line it cuts does not end on a joining
+  word), keeps one stop lit at most, and keeps what is stored when a check answers with neither. The row is titled by the headline and draws the route;
   a story told before this reads with neither and is titled by its big picture's first sentence.
 
 ## Trend

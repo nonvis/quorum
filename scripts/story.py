@@ -1119,9 +1119,16 @@ SCHEMA = {
 }
 
 
+JOINING = frozenset("a an and as at but by for from in into of on or the then to vs with &".split())
+
+
 def _words(s, n):
-    """The first n words of a line, with no closing punctuation."""
-    return " ".join(re.sub(r"\s+", " ", str(s or "")).strip().split(" ")[:n]).rstrip(" .,;:")
+    """The first n words of a line, with no closing punctuation. A line cut short does not end on a joining word."""
+    words = re.sub(r"\s+", " ", str(s or "")).strip().split(" ")
+    cut, words = len(words) > n, words[:n]
+    while cut and len(words) > 1 and words[-1].strip(".,;:").lower() in JOINING:
+        words.pop()
+    return " ".join(words).rstrip(" .,;:")
 
 
 def clean_route(route):

@@ -1186,11 +1186,20 @@ class RouteCase(Base):
         self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "route": route,
                                                "headline": "The SAMPLE gate moves before the screen and then some more."}))
         st = self.view()
-        self.assertEqual(st["headline"], "The SAMPLE gate moves before the screen and")      # 8 words, no full stop
+        self.assertEqual(st["headline"], "The SAMPLE gate moves before the screen")   # 8 words at most, cut before its "and"
         self.assertEqual(len(st["route"]), 6)                                                # the last six
         self.assertEqual(st["route"][-1], {"label": "Gate walk", "state": "now"})
         self.assertEqual(st["route"][0], {"label": "SAMPLE stage number", "state": "done"})  # 3 words a stop
         self.assertTrue(all(set(x) == {"label", "state"} and x["state"] in story.ROUTE_STATES for x in st["route"]))
+
+    def test_a_line_cut_short_does_not_end_on_a_joining_word(self):
+        self.assertEqual(story._words("SAMPLE parser and the tests", 3), "SAMPLE parser")
+        self.assertEqual(story._words("SAMPLE notes, and then the close", 3), "SAMPLE notes")
+        self.assertEqual(story._words("Gate and walk", 3), "Gate and walk")              # not cut: kept as written
+        self.assertEqual(story._words("Docs and", 3), "Docs and")
+        self.assertEqual(story._words("To the", 1), "To")                                # never cut to nothing
+        self.assertEqual(story.clean_route([{"label": "SAMPLE path and preview", "state": "done"}]),
+                         [{"label": "SAMPLE path", "state": "done"}])
 
     def test_only_the_last_now_stays_lit(self):
         self.fx.a_day()
