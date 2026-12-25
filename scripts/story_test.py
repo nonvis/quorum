@@ -1584,6 +1584,103 @@ class TellCase(Base):
         self.assertEqual(x.returncode, 2)
 
 
+class OwnLinesCase(Base):
+    """A note's added lines are the ones the session's own Writes and Edits put there, not everything that changed in the file."""
+    NOTE = "01_Projects/SampleApp/13 - Briefing (rolling).md"              # committed the day before with OLD-LINE-ONE, OLD-LINE-TWO
+
+    def begin(self):
+        t = self.fx.session(self.fx.vault)
+        t.prompt("SAMPLE: note the result", ts(1))
+        return t
+
+    def text(self, rel=NOTE):
+        return (self.fx.vault / rel).read_text()
+
+    def patched(self, t, rel, at, *hunks, made=False, via=None):
+        """The session's Edit (or the Write that made the note): on disk, and in the patch beside its result."""
+        p, text = self.fx.vault / rel, "" if made else self.text(rel)
+        for lines in hunks:
+            minus, plus = ("\n".join(x[1:] for x in lines if x[0] in signs) + "\n" for signs in (" -", " +"))
+            text = plus if made else text.replace(minus, plus)
+        self.fx.note(rel, text)
+        beside = dict({"filePath": str(p), "structuredPatch": [] if made else [{"lines": h} for h in hunks]},
+                      **({"type": "create", "content": text} if made else {}))
+        name, inp = "Write" if made else "Edit", {"file_path": str(p)}
+        if via:
+            return t.inner(via, name, inp, "done", at, **beside)
+        tid = t.tool(name, inp, at)
+        t.add({"type": "user", "timestamp": at, "toolUseResult": beside, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "done"}]}})
+
+    def sent(self, rel=NOTE):
+        """The note's part of the next check's text."""
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        return rec.prompts[0].split("<<<note ref " + rel)[1].split("\n>>>")[0]
+
+    def added(self, rel=NOTE):
+        return self.sent(rel).split("\nadded:\n")[1].split("\n")
+
+    def test_another_session_s_lines_are_not_sent(self):
+        t = self.begin()
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-OTHER-ONE\n")
+        self.patched(t, self.NOTE, ts(1, 1), [" OLD-LINE-TWO", "+SAMPLE-OWN-ONE"])
+        self.assertEqual(self.added(), ["SAMPLE-OWN-ONE"])
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-OTHER-TWO\n")
+        self.patched(t, self.NOTE, ts(2), [" SAMPLE-OWN-ONE", "+SAMPLE-OWN-TWO"], via=t.repl("SAMPLE", ts(2)))     # from a script too
+        self.assertEqual(self.added(), ["SAMPLE-OWN-TWO"])
+
+    def test_a_line_it_changed_says_what_it_was(self):
+        t = self.begin()
+        self.fx.note(self.NOTE, self.text() + "SAMPLE link to 40\n" + "SAMPLE-LONG " * 40 + "\n")
+        self.patched(t, self.NOTE, ts(1, 1), ["-SAMPLE link to 40", "\\ No newline at end of file", "+SAMPLE link to 41"],
+                     ["-" + "SAMPLE-LONG " * 40, "+" + "SAMPLE-LONG " * 40 + "end"], [" OLD-LINE-ONE", "+SAMPLE-NEW"])
+        a, b, c = self.added()
+        self.assertEqual(a, "(changed, it was: SAMPLE link to 40) SAMPLE link to 41")
+        self.assertTrue(b.startswith("(a changed line) SAMPLE-LONG"))
+        self.assertEqual(c, "SAMPLE-NEW")
+
+    def test_only_what_is_still_in_the_note_is_sent_and_once(self):
+        t = self.begin()
+        self.patched(t, self.NOTE, ts(1, 1), [" OLD-LINE-TWO", "+SAMPLE-DRAFT", "+SAMPLE-KEPT"])
+        self.patched(t, self.NOTE, ts(1, 2), ["-SAMPLE-DRAFT", "+SAMPLE-FINAL"])
+        self.patched(t, self.NOTE, ts(1, 3), ["-SAMPLE-KEPT"])
+        self.patched(t, self.NOTE, ts(1, 4), [" SAMPLE-FINAL", "+SAMPLE-KEPT", "+", "+---"])
+        self.assertEqual(self.added(), ["(changed, it was: SAMPLE-DRAFT) SAMPLE-FINAL", "SAMPLE-KEPT"])
+
+    def test_over_the_cap_the_last_written_lines_are_kept(self):
+        t = self.begin()
+        row = lambda n: "SAMPLE-ROW-%d " % n + "x" * 990
+        self.patched(t, self.NOTE, ts(1, 1), [" OLD-LINE-ONE"] + ["+" + row(n) for n in range(5)])
+        self.patched(t, self.NOTE, ts(1, 2), [" OLD-LINE-TWO"] + ["+" + row(n) for n in range(5, 9)])
+        got = self.sent()
+        self.assertEqual([n for n in range(9) if "SAMPLE-ROW-%d " % n in got], [0, 5, 6, 7, 8])
+        self.assertIn("(+4 more added lines not shown)", got)
+
+    def test_a_note_it_made_is_all_its_own(self):
+        t = self.begin()
+        new = "01_Projects/SampleApp/44 - SAMPLE New.md"
+        self.patched(t, new, ts(1, 1), ["+---", "+summary: \"SAMPLE new\"", "+---", "+SAMPLE-FIRST"], made=True)
+        self.patched(t, new, ts(1, 2), [" SAMPLE-FIRST", "+SAMPLE-SECOND"])
+        self.fx.note(new, self.text(new) + "SAMPLE-OTHER\n")
+        self.assertEqual(self.added(new), ["summary: \"SAMPLE new\"", "SAMPLE-FIRST", "SAMPLE-SECOND"])
+
+    def test_a_subagent_s_lines_are_the_session_s_own(self):
+        t = self.begin()
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-1.jsonl", self.fx.vault)
+        self.patched(sub, self.NOTE, ts(1, 1), [" OLD-LINE-TWO", "+SAMPLE-SUB"])
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-OTHER\n")
+        self.assertEqual(self.added(), ["SAMPLE-SUB"])
+
+    def test_a_note_changed_some_other_way_is_diffed_as_before_and_the_model_is_told(self):
+        t = self.begin()
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-SCRIPT-OR-OTHER\n")
+        t.tool("Bash", {"command": "python3 SAMPLE.py && git add '%s'" % self.NOTE}, ts(1, 1))
+        got = self.sent()
+        self.assertIn("SAMPLE-SCRIPT-OR-OTHER", got)
+        self.assertIn("\nadded (not read from an edit of the session's own, so some of these lines may be another session's):\n", got)
+
+
 def ts15(h, m=0):
     return "2026-10-15T%02d:%02d:00.000Z" % (h, m)
 

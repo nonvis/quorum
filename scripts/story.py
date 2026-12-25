@@ -721,6 +721,7 @@ def read_span(path, offset, size, tools, vault, home):
         it = {"start": start, "end": pos, "uuid": r.get("uuid"), "sha": hashlib.sha1(raw).hexdigest(),
               "ts": r.get("timestamp"), "lines": [], "prompt": None, "text": False, "writes": [], "outputs": [],
               "tadd": {}, "tpop": []}
+        it["patches"] = own_patch(r)
         items.append(it)
         it["touches"] = file_touch(r) + commands_run(r)
         t, cwd, ts = r.get("type"), r.get("cwd"), r.get("timestamp")
@@ -839,7 +840,7 @@ def _watch(b, cwd):
     return None
 
 
-def read_sub_span(path, offset, size, tools, midnight, until=None):
+def read_sub_span(path, offset, size, tools, midnight, until=None, patches=None):
     """What a subagent's bytes in [offset, size) did (complete lines, records from today): the paths it wrote
     [(path, ts)], how (touches) and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
     tool output of a subagent is ever sent (its report reaches the parent's transcript, and is read there).
@@ -862,6 +863,8 @@ def read_sub_span(path, offset, size, tools, midnight, until=None):
             continue
         touches += file_touch(r) + commands_run(r)
         c = (r.get("message") or {}).get("content")
+        if patches is not None:                # the lines its own edits added to a note, for the caller
+            patches += own_patch(r)
         if r.get("type") == "assistant" and isinstance(c, list):
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
@@ -1063,9 +1066,59 @@ def note_line(created, summary, rel):
     return (_clip(summary, 300) or note_title(rel)) if created else "Updated: %s" % note_title(rel)
 
 
-def note_deltas(vault, st, rels):
-    """[{rel, title, summary, created, added, dropped, text}] for each note that exists now and is not
-    housekeeping; added lines bounded per note and per check (the summary is always sent)."""
+OLD_LINE_CHARS = 200         # a changed line's old text is shown beside it up to this long
+
+
+def own_patch(r):
+    """[(ts, path, [(line, the line it replaced or None)])] when a record is the result of the session's own Write or Edit: the
+    lines it added, from the patch Claude Code keeps beside the result (all of a file the Write made); else []."""
+    u = r.get("toolUseResult")
+    if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("filePath"), str) \
+            or not isinstance(u.get("structuredPatch"), list):
+        return []
+    out = [(x, None) for x in str(u.get("content") or "").splitlines()] if u.get("type") == "create" else []
+    for h in u["structuredPatch"] if u.get("type") != "create" else []:
+        minus, plus = [], []
+        for x in [x for x in (h.get("lines") if isinstance(h, dict) else None) or [] if isinstance(x, str)] + [" "]:
+            if x[:1] == "\\":                       # git's "No newline at end of file" mark
+                continue
+            if x[:1] == "+":
+                plus.append(x[1:])
+                continue
+            if plus:                                # a run of changes ends: as many out as in is each line changed
+                out += zip(plus, minus if len(minus) == len(plus) else [None] * len(plus))
+                minus, plus = [], []
+            minus = minus + [x[1:]] if x[:1] == "-" else []
+    return [(r.get("timestamp") or "", u["filePath"], out)]
+
+
+def own_lines(patches, text, cap):
+    """(the lines to send, how many did not fit) of a note's own patches, oldest first: only lines still in the note, each once,
+    a changed one saying what it was; over the cap the last written are kept."""
+    now, seen, kept, n, dropped = {x.rstrip() for x in text.splitlines()}, set(), [], 0, 0
+    for _ts, _path, lines in sorted(patches, key=lambda x: x[0], reverse=True):
+        part = []
+        for line, old in lines:
+            line, old = line.rstrip(), (old or "").strip()
+            if not line.strip() or line.strip() == "---" or line in seen or line not in now:
+                continue
+            seen.add(line)
+            if old and old != line.strip():
+                line = "(%s) %s" % ("changed, it was: %s" % old if len(old) <= OLD_LINE_CHARS else "a changed line", line)
+            if dropped or n + len(line) + 1 > cap:
+                dropped += 1
+                continue
+            part.append(line)
+            n += len(line) + 1
+        kept = part + kept
+    return kept, dropped
+
+
+def note_deltas(vault, st, rels, own=None):
+    """[{rel, title, summary, created, added, dropped, text, own}] for each note that exists now and is not
+    housekeeping; added lines bounded per note and per check (the summary is always sent). `own` ({rel: its own_patch
+    entries}) gives the lines the session itself added; a note it changed some other way (a command) has none there, and is
+    diffed: against the vault's commit before the day at first, then the text of the last check."""
     out, budget = [], NOTES_CHARS
     for rel in sorted(rels):
         p = Path(vault) / rel
@@ -1075,20 +1128,25 @@ def note_deltas(vault, st, rels):
         summary = radio_common._frontmatter_summary(text)
         if housekeeping(rel, summary):
             continue
-        snap = st["notes"].get(rel)
-        lines = first_added(vault, rel, st.get("base_rev"), text) if snap is None else later_added(snap, text)
-        lines = [l.rstrip() for l in lines if l.strip() and l.strip() != "---"]
-        keep, n = [], 0
+        mine = (own or {}).get(rel)
         cap = min(NOTE_ADDED_CHARS, max(0, budget))
-        for l in lines:
-            if n + len(l) + 1 > cap:
-                break
-            keep.append(l)
-            n += len(l) + 1
-        budget -= n
+        if mine:
+            keep, dropped = own_lines(mine, text, cap)
+        else:
+            snap = st["notes"].get(rel)
+            lines = first_added(vault, rel, st.get("base_rev"), text) if snap is None else later_added(snap, text)
+            lines = [l.rstrip() for l in lines if l.strip() and l.strip() != "---"]
+            keep, n = [], 0
+            for l in lines:
+                if n + len(l) + 1 > cap:
+                    break
+                keep.append(l)
+                n += len(l) + 1
+            dropped = len(lines) - len(keep)
+        budget -= sum(len(l) + 1 for l in keep)
         out.append({"rel": rel, "title": note_title(rel), "summary": summary,
                     "created": note_created(vault, rel, st.get("base_rev")),
-                    "added": "\n".join(keep), "dropped": len(lines) - len(keep), "text": text})
+                    "added": "\n".join(keep), "dropped": dropped, "text": text, "own": bool(mine)})
     return out
 
 
@@ -1358,7 +1416,7 @@ def build_user(story, chunk, part, parts, outputs, deltas, went=(), earlier=""):
         out += ["", "Notes that came out before and are no longer in the vault (removed or renamed):"] + ["  - %s" % x for x in went]
     if deltas:
         so_far = {o["key"]: o["text"] for o in story["outputs"] if o["kind"] == "note" and not o.get("auto", True)}
-        out += ["", "Vault notes the session wrote (title, summary, and only the lines added since the last check); "
+        out += ["", "Vault notes the session wrote (title, summary, and only the lines the session itself added since the last check); "
                     "write an output_lines entry for each, by its ref:"]
         for d in deltas:
             out += ["<<<note ref %s" % d["rel"], "title: %s" % d["title"],
@@ -1367,7 +1425,9 @@ def build_user(story, chunk, part, parts, outputs, deltas, went=(), earlier=""):
                     "summary: %s" % (d["summary"] or "(none)")]
             if so_far.get(d["rel"]):
                 out.append("line so far: %s" % so_far[d["rel"]])
-            out += ["added:", d["added"] or "(no added lines)"]
+            out += ["added:" if d.get("own") else
+                    "added (not read from an edit of the session's own, so some of these lines may be another session's):",
+                    d["added"] or "(no added lines)"]
             if d["dropped"]:
                 out.append("(+%d more added lines not shown)" % d["dropped"])
             out.append(">>>")
@@ -1525,6 +1585,7 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
     # Its subagents' new bytes of the day: what they wrote counts as the session's (never what they said).
     midnight = _iso(day_start)[:19]
     subs = st.setdefault("subs", {})
+    sub_patches = []
     sub_writes, sub_outputs, sub_seen = [], [], {}
     sub_touches = []
     for g in subagent_files(path, day_start.timestamp()):
@@ -1535,7 +1596,7 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         if off == gsize:
             continue
         gtools = dict(cur.get("tools") or {})
-        r = read_sub_span(g, off, gsize, gtools, midnight, until)
+        r = read_sub_span(g, off, gsize, gtools, midnight, until, sub_patches)
         sub_writes += r["writes"]
         sub_outputs += r["outputs"]
         sub_touches += r["touches"]
@@ -1572,7 +1633,10 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
             rw = _real(w)
             if _inside(rw, vault) and rw.endswith(".md"):
                 notes.add(rw[len(vault) + 1:])
-        deltas = note_deltas(vault, st, notes)
+        own = {}
+        for p in [x for it in ch for x in it["patches"]] + (sub_patches if last_part else []):
+            own.setdefault(_real(p[1])[len(vault) + 1:] if _inside(_real(p[1]), vault) else None, []).append(p)
+        deltas = note_deltas(vault, st, notes, own)
         found = [o for it in ch for o in it["outputs"]] + (sub_outputs if last_part else [])
         when = {}
         for w, ts_ in sorted(written, key=lambda x: x[1] or ""):
