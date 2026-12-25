@@ -1876,6 +1876,51 @@ class GlanceCase(Base):
         self.assertEqual(self.fx.view("sampleapp", day="2026-10-17"), self.fx.view("sampleapp"))
 
 
+class QuoteTimeCase(Base):
+    """A quoted decision sits at the prompt its words came from: his "yes" is in many a prompt that says more."""
+
+    def times(self, prompts, *quotes):
+        """(hour:minute, quote) of each decision that quotes him, for prompts typed a minute apart from 10:00 KST."""
+        t = self.fx.session(self.fx.repo)
+        for m, p in enumerate(prompts):
+            t.prompt(p, ts(1, m))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "SAMPLE %d" % n, "by": "you" if q else "claude", "quote": q or ""} for n, q in enumerate(quotes)]}))
+        got = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        return [(d["at"][14:16], d["quote"]) for d in got if d["by"] == "you"]
+
+    def test_the_prompt_that_is_the_quote_comes_before_one_that_holds_it(self):
+        self.assertEqual(self.times(["yes but later", "Yes", "ok yes, and the door", "SAMPLE"], "yes"), [("01", "yes")])
+
+    def test_among_several_the_latest_when_nothing_says_where_it_was(self):
+        self.assertEqual(self.times(["yes", "SAMPLE", "yes", "SAMPLE"], "yes"), [("02", "yes")])
+        self.assertEqual(story.quote_prompts(["the red door"], ["paint the red door", "x", "the red door again", "y"]), [2])
+
+    def test_the_decisions_round_it_say_where_it_was(self):
+        """Decisions come in the order they were taken: one whose words are in a single prompt places its neighbours."""
+        ps = ["yes", "build the gate", "yes to the gate", "paint it blue", "yes", "ship it now"]
+        self.assertEqual(self.times(ps, "build the gate", "yes", "paint it blue", None, "yes", "ship it now"),
+                         [("01", "build the gate"), ("02", "yes"), ("03", "paint it blue"), ("04", "yes"), ("05", "ship it now")])
+
+    def test_words_he_repeats_in_the_next_decision_s_prompt_stay_where_he_first_said_them(self):
+        ps = ["the sizes come from one file", "as I said, the sizes come from one file; now move the box"]
+        self.assertEqual(story.quote_prompts(["the sizes come from one file", "now move the box"], ps), [0, 1])
+
+    def test_two_decisions_of_one_prompt_share_it(self):
+        ps = ["yes", "build the gate", "yes, and paint it blue"]
+        self.assertEqual(story.quote_prompts(["build the gate", "yes", "paint it blue"], ps), [1, 2, 2])
+
+    def test_a_short_quote_is_whole_words(self):
+        self.assertEqual(self.times(["what we said yesterday", "the gateway"], "yes", "gate"), [("01", None), ("01", None)])
+        self.assertEqual(story.quote_prompts(["yes", "yes"], ["yesterday", "well, yes. go"]), [1, 1])
+        self.assertEqual(story.quote_prompts(["build the big gat"], ["build the big gate"]), [0])     # a longer one may be cut short
+
+    def test_words_no_prompt_holds_have_no_place(self):
+        self.assertEqual(story.quote_prompts(["paint it red", "", "yes"], ["paint it blue", "yes"]), [None, None, 1])
+        self.assertEqual(story.quote_prompts(["yes"], []), [None])
+        self.assertEqual(story.quote_prompts(["late", "go", "early"], ["go", "early", "late", "go"]), [2, 0, 1])     # listed out of order
+
+
 class RouteCase(Base):
     """The headline and the route (#150): the story check also says what a session is about in at most 8 words and
     which stages it went through in at most 6 stops of at most 3 words, so a row reads without its paragraph."""
