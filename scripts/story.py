@@ -2,7 +2,8 @@
 """quorum story — an active project's today, told from its Claude Code sessions (#133, #134).
 
   python3 scripts/story.py
-      With no project: per project the days with a story among the days kept and the last one, and
+      With no project: what stops every call, when something does (no key, a refused one, the cap, a spend
+      ledger that cannot be read); per project the days with a story among the days kept and the last one, and
       this month's spend against the cap ($0, nothing written; tell_view).
   python3 scripts/story.py <project> [--refresh] [--session <id>] [--fake] [--json]
       Print today's story of each session that touched the project ($0 without --refresh).
@@ -1756,7 +1757,8 @@ def _told(st):
 def tell_view(projects, store_root=None, now=None):
     """What `quorum story` prints with no project ($0, nothing written, nothing swept): for each active project
     the days with a story among the days the store keeps (radio_store.STORY_KEEP_DAYS, today the last) and the
-    last such day; the same over any project, with the days since; this month's spend against the cap. A day
+    last such day; the same over any project, with the days since; this month's spend against the cap; and what
+    stops every call, or None (`stop`, model_api.stop_line). A day
     counts for a project when a story kept that day names it (the state's `projects`); a story kept without
     them counts for any project only."""
     now = now or datetime.now(timezone.utc)
@@ -1869,7 +1871,8 @@ def print_story(v):
 USAGE = """usage: quorum story
        quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
        python3 scripts/story.py refresh <project> [--session <id>] [--events] [--fake]
-  With no project: the days with a story per project among the days kept, the last one, and this
+  With no project: what stops every call, when something does (no key, a refused one, the cap); then
+  the days with a story per project among the days kept, the last one, and this
   month's spend against the cap ($0, nothing written).
   Today's work on a project, told from its Claude Code sessions (KST midnight → now).
   --refresh checks each session first: only the part written since the last check is sent, with the

@@ -1128,6 +1128,25 @@ class TellCase(Base):
         self.assertIn("nothing was sent: have a Claude Code session repair", p.stderr)
         self.assertEqual(f.read_text(), '{"mon')
 
+    def test_what_stops_every_call_is_the_first_line_above_the_numbers(self):
+        """A key refused on 12-13 was found on 12-24: this readout is read at every close, and it said nothing."""
+        self.put("2026-10-17", self.A, ["sampleapp"])
+        self.assertTrue(self.cli().stdout.startswith("Stories kept"))
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=lambda *a: (401, {}, b"{}"), now=NOW - timedelta(hours=3))
+        out = self.cli().stdout.splitlines()
+        self.assertEqual(out[0], "! Anthropic refused the key on file, since 2026-10-17 11:00 KST: nothing new can be told; paste a new one on "
+                                 "Agent (Radio Studio)")
+        self.assertTrue(out[1].startswith("Stories kept"))
+        self.assertNotIn(KEY, "".join(out))
+        model_api.remove_key()
+        self.assertEqual(self.cli().stdout.splitlines()[0], "! no key on file: nothing new can be told; paste one on Agent (Radio Studio)")
+        model_api.save_key(KEY)
+        self.spent(39.9999, 7)
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u", transport=never, now=NOW)
+        self.assertEqual(self.cli().stdout.splitlines()[0], "! this month's $40.00 cap is reached: nothing new can be told until 1 November (KST)")
+
     def test_nothing_is_written_and_a_day_past_the_days_kept_is_left_alone(self):
         old = self.put("2026-10-01", self.A, ["sampleapp"])
         self.put("2026-10-16", self.B, ["sampleapp"])

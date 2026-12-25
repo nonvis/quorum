@@ -179,6 +179,10 @@ def _next_month(now=None):
     return (d + timedelta(days=32)).replace(day=1)
 
 
+def _day(d):
+    return "%d %s" % (d.day, d.strftime("%B"))
+
+
 def stopped(now=None):
     """What stops every call now, so a page opened later can say it. A ledger that cannot be read whole, read from the
     file itself: {"why": "ledger", "at": None, "until": None, "path", "usd": the least it shows, or None}. Else what
@@ -192,11 +196,24 @@ def stopped(now=None):
 
 
 def stop_line(now=None):
-    """stopped() as one plain line with the one thing to do, for the command line; None when nothing stops a call."""
+    """What stops every call, as one plain line with the one thing to do, for the command line: no key, or what
+    stopped() says; None when nothing does. No request is sent and nothing is written."""
+    if not _key():
+        held = "the key file does not hold an Anthropic key" if _raw_key() else "no key on file"
+        return "%s: nothing new can be told; paste %s on Agent (Radio Studio)" % (held, "a new one" if _raw_key() else "one")
     s = stopped(now)
-    if s and s["why"] == "ledger":
+    if not s:
+        return None
+    if s["why"] == "ledger":
         return _unread(now, "is")
-    return None
+    if s["why"] == "key":
+        try:
+            at = datetime.strptime(s["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone(KST)
+            since = ", since %s KST" % at.strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError):
+            since = ""
+        return "Anthropic refused the key on file%s: nothing new can be told; paste a new one on Agent (Radio Studio)" % since
+    return "this month's $%.2f cap is reached: nothing new can be told until %s (KST)" % (MONTHLY_CAP_USD, _day(_next_month(now)))
 
 
 def _remembered(now=None):
@@ -615,9 +632,8 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
             spent = float(led.month(m)["usd"])
         if spent + worst > MONTHLY_CAP_USD + 1e-12:
             _stop("cap", now)
-            d = _next_month(now)
             raise CapReached("this month's cap is $%.2f: $%.4f spent + this request's worst case $%.4f would pass it; "
-                             "nothing was sent; it starts over on %d %s (KST)" % (MONTHLY_CAP_USD, spent, worst, d.day, d.strftime("%B")))
+                             "nothing was sent; it starts over on %s (KST)" % (MONTHLY_CAP_USD, spent, worst, _day(_next_month(now))))
     status, _h, raw = _send(tr, "POST", API + "/v1/messages", headers, data, key)
     if status in (401, 403):
         if not fake:

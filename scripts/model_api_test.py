@@ -477,6 +477,27 @@ class StoppedCase(Base):
         model_api.list_models(transport=Recorder((200, {}, b'{"data": []}')))
         self.assertIsNone(model_api.stopped(self.NOW))
 
+    def test_the_one_line_for_the_command_line(self):
+        self.assertIsNone(model_api.stop_line(self.NOW))
+        self.refused()
+        self.assertEqual(model_api.stop_line(self.NOW + timedelta(days=11)), "Anthropic refused the key on file, since 2026-10-17 22:30 KST: "
+                         "nothing new can be told; paste a new one on Agent (Radio Studio)")
+        o = json.loads((self.dir / "agent.json").read_text())
+        o["stopped"]["at"] = None                                     # a hand-edited file never breaks the readout
+        (self.dir / "agent.json").write_text(json.dumps(o))
+        self.assertEqual(model_api.stop_line(self.NOW), "Anthropic refused the key on file: nothing new can be told; paste a new one on Agent (Radio Studio)")
+        model_api.remove_key()
+        self.assertEqual(model_api.stop_line(self.NOW), "no key on file: nothing new can be told; paste one on Agent (Radio Studio)")
+        (self.dir / "anthropic.key").write_text("SAMPLE: not a key\n")
+        self.assertEqual(model_api.stop_line(self.NOW), "the key file does not hold an Anthropic key: nothing new can be told; "
+                         "paste a new one on Agent (Radio Studio)")
+        model_api.save_key(KEY)
+        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u", transport=must_not_send, now=self.NOW)
+        self.assertEqual(model_api.stop_line(self.NOW), "this month's $40.00 cap is reached: nothing new can be told until 1 November (KST)")
+        self.assertIsNone(model_api.stop_line(self.NOW + timedelta(days=20)))
+
     def test_the_cap_stands_for_its_month(self):
         spend = self.dir / "anthropic-spend.json"
         spend.write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))

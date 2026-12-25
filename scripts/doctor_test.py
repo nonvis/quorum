@@ -60,6 +60,23 @@ class DoctorCase(unittest.TestCase):
             with self.subTest(kept=kept):
                 self.assertIn(kept, p.stdout)
 
+    def test_a_refused_or_missing_key_is_a_warning_with_what_to_do(self):
+        """Read from agent.json, with no request sent: the key on file read "ok" for eleven days while the API refused it."""
+        cfg = Path(self.env["QUORUM_CONFIG_DIR"])
+        self.assertIn("  warn  no anthropic key at %s/anthropic.key: paste one on Agent (Radio Studio)" % cfg, self.doctor().stdout)
+        cfg.mkdir(mode=0o700)
+        key = "sk-ant-SAMPLE-abcd"
+        (cfg / "anthropic.key").write_text(key + "\n")
+        (cfg / "anthropic.key").chmod(0o600)
+        p = self.doctor()
+        self.assertIn("  ok    anthropic key on file", p.stdout)
+        self.assertNotIn("refused", p.stdout)
+        (cfg / "agent.json").write_text(json.dumps({"stopped": {"why": "key", "at": "2026-10-17T13:30:00Z", "month": "2026-10", "tail": "…abcd"}}))
+        p = self.doctor()
+        self.assertIn("  warn  Anthropic refused the key on file, since 2026-10-17 22:30 KST: nothing new can be told; paste a new one on Agent", p.stdout)
+        self.assertEqual((p.returncode, p.stdout.splitlines()[-1]), (0, "0 failed"), p.stdout + p.stderr)
+        self.assertNotIn(key, p.stdout + p.stderr)
+
     def test_a_missing_projects_file_still_fails(self):
         (self.vault / "06_Metadata" / "quorum-projects.json").unlink()
         p = self.doctor()
