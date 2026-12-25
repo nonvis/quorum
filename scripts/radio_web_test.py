@@ -469,6 +469,23 @@ class WebCase(unittest.TestCase):
                 spend.write_text(kept)
         self.assertFalse((self.fx.store_root / "trends" / "sampleapp.json").exists())
 
+    def test_a_ledger_that_cannot_be_read_is_told_by_every_door(self):
+        spend = self.fx.config / "anthropic-spend.json"
+        kept = spend.read_text() if spend.exists() else None
+        half = '{"months": {"2026-10": {"usd": 39.5, "ca'
+        spend.write_text(half)
+        try:
+            stop = {"why": "ledger", "at": None, "until": None, "path": str(spend), "usd": 39.5}
+            self.assertEqual(self.j("GET", "/api/health")[1]["stopped"], stop)
+            a = self.j("GET", "/api/agent")[1]
+            self.assertEqual((a["stopped"], a["spend"]["usd"], a["spend"]["broken"]), (stop, 39.5, True))
+            self.assertEqual(self.j("GET", "/api/stories?project=sampleapp")[1]["spend"],
+                             {"month": "2026-10", "usd": 39.5, "cap_usd": 40.0, "broken": True})
+            self.assertEqual(spend.read_text(), half)
+        finally:
+            spend.unlink() if kept is None else spend.write_text(kept)
+        self.assertNotIn("broken", self.j("GET", "/api/stories?project=sampleapp")[1]["spend"])
+
     # ── the agent (#135): the key is never returned ────────────────────────
 
     def test_the_agent_key_model_and_spend(self):

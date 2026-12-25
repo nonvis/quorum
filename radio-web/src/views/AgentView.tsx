@@ -3,10 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, KeyRound, TriangleAlert } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { when } from '@/lib/format';
-import { modelOption, priceText, spendText } from '@/lib/story';
+import { modelOption, priceText } from '@/lib/story';
 import type { Agent, AgentModel } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { capDay } from '@/components/bits';
+import { capDay, spentText } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -101,10 +101,12 @@ export function AgentView() {
           <Card className="space-y-2 p-5">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-fg">Spend</h2>
             <p className="text-sm">
-              This month: <span className="font-medium tabular-nums">{spendText(a.spend)}</span>.{' '}
-              <span className="text-muted-fg">
-                {a.spend.calls} call{a.spend.calls === 1 ? '' : 's'}
-              </span>
+              This month: <span className="font-medium tabular-nums">{spentText(a.spend)}</span>.{' '}
+              {!a.spend.broken && (
+                <span className="text-muted-fg">
+                  {a.spend.calls} call{a.spend.calls === 1 ? '' : 's'}
+                </span>
+              )}
             </p>
             <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
               <div
@@ -112,9 +114,15 @@ export function AgentView() {
                 style={{ width: `${Math.min(100, a.spend.cap_usd ? (a.spend.usd / a.spend.cap_usd) * 100 : 0)}%` }}
               />
             </div>
+            {a.stopped?.why === 'ledger' && (
+              <p className="text-sm text-danger">
+                The record of what was spent cannot be read, so nothing new is sent. Have a Claude Code session repair{' '}
+                <code className="break-all font-mono text-xs">{a.stopped.path}</code>.
+              </p>
+            )}
             {capped && (
               <p className="text-sm text-danger">
-                The cap is reached: nothing more can be told until {capDay(a.stopped?.until ?? null)} (KST), when the month’s spend starts over.
+                The cap is reached: nothing more can be told until {capDay(a.stopped?.until)} (KST), when the month’s spend starts over.
               </p>
             )}
             <p className="text-xs text-muted-fg">

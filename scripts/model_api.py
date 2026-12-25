@@ -11,8 +11,9 @@ Python stdlib only (#98): urllib, no SDK, no install.
 The cap is a hard stop at the transport: before a request leaves, this month's
 spend plus the request's worst case (the UTF-8 bytes of system + user + schema
 counted as input tokens, plus max_tokens as output, at the model's list rate)
-must fit MONTHLY_CAP_USD, else CapReached and nothing is sent. After a reply,
-its real cost (from `usage`) goes to the ledger. Rates come from
+must fit MONTHLY_CAP_USD, else CapReached and nothing is sent. A ledger that cannot
+be read whole is no $0: nothing is sent on it and it is never written over. After a
+reply, its real cost (from `usage`) goes to the ledger. Rates come from
 spend_readout's table: one rate table in the repo.
 
 QUORUM_MODEL_FAKE=1 (or an injected transport) answers without a network:
@@ -54,7 +55,7 @@ class ModelError(Exception):
 
 
 class CapReached(ModelError):
-    """The month's cap would be passed: refused before the request left."""
+    """The month's cap would be passed, or what was spent of it cannot be read: refused before the request left."""
 
 
 # ── files ───────────────────────────────────────────────────────────────────
@@ -82,6 +83,8 @@ def _write_private(path, text):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())              # on the disk before the rename: a power cut must not leave an empty file
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except BaseException:
@@ -173,9 +176,26 @@ def _next_month(now=None):
 
 
 def stopped(now=None):
-    """What stopped the last call and still stands, so a page opened later can say it: {"why": "key", "at", "until":
+    """What stops every call now, so a page opened later can say it. A ledger that cannot be read whole, read from the
+    file itself: {"why": "ledger", "at": None, "until": None, "path", "usd": the least it shows, or None}. Else what
+    stopped the last call and still stands: {"why": "key", "at", "until":
     None} while the key on file is the one that was refused, {"why": "cap", "at", "until": the day the next month
     starts} for the rest of that month; None when nothing does. A call that works ends either."""
+    led, text = _read_ledger()
+    if led is None:
+        return {"why": "ledger", "at": None, "until": None, "path": str(config_dir() / SPEND_FILE), "usd": _at_least(text, month_of(now))[0]}
+    return _remembered(now)
+
+
+def stop_line(now=None):
+    """stopped() as one plain line with the one thing to do, for the command line; None when nothing stops a call."""
+    s = stopped(now)
+    if s and s["why"] == "ledger":
+        return _unread(now, "is")
+    return None
+
+
+def _remembered(now=None):
     s = _read_json(AGENT_FILE).get("stopped")
     if not isinstance(s, dict):
         return None
@@ -195,7 +215,7 @@ def _keep_agent(o):
 
 def _stop(why, now=None):
     """Remember what stopped a call (key | cap); one that already stands keeps the time it began."""
-    cur = stopped(now)
+    cur = _remembered(now)
     if not cur or cur["why"] != why:
         at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         _keep_agent(dict(_read_json(AGENT_FILE), stopped={"why": why, "at": at, "month": month_of(now), "tail": _tail(_key())}))
@@ -260,21 +280,46 @@ def month_of(now=None):
     return (now or datetime.now(timezone.utc)).astimezone(KST).strftime("%Y-%m")
 
 
+def _amount(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x < float("inf")
+
+
+def _read_ledger():
+    """(the ledger, None), or (None, what its file holds) when it is there and cannot be read whole: cut short, or a
+    month without its two numbers. No file is a ledger not begun."""
+    try:
+        text = (config_dir() / SPEND_FILE).read_text()
+    except FileNotFoundError:
+        return {"months": {}}, None
+    except (OSError, ValueError):
+        return None, ""
+    try:
+        o = json.loads(text)
+    except ValueError:
+        return None, text
+    months = o.get("months") if isinstance(o, dict) else None
+    if isinstance(months, dict) and all(isinstance(r, dict) and _amount(r.get("usd")) and _amount(r.get("calls")) for r in months.values()):
+        return o, None
+    return None, text
+
+
+def _at_least(text, m):
+    """(usd or None, calls) of month `m` in a ledger that cannot be read whole; a number the cut may have shortened is not counted."""
+    row = re.search(r'"%s"\s*:\s*\{\s*"usd"\s*:\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,}](?:\s*"calls"\s*:\s*(\d+)\s*\})?' % re.escape(m), text)
+    return (float(row.group(1)), int(row.group(2) or 0)) if row else (None, 0)
+
+
 class _Ledger:
-    """anthropic-spend.json under an exclusive lock for one read-check-write."""
+    """anthropic-spend.json under an exclusive lock for one read-check-write. `broken`: it cannot be read whole, so
+    nothing may be spent on it and it is never written over."""
 
     def __enter__(self):
         d = _ensure_dir()
         self.path = d / SPEND_FILE
         self.lk = open(d / ".spend.lock", "a")
         fcntl.flock(self.lk, fcntl.LOCK_EX)
-        try:
-            self.data = json.loads(self.path.read_text())
-            if not isinstance(self.data, dict):
-                self.data = {}
-        except (OSError, ValueError):
-            self.data = {}
-        self.data.setdefault("months", {})
+        self.data, text = _read_ledger()
+        self.broken = text is not None
         return self
 
     def month(self, m):
@@ -289,10 +334,22 @@ class _Ledger:
 
 
 def spend_month(now=None):
+    """The month's spend against the cap; with `broken` when the ledger cannot be read whole: then `usd` and `calls`
+    are only what is still readable of it, a least."""
     m = month_of(now)
-    row = (_read_json(SPEND_FILE).get("months") or {}).get(m) or {}
-    return {"month": m, "usd": round(float(row.get("usd") or 0.0), 6), "calls": int(row.get("calls") or 0),
-            "cap_usd": MONTHLY_CAP_USD}
+    led, text = _read_ledger()
+    if led is None:
+        usd, calls = _at_least(text, m)
+        return {"month": m, "usd": round(usd or 0.0, 6), "calls": calls, "cap_usd": MONTHLY_CAP_USD, "broken": True}
+    row = led["months"].get(m) or {"usd": 0.0, "calls": 0}
+    return {"month": m, "usd": round(float(row["usd"]), 6), "calls": int(row["calls"]), "cap_usd": MONTHLY_CAP_USD}
+
+
+def _unread(now=None, was="was"):
+    """What a ledger that cannot be read whole stops, and the one thing to do."""
+    least = _at_least(_read_ledger()[1] or "", month_of(now))[0]
+    return ("this month's spend cannot be read%s, so the $%.2f cap cannot be held; nothing %s sent: have a Claude Code session "
+            "repair %s" % ("" if least is None else " (at least $%.2f)" % least, MONTHLY_CAP_USD, was, config_dir() / SPEND_FILE))
 
 
 def worst_case(model, system, user, schema, max_tokens):
@@ -549,6 +606,8 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
             raise CapReached("%s has no price in the rate table, so the cap cannot hold it; nothing was sent" % model)
         m = month_of(now)
         with _Ledger() as led:
+            if led.broken:
+                raise CapReached(_unread(now))
             spent = float(led.month(m)["usd"])
         if spent + worst > MONTHLY_CAP_USD + 1e-12:
             _stop("cap", now)
@@ -571,10 +630,11 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
     cost = 0.0 if fake else cost_of(used, usage)
     if not fake:
         with _Ledger() as led:
-            row = led.month(month_of(now))
-            row["usd"] = round(float(row["usd"]) + cost, 8)
-            row["calls"] = int(row["calls"]) + 1
-            led.save()
+            if not led.broken:                # broken while the call ran: kept as it is, and no other call leaves on it
+                row = led.month(month_of(now))
+                row["usd"] = round(float(row["usd"]) + cost, 8)
+                row["calls"] = int(row["calls"]) + 1
+                led.save()
         _unstop("key", "cap")
     lost = "so it was not kept; it cost $%.4f: try again" % cost
     text = "".join(b.get("text") or "" for b in (o.get("content") or []) if b.get("type") == "text")

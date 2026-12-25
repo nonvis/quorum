@@ -1796,7 +1796,7 @@ def tell_view(projects, store_root=None, now=None):
                          for p, d in days.items()],
             "any": {"days": len(told_days), "last": last,
                     "ago": (today - date.fromisoformat(last)).days if last else None},
-            "spend": model_api.spend_month(now)}
+            "spend": model_api.spend_month(now), "stop": model_api.stop_line(now)}
 
 
 def _count(n, one):
@@ -1804,6 +1804,8 @@ def _count(n, one):
 
 
 def print_tell(v):
+    if v["stop"]:
+        print("! " + v["stop"])
     print("Stories kept, last %d days (%s → %s, KST)" % (v["keep_days"], v["window"][0], v["window"][1]))
     w = max([len("any project")] + [len(p["id"]) for p in v["projects"]])
     for p in v["projects"]:
@@ -1815,7 +1817,10 @@ def print_tell(v):
     else:
         print("  %-*s  0 of %d days · no story kept" % (w, "any project", v["keep_days"]))
     s = v["spend"]
-    print("This month (%s): $%.2f of $%.2f in %s" % (s["month"], s["usd"], s["cap_usd"], _count(s["calls"], "call")))
+    if s.get("broken"):
+        print("This month (%s): %s of $%.2f" % (s["month"], "at least $%.2f" % s["usd"] if s["usd"] else "not known,", s["cap_usd"]))
+    else:
+        print("This month (%s): $%.2f of $%.2f in %s" % (s["month"], s["usd"], s["cap_usd"], _count(s["calls"], "call")))
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────

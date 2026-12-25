@@ -10,6 +10,7 @@
 //   (no-key)     no key file: nothing is sent, and each tab says to add one on Agent
 //   (refused)    the API answers 401: said by every press, and on every tab until there is a new key, a reload included
 //   (cap)        the month's cap is reached: refused before a request leaves, with the day it starts over
+//   (ledger)     the month's spend cut short on disk: no $0, so nothing leaves; said on every tab before any press, and kept
 //   (overloaded) 529 on the second of the three sessions: the other two are told, and the next Refresh asks for that one alone
 //   (timeout)    the same with no answer in time
 //   (not-json)   the second's answer is not JSON      } paid once, not kept, and asked for again:
@@ -217,9 +218,10 @@ class Api {
 const LINE = {
   refused: /Anthropic refused the key on file \([^)]*\)\. Nothing new can be told until you paste a new one on Agent\./,
   cap: /This month’s cap is reached\. Nothing new can be told until 1 November \(KST\)/,
+  ledger: /This month’s spend cannot be read \(at least \$39\.50\), so the cap cannot be held\. Nothing new is sent until a Claude Code session repairs \S+anthropic-spend\.json/,
   stopped: /Radio Studio’s server is not answering\. Start it again in a terminal: quorum web start\./,
 };
-const ANY_LINE = /Anthropic refused the key on file|This month’s cap is reached|server is not answering/;
+const ANY_LINE = /Anthropic refused the key on file|This month’s cap is reached|This month’s spend cannot be read|server is not answering/;
 const KEPT = /What is already told is kept; the next Refresh goes on from there\./;
 
 /** The states a model call meets, each walked the same way. told: the sessions the failing Refresh still tells. */
@@ -230,6 +232,10 @@ const CALLS = {
   },
   cap: {
     words: /cap is \$40\.00: .* nothing was sent; it starts over on 1 November \(KST\)/, line: LINE.cap, told: [], asks: [], paid: 0, spent: 39.9999,
+  },
+  ledger: {
+    words: /spend cannot be read \(at least \$39\.50\), so the \$40\.00 cap cannot be held; nothing was sent: have a Claude Code session repair \S+anthropic-spend\.json/,
+    line: LINE.ledger, told: [], asks: [], paid: 0, spent: 39.5, cut: true,
   },
   overloaded: { fault: 529, words: /Anthropic is overloaded \(529\): try again in a few minutes/, told: [6, 8], asks: ['6', '7', '7', '7', '8'], paid: 0, key: true },
   timeout: { fault: 'hang', words: /Anthropic did not answer in 3 s: try again in a few minutes/, told: [6, 8], asks: ['6', '7', '8'], paid: 0, key: true },
@@ -435,6 +441,8 @@ async function main() {
     const story = (n, day) => join(info.store, 'stories', day || info.day, sid(n) + '.json');
     const trend = join(info.store, 'trends', info.project + '.json');
     const terms = join(info.store, 'terms', info.project + '.json');
+    const spend = join(info.config, 'anthropic-spend.json');
+    const spent = (usd) => writeFileSync(spend, JSON.stringify({ months: { [info.day.slice(0, 7)]: { usd, calls: had } } }));
     const paid = () => Object.values(JSON.parse(read(join(info.config, 'anthropic-spend.json')) || '{"months":{}}').months).reduce((n, m) => n + m.calls, 0);
     /** What a state must hold, each with what it read: the first that fails makes the check red. */
     const holds = () => {
@@ -534,8 +542,9 @@ async function main() {
 
     for (const [name, s] of Object.entries(CALLS))
       await check(name, async (h) => {
-        const spend = join(info.config, 'anthropic-spend.json');
-        if (s.spent) writeFileSync(spend, JSON.stringify({ months: { [info.day.slice(0, 7)]: { usd: s.spent, calls: had } } }));
+        if (s.spent) spent(s.spent);
+        if (s.cut) writeFileSync(spend, read(spend).slice(0, read(spend).indexOf('"calls"')));
+        const ledger = read(spend);
         if (s.offline) await api.close();
         api.fault = s.fault || null;
         api.all = !!s.all;
@@ -543,6 +552,7 @@ async function main() {
         const untold = [6, 7, 8].filter((n) => !s.told.includes(n));
 
         await load('');
+        if (s.cut) await h.says('Story, before any press,', s.line);
         await refresh();
         const who = s.who || (s.told.length ? info.long_headline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ": (Claude's )?" : 'this month.s '); // the session by its row's name, never its id
         await h.says('Story', new RegExp(who + s.words.source, 'i'));
@@ -551,9 +561,10 @@ async function main() {
         h.ok(untold.every((n) => read(story(n)) === kept[n]), 'what it did not tell (' + untold.join(', ') + ') is byte for byte as it was', 'A STORY THAT WAS NOT TOLD CHANGED');
         h.ok(s.told.every((n) => read(story(n)) !== kept[n]), s.told.length ? 'the others (' + s.told.join(', ') + ') are told' : 'none was told', 'A SESSION AFTER IT WAS NOT TOLD');
         h.ok(api.asked.join() === s.asks.join(), 'the API was asked ' + (api.asked.length || 'nothing') + (api.asked.length ? ' (' + api.asked.join(' ') + ')' : ''), 'the API was asked ' + api.asked.join());
-        h.ok(paid() === had + s.told.length + s.paid, 'the ledger has ' + (s.told.length + s.paid || 'no') + ' new rows for as many answers', 'THE LEDGER HAS ' + (paid() - had) + ' new rows for ' + (s.told.length + s.paid) + ' answers');
+        if (s.cut) h.ok(read(spend) === ledger, 'the ledger is byte for byte as it was cut', 'THE LEDGER WAS WRITTEN OVER');
+        else h.ok(paid() === had + s.told.length + s.paid, 'the ledger has ' + (s.told.length + s.paid || 'no') + ' new rows for as many answers', 'THE LEDGER HAS ' + (paid() - had) + ' new rows for ' + (s.told.length + s.paid) + ' answers');
 
-        let before = paid();
+        let before = s.cut ? 0 : paid();
         const listed = read(terms);
         await load('');
         if (s.line) await h.says('Story reloaded', s.line);
@@ -567,11 +578,13 @@ async function main() {
         await h.says('Trend', s.words);
         await shot(name + '-trend');
         h.ok(read(trend) === null, 'no week kept', 'A WEEK WAS KEPT');
-        h.ok(paid() === before + 2 * s.paid, 'each paid ' + (s.paid ? 'once' : 'nothing'), 'TERMS AND TREND PAID ' + (paid() - before));
+        if (s.cut) h.ok(read(spend) === ledger, 'the ledger is still as it was', 'THE LEDGER WAS WRITTEN OVER');
+        else h.ok(paid() === before + 2 * s.paid, 'each paid ' + (s.paid ? 'once' : 'nothing'), 'TERMS AND TREND PAID ' + (paid() - before));
         await load('#/agent');
         if (s.line) await h.says('Agent', s.line);
         if (name === 'refused') await h.says('Agent', /Anthropic refused this key .* Press Change key and paste a new one\./);
         if (name === 'cap') await h.says('Agent', /The cap is reached: nothing more can be told until 1 November \(KST\)/);
+        if (s.cut) await h.says('Agent', /This month: at least \$39\.50 of \$40\. .*The record of what was spent cannot be read, so nothing new is sent\. Have a Claude Code session repair/);
         if (s.key) {
           await checkKey();
           await h.says('its key check', s.words);
@@ -586,7 +599,7 @@ async function main() {
         // The fault gone (and, for a stop that stands, seen to): the next Refresh asks for what is left, and for nothing else.
         api.fault = null;
         if (s.offline) await api.listen(api.port);
-        if (s.spent) writeFileSync(spend, JSON.stringify({ months: { [info.day.slice(0, 7)]: { usd: 0.01, calls: had } } }));
+        if (s.spent) spent(0.01);
         api.asked.length = 0;
         before = paid();
         await load('');

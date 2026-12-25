@@ -7,7 +7,7 @@ import { hm, span, when } from '@/lib/format';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, storyCounts, usd, writePick,
+  notePath, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, usd, writePick,
   type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Tip } from '@/components/ui/tooltip';
-import { Elapsed, Empty, OnAir, ProjectTile, type TileSignal } from '@/components/bits';
+import { Elapsed, Empty, OnAir, ProjectTile, spentText, type TileSignal } from '@/components/bits';
 import { LaneAxis, LaneSvg } from '@/components/StoryLane';
 import { MARK_LABEL, Mark, StopGlyph } from '@/components/StoryMarks';
 import { Marked, TermCard, TermsPanel, useTermExplain, type TermMarks } from '@/components/Terms';
@@ -125,7 +125,7 @@ export function StoryView() {
               <BookText /> Terms{termList ? ` · ${termList.terms.length}` : ''}
             </Button>
           )}
-          {data && <span className="text-xs text-muted-fg">This month: {spendText(data.spend)}</span>}
+          {data && <span className="text-xs text-muted-fg">This month: {spentText(data.spend)}</span>}
           {!day && (
             <Button
               disabled={!pid || blocked || sessions.length === 0}

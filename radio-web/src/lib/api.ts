@@ -17,12 +17,14 @@ import type {
   TrendView,
 } from './types';
 
-/** What stopped the last model call and still stands: the key on file refused since `at`, or the month's cap until `until` (YYYY-MM-DD). */
-export interface Stopped {
-  why: 'key' | 'cap';
-  at: string;
-  until: string | null;
-}
+/**
+ * What stops every model call now: the key on file refused since `at`, the month's cap until `until` (YYYY-MM-DD), or the
+ * spend ledger at `path`, which cannot be read whole (`usd`: the least it still shows).
+ */
+export type Stopped =
+  | { why: 'key'; at: string; until: null }
+  | { why: 'cap'; at: string; until: string }
+  | { why: 'ledger'; at: null; until: null; path: string; usd: number | null };
 
 // The fields a failing state adds to what the server answers; absent when nothing is wrong.
 declare module './types' {
@@ -31,6 +33,10 @@ declare module './types' {
   }
   interface Agent {
     stopped?: Stopped | null;
+  }
+  interface Spend {
+    /** The ledger cannot be read whole: `usd` is the least it still shows. */
+    broken?: boolean;
   }
   interface StorySession {
     /** Its kept story is there and cannot be read: `story` is null. */

@@ -149,7 +149,7 @@ class App:
         except ValueError as e:
             raise HttpError(400, str(e))
         sp = model_api.spend_month(self.now())
-        v["spend"] = {"month": sp["month"], "usd": sp["usd"], "cap_usd": sp["cap_usd"]}
+        v["spend"] = {k: sp[k] for k in ("month", "usd", "cap_usd", "broken") if k in sp}
         v["agent"] = {"present": model_api.key_status()["present"]}
         return v
 

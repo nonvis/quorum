@@ -1057,6 +1057,28 @@ class TellCase(Base):
         self.spent(1.25, 7)
         self.assertEqual(self.view()["spend"], {"month": "2026-10", "usd": 1.25, "calls": 7, "cap_usd": model_api.MONTHLY_CAP_USD})
 
+    def cli(self, *args):
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=NOW.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        env.pop("QUORUM_MODEL_FAKE", None)
+        return subprocess.run([sys.executable, str(HERE / "story.py")] + list(args), env=env, capture_output=True, text=True)
+
+    def test_a_ledger_that_cannot_be_read_is_said_and_never_reads_as_nothing_spent(self):
+        f = self.fx.config / "anthropic-spend.json"
+        for text, month in (('{"months": {"2026-10": {"usd": 39.5, "ca', "at least $39.50 of $40.00"), ('{"mon', "not known, of $40.00")):
+            f.write_text(text)
+            p = self.cli()
+            self.assertEqual(p.returncode, 0, p.stderr)
+            first = p.stdout.splitlines()[0]
+            self.assertTrue(first.startswith("! this month's spend cannot be read"), first)
+            self.assertIn("have a Claude Code session repair %s" % f, first)
+            self.assertIn("This month (2026-10): %s\n" % month, p.stdout)
+        self.fx.a_day()
+        p = self.cli("refresh", "sampleapp")                         # and nothing is sent on it
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("nothing was sent: have a Claude Code session repair", p.stderr)
+        self.assertEqual(f.read_text(), '{"mon')
+
     def test_nothing_is_written_and_a_day_past_the_days_kept_is_left_alone(self):
         old = self.put("2026-10-01", self.A, ["sampleapp"])
         self.put("2026-10-16", self.B, ["sampleapp"])

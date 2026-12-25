@@ -339,6 +339,93 @@ class ReachCase(Base):
             model_api.http_transport("GET", api.url, {}, None, 5)
 
 
+class LedgerCase(Base):
+    """A ledger that cannot be read whole: it read as $0 spent, and the cap let another month's worth through."""
+
+    NOW = datetime(2026, 10, 17, 13, 30, tzinfo=timezone.utc)
+    WHOLE = json.dumps({"months": {"2026-09": {"usd": 12.5, "calls": 40}, "2026-10": {"usd": 39.5, "calls": 91}}}, indent=1) + "\n"
+
+    def setUp(self):
+        super().setUp()
+        model_api.save_key(KEY)
+        self.spend = self.dir / "anthropic-spend.json"
+
+    def broken(self, text):
+        self.spend.write_text(text)
+        sp = model_api.spend_month(self.NOW)
+        with self.assertRaises(model_api.CapReached) as cm:           # what stops a refresh, and a 402 on the web
+            model_api.call("s", "u", transport=must_not_send, now=self.NOW)
+        self.assertEqual(self.spend.read_text(), text)                # kept as it is, and nothing beside it
+        self.assertFalse([p for p in self.dir.iterdir() if p.name.startswith("anthropic-spend") and p != self.spend])
+        return sp, str(cm.exception), model_api.stopped(self.NOW)
+
+    def test_no_paid_call_leaves_on_a_ledger_cut_short_and_it_is_never_written_over(self):
+        cut = self.WHOLE[:self.WHOLE.rindex('"calls"')]               # October's spend is whole, the rest is gone
+        sp, said, stop = self.broken(cut)
+        self.assertEqual(sp, {"month": "2026-10", "usd": 39.5, "calls": 0, "cap_usd": 40.0, "broken": True})
+        self.assertEqual(said, "this month's spend cannot be read (at least $39.50), so the $40.00 cap cannot be held; nothing was sent: "
+                               "have a Claude Code session repair %s" % self.spend)
+        self.assertEqual(stop, {"why": "ledger", "at": None, "until": None, "path": str(self.spend), "usd": 39.5})
+
+    def test_a_number_cut_short_is_not_counted(self):
+        cut = self.WHOLE[:self.WHOLE.rindex("9.5")]                    # "usd": 3 is what is left of 39.5
+        sp, said, stop = self.broken(cut)
+        self.assertEqual((sp["usd"], sp["broken"], stop["usd"]), (0.0, True, None))
+        self.assertIn("this month's spend cannot be read, so the $40.00 cap", said)
+
+    def test_whatever_is_not_a_ledger_holds_every_call(self):
+        for text in ("", "[]", "{}", '{"months": []}', '{"months": {"2026-10": {}}}', '{"months": {"2026-10": {"usd": NaN, "calls": 1}}}',
+                     '{"months": {"2026-10": {"usd": -5, "calls": 1}}}', '{"months": {"2026-10": {"usd": "39", "calls": 1}}}',
+                     '{"months": {"2026-10": {"usd": true, "calls": 1}}}'):
+            self.assertEqual(self.broken(text)[2]["why"], "ledger", text)
+
+    def test_no_ledger_yet_is_a_month_not_begun_and_a_repaired_one_goes_on(self):
+        self.assertEqual(model_api.spend_month(self.NOW), {"month": "2026-10", "usd": 0.0, "calls": 0, "cap_usd": 40.0})
+        self.broken(self.WHOLE[:40])
+        self.spend.write_text(self.WHOLE)
+        self.assertIsNone(model_api.stopped(self.NOW))
+        model_api.call("s", "u", max_tokens=100, transport=Recorder(reply(usage={"input_tokens": 2, "output_tokens": 1})), now=self.NOW)
+        self.assertEqual(model_api.spend_month(self.NOW)["calls"], 92)
+
+    def test_a_key_refused_before_it_broke_keeps_its_time(self):
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=Recorder((401, {}, b"{}")), now=self.NOW)
+        self.spend.write_text("{")
+        with self.assertRaises(model_api.ModelError):
+            model_api.list_models(transport=Recorder((401, {}, b"{}")))
+        self.spend.unlink()
+        self.assertEqual(model_api.stopped(self.NOW), {"why": "key", "at": "2026-10-17T13:30:00Z", "until": None})
+
+    def test_the_line_for_the_command_line(self):
+        self.assertIsNone(model_api.stop_line(self.NOW))
+        self.spend.write_text(self.WHOLE[:self.WHOLE.rindex('"calls"')])
+        self.assertEqual(model_api.stop_line(self.NOW), "this month's spend cannot be read (at least $39.50), so the $40.00 cap cannot be held; "
+                         "nothing is sent: have a Claude Code session repair %s" % self.spend)
+
+    def test_the_key_check_costs_nothing_and_still_goes(self):
+        self.spend.write_text("{")
+        model_api.list_models(transport=Recorder((200, {}, b'{"data": []}')))
+        self.assertEqual(self.spend.read_text(), "{")
+
+    def test_one_that_breaks_while_a_call_runs_is_not_written_over(self):
+        def t(*a):
+            self.spend.write_text("{ half")
+            return reply("fine")
+        self.assertEqual(model_api.call("s", "u", transport=t, now=self.NOW)["text"], "fine")        # paid for: it is given
+        self.assertEqual(self.spend.read_text(), "{ half")
+
+    def test_a_file_is_on_the_disk_before_it_takes_the_old_ones_place(self):
+        # Without it a power cut can leave the new name on an empty file: the one way our own write could cut it.
+        did, fsync, replace = [], os.fsync, os.replace
+        os.fsync = lambda fd: (did.append("fsync"), fsync(fd))[1]
+        os.replace = lambda a, b: (did.append("replace"), replace(a, b))[1]
+        try:
+            model_api._write_private(self.spend, self.WHOLE)
+        finally:
+            os.fsync, os.replace = fsync, replace
+        self.assertEqual((did, self.spend.read_text()), (["fsync", "replace"], self.WHOLE))
+
+
 class StoppedCase(Base):
     """What made the last call impossible is remembered while it stands, so a page opened later says it: a key refused
     on 12-13 was found on 12-24."""
