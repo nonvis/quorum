@@ -14,6 +14,13 @@ describe('route', () => {
     }
   });
 
+  it('opens Story on a day from a link, and on today from the tab', () => {
+    expect(href({ view: 'story', day: '2026-10-16' })).toBe('#/story/2026-10-16');
+    expect(parse('#/story/2026-10-16')).toEqual({ view: 'story', day: '2026-10-16' });
+    expect(parse('#/story')).toEqual({ view: 'story' });
+    for (const bad of ['#/story/', '#/story/yesterday', '#/story/2026-1-6', '#/listen/2026-10-16']) expect(parse(bad), bad).toEqual({ view: 'story' });
+  });
+
   it('opens on Story, and an address it does not know lands there', () => {
     expect(parse('')).toEqual({ view: 'story' });
     expect(parse('#/nowhere')).toEqual({ view: 'story' });

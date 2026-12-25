@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Story's page, walked in headless Chrome (make web-walk; node 22 or later, no dependency).
+// Story's page and Trend's, walked in headless Chrome (make web-walk; node 22 or later, no dependency).
 //
-// The bars the page was built to (one screen, read by looking) as a check that goes red when a change breaks
-// one. It builds a SAMPLE day (scripts/story_sample.py) and the app into its own scratch, serves both with
+// The bars the pages were built to (one screen, read by looking) as checks that go red when a change breaks
+// one. It builds a SAMPLE day in its week (scripts/story_sample.py) and the app into its own scratch, serves both with
 // scripts/radio_web.py --fake on a free port with the clock pinned, and drives Chrome at 1440x900 over its
-// DevTools port, once in light and once in dark ((j) alone has a narrower window, 1152x900):
+// DevTools port, once in light and once in dark ((j) and (o) have a narrower window, 1152x900):
 //   (a) the day is one screen: every row ends inside the window, the document is no taller than it, nothing scrolled
 //   (b) at most 400 words before a click
 //   (c) the first row opened: right now and still open end inside the window, the page not scrolled
@@ -16,7 +16,19 @@
 //   (i) light and dark both, the media state printed with every reading
 //   (j) the narrow window, where a row is two lines: no sideways scroll, every row with its lane, its headline whole
 //       (the longest beside its news mark) and its time, all one height and no taller than the two lines, all in the window
-// (j) runs before (h), so (h) hears its window too, and hands the window back at 1440x900: (i) reads the page after it.
+// Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
+//   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
+//       each thread's title whole and its marks on the days it names, each open item from its day
+//   (l) at most 250 words before a click
+//   (m) each thread opened: its text and its days inside the window, the page not scrolled
+//   (n) with no trend told: the week from the stories alone, one press to tell it, nothing asked of a model
+//   (o) the narrow window: no sideways scroll, every title whole, every lane and its age inside the week's columns
+//   (p) a day's column opens Story on that day, and Story's tab is today again
+//   (q) a finished item is a tick on its thread's lane on its day and an open item is under its thread; the same week
+//       kept without those fields, as it was before them, has every item in its own list, on one screen
+//   (r) the most a told week can hold (eight threads, eight built-on, twelve finished, twelve open) is one screen too, with
+//       those fields and without: the oldest open items show, a "+N more open" says how many do not, and opens them in place
+// (j) to (r) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -39,10 +51,11 @@ const W = 1440;
 const H = 900;
 const BAND_W = 1152; // between Tailwind's lg and xl, where a row is two lines
 const MAX_WORDS = 400;
+const TREND_WORDS = 250;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -199,7 +212,33 @@ function lib() {
     }) || null;
   const buttons = (re) => [...document.querySelectorAll('button')].filter((b) => re.test((b.innerText || '').trim()));
   const words = () => document.body.innerText.trim().split(/\s+/).filter(Boolean).length;
-  return { rows, leaves, shown, px, media, byHead, buttons, words };
+  // Trend's page: the seven day columns, and each line under them with its words, whether they are whole, and the days its marks stand on.
+  const week = () => {
+    const cols = [...document.querySelectorAll('a[data-day]')].map((a) => ({ day: a.dataset.day, text: (a.innerText || '').replace(/\s+/g, ' ').trim(), box: a.getBoundingClientRect() }));
+    const lines = [...document.querySelectorAll('[data-row]')].map((e) => {
+      const t = e.querySelector('[data-text]');
+      const b = e.getBoundingClientRect();
+      const inside = [...e.querySelectorAll('[data-mark], [data-age]')].every((x) => { const m = x.getBoundingClientRect(); return m.left >= cols[0].box.left && m.right <= cols[cols.length - 1].box.right; });
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return {
+        id: e.dataset.row, text: (t.innerText || '').replace(/\s+/g, ' ').trim(), whole: [t, ...t.querySelectorAll('*')].every((x) => x.scrollWidth <= x.clientWidth || !x.clientWidth),
+        inside, shown: e.checkVisibility() && b.height > 0 && e.contains(hit), bottom: b.bottom,
+        days: [...e.querySelectorAll('[data-mark]')].map((m) => { const x = m.getBoundingClientRect(); const c = (x.left + x.right) / 2; return (cols.find((d) => c > d.box.left && c < d.box.right) || {}).day || 'no day'; }),
+      };
+    });
+    // A tick: the day it stands on and the line it is drawn in, by where it is on the screen.
+    const ticks = [...document.querySelectorAll('[data-tick]')].map((e) => {
+      const b = e.getBoundingClientRect();
+      const x = (b.left + b.right) / 2;
+      const y = (b.top + b.bottom) / 2;
+      const on = [...document.querySelectorAll('[data-row]')].find((r) => y > r.getBoundingClientRect().top && y < r.getBoundingClientRect().bottom);
+      return { i: Number(e.dataset.tick), day: (cols.find((d) => x > d.box.left && x < d.box.right) || {}).day || 'no day', line: on ? on.dataset.row : 'no line', shown: shown(e) };
+    });
+    // What a list folds: its +N, and the thread line it stands under.
+    const more = [...document.querySelectorAll('[data-more]')].map((e) => ({ id: e.dataset.more, text: (e.innerText || '').replace(/\s+/g, ' ').trim(), n: Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), shown: shown(e.querySelector('button')), bottom: e.getBoundingClientRect().bottom }));
+    return { cols, lines, ticks, more };
+  };
+  return { rows, leaves, shown, px, media, byHead, buttons, words, week };
 }
 
 const inPage = (fn, arg) =>
@@ -226,6 +265,7 @@ async function main() {
   const scratch = mkdtempSync(join(tmpdir(), 'quorum-web-walk-'));
   const results = Object.fromEntries(CHECKS.map((c) => [c, {}]));
   const errors = [];
+  const asked = []; // every request that is not a read: a press that tells the week would be one
   const mediaSeen = { light: [], dark: [] };
   const bg = {};
   let server = null;
@@ -311,10 +351,12 @@ async function main() {
         errors.push({ where, text: 'console.' + p.type + ': ' + p.args.map((a) => (a.value !== undefined ? a.value : a.description || a.type)).join(' ') });
       if (o.method === 'Log.entryAdded' && p.entry.level === 'error')
         errors.push({ where, text: p.entry.source + ': ' + p.entry.text + (p.entry.url ? ' (' + p.entry.url + ')' : '') });
+      if (o.method === 'Network.requestWillBeSent' && p.request.method !== 'GET') asked.push(p.request.method + ' ' + p.request.url);
     });
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Log.enable');
+    await send('Network.enable');
     await send('DOM.enable');
     await send('CSS.enable');
     const size = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: H, deviceScaleFactor: 1, mobile: false });
@@ -360,6 +402,13 @@ async function main() {
     const today = async () => {
       await load(base + '/', (L) => L.rows().length > 0, "today's rows");
       await settle();
+    };
+    const told = JSON.parse(readFileSync(info.trend.file, 'utf8'));
+    const onLane = told.trend.finished.map((x, i) => ({ ...x, i })).filter((x) => x.day && x.thread !== null);
+    const lines = info.trend.threads + info.trend.built_on + info.trend.still_open + info.trend.finished - onLane.length;
+    const trend = async (what) => {
+      await load(base + '/#/trend', (L) => L.week().cols.length === 7 && (L.week().lines.length > 0 || L.buttons(/^Tell the week$/).length > 0), what || 'the week');
+      await settle((L) => L.week().lines.length + ':' + document.body.innerText.length + ':' + document.documentElement.scrollHeight);
     };
     /** A real click at the element's centre; an element that is not on the screen is not clicked. */
     const click = async (fn, arg, what) => {
@@ -636,6 +685,230 @@ async function main() {
         } finally {
           await size(W);
         }
+      });
+
+      await check('k', theme, async () => {
+        await trend();
+        const r = await evalPage((L) => ({ ...L.week(), doc: document.documentElement.scrollHeight, y: Math.round(scrollY), h: innerHeight, media: L.media() }));
+        await shot(theme + '-week');
+        const week = r.cols.map((c) => c.day);
+        const gaps = r.cols.filter((c) => !/\d/.test(c.text.replace(/^\w+ \d+( \w+)?/, ''))).map((c) => c.day);
+        const line = (id) => r.lines.find((x) => x.id === id) || { text: 'no line', days: ['no line'], whole: false };
+        const wrong = [];
+        told.trend.threads.forEach((x, i) => {
+          const l = line('thread-' + i);
+          if (l.text !== x.title || !l.whole) wrong.push('"' + x.title + '" reads "' + l.text + '"');
+          if (l.days.join() !== x.days.join()) wrong.push('"' + x.title + '" stands on ' + (l.days.join(' ') || 'no day') + ', not ' + x.days.join(' '));
+        });
+        told.trend.built_on.forEach((x, i) => {
+          if (line('built-' + i).days.join() !== x.days.join()) wrong.push('built-on ' + (i + 1) + ' stands on ' + line('built-' + i).days.join(' '));
+        });
+        told.trend.still_open.forEach((x, i) => {
+          if (line('open-' + i).days.join() !== (x.since || '')) wrong.push('open ' + (i + 1) + ' starts on ' + (line('open-' + i).days.join(' ') || 'no day') + ', not ' + x.since);
+        });
+        const hidden = r.lines.filter((x) => !x.shown).length;
+        const last = px(Math.max(0, ...r.lines.map((x) => x.bottom)));
+        const days = week.length === 7 && week[6] === info.day && gaps.join() === info.trend.gaps.join();
+        return {
+          ok: r.lines.length === lines && hidden === 0 && last <= r.h && r.doc <= r.h && r.y === 0 && days && wrong.length === 0, media: r.media,
+          text: r.lines.length + ' lines of ' + lines + ' (' + hidden + ' not shown) under ' + week.length + ' days with ' + gaps.length + ' gaps' + (days ? '' : ' (NOT the week of ' + info.day + ' with ' + info.trend.gaps.length + ')') +
+            ', the last ends at ' + last + ' px of ' + r.h + ', the document is ' + r.doc + ' px' + (r.doc <= r.h ? '' : ', TALLER than the window') + '; ' +
+            (wrong.length ? 'WRONG: ' + wrong.join('; ') : 'every title is whole, every mark on its day'),
+        };
+      });
+
+      await check('l', theme, async () => {
+        await trend();
+        const r = await evalPage((L) => ({ words: L.words(), n: L.week().lines.length, media: L.media() }));
+        return {
+          ok: r.n === lines && r.words > 0 && r.words <= TREND_WORDS, media: r.media,
+          text: r.words + ' words before a click, ' + TREND_WORDS + ' at most (margin ' + (TREND_WORDS - r.words) + '), ' + r.n + ' lines',
+        };
+      });
+
+      await check('m', theme, async () => {
+        await trend();
+        const read = [];
+        let media = '';
+        for (const [i, x] of told.trend.threads.entries()) {
+          const id = 'thread-' + i;
+          await click((L, a) => document.querySelector('[data-row="' + a + '"] > button[aria-expanded="false"]'), id, 'thread ' + (i + 1));
+          await waitFor((L, a) => !!document.querySelector('[data-opened="' + a + '"]'), id, 'thread ' + (i + 1) + ' to open');
+          await settle((L) => [...document.querySelectorAll('[data-opened]')].map((e) => e.getBoundingClientRect().bottom));
+          const r = await evalPage((L, a) => {
+            const opened = [...document.querySelectorAll('[data-opened]')];
+            const e = document.querySelector('[data-opened="' + a.id + '"]');
+            const b = e.getBoundingClientRect();
+            const text = (e.innerText || '').replace(/\s+/g, ' ');
+            const l = L.week().lines.find((y) => y.id === a.id);
+            return {
+              one: opened.length === 1, text: text.includes(a.text), named: a.labels.every((d) => text.includes(d)), top: b.top, bottom: L.px(b.bottom), shown: L.shown(e),
+              lane: l.shown && l.days.join() === a.days, y: Math.round(scrollY), h: innerHeight, media: L.media(),
+            };
+          }, { id, text: x.text.replace(/\s+/g, ' '), labels: x.days.map(dayLabel), days: x.days.join() });
+          read.push(r);
+          media = r.media;
+          if (i === 0) await shot(theme + '-thread');
+          // The same press closes it: each thread is opened from the page as it stands.
+          await evalPage((L, a) => document.querySelector('[data-row="' + a + '"] > button').click(), id);
+          await waitFor(() => !document.querySelector('[data-opened]'), null, 'thread ' + (i + 1) + ' to close');
+        }
+        const bad = read.map((r, i) => (r.one && r.text && r.named && r.shown && r.lane && r.top >= 0 && r.bottom <= r.h && r.y === 0 ? null
+          : 'thread ' + (i + 1) + ': ' + [r.one ? '' : 'NOT the only one open', r.text ? '' : 'its text is NOT whole', r.named && r.lane ? '' : 'its days DO NOT show',
+            r.bottom <= r.h && r.shown ? '' : 'it ends at ' + r.bottom + ' px, OUTSIDE the window', r.y === 0 ? '' : 'the page SCROLLED ' + r.y + ' px'].filter(Boolean).join(', '))).filter(Boolean);
+        return {
+          ok: read.length === info.trend.threads && bad.length === 0, media,
+          text: read.length + ' threads opened one at a time; ' + (bad.length ? bad.join('; ') : 'each shows its whole text and its days, the lowest ends at ' + px(Math.max(...read.map((r) => r.bottom))) + ' px of ' + H + ', the page not scrolled'),
+        };
+      });
+
+      await check('n', theme, async () => {
+        const kept = readFileSync(info.trend.file);
+        rmSync(info.trend.file);
+        const n = asked.length;
+        try {
+          await trend('the week with no trend told');
+          const r = await evalPage((L) => ({ ...L.week(), press: L.buttons(/^Tell the week/).map((b) => L.shown(b) && !b.disabled), doc: document.documentElement.scrollHeight, h: innerHeight, media: L.media() }));
+          await shot(theme + '-untold');
+          const told_ = r.cols.filter((c) => !info.trend.gaps.includes(c.day));
+          const counted = told_.length === 5 && told_.every((c) => (c.text.replace(/^\w+ \d+( \w{3}\b)?/, '').match(/\d+/g) || []).length >= 4);
+          const quiet = asked.length === n && !existsSync(info.trend.file);
+          return {
+            ok: r.cols.length === 7 && counted && r.lines.length === 0 && r.press.length === 1 && r.press[0] && r.doc <= r.h && quiet, media: r.media,
+            text: r.cols.length + ' days from the stories alone, ' + (counted ? 'each kept one with its counts' : 'NOT every kept one with its counts') + ', ' + r.lines.length + ' lanes, ' + r.press.length + ' press to tell the week' +
+              (r.press.length === 1 && r.press[0] ? '' : ' (ONE that works is asked for)') + '; ' + (quiet ? 'nothing was asked but reads and no trend was kept' : 'SOMETHING WAS ASKED: ' + (asked.slice(n).join(', ') || 'a trend was kept')),
+          };
+        } finally {
+          writeFileSync(info.trend.file, kept);
+        }
+      });
+
+      await check('o', theme, async () => {
+        try {
+          await size(BAND_W);
+          await trend();
+          const r = await evalPage((L) => ({ ...L.week(), wide: document.documentElement.scrollWidth, w: innerWidth, h: innerHeight, media: L.media() }));
+          await shot(theme + '-week-narrow');
+          const want = 'theme=' + theme + ' scheme=' + theme + ' ' + BAND_W + '×' + H + ' dpr=1 scrollY=0';
+          const cut = told.trend.threads.filter((x, i) => { const l = r.lines.find((y) => y.id === 'thread-' + i); return !l || l.text !== x.title || !l.whole; });
+          const out = r.lines.filter((x) => !x.inside);
+          return {
+            ok: r.wide <= r.w && r.cols.length === 7 && r.lines.length === lines && cut.length === 0 && out.length === 0 && r.media === want, media: r.media, own: true,
+            text: [
+              r.wide <= r.w ? 'no sideways scroll' : 'A SIDEWAYS SCROLL: the page is ' + r.wide + ' px wide in ' + r.w,
+              r.cols.length + ' days and ' + r.lines.length + ' lines of ' + lines,
+              cut.length ? 'CUT: ' + cut.map((x) => x.title).join(', ') : 'every title is whole',
+              out.length ? 'PAST THE WEEK: ' + out.map((x) => x.id).join(', ') : 'every lane and its age ends inside the week',
+              ...(r.media === want ? [] : ['NOT the window asked for (' + want + ')']),
+            ].join('; '),
+          };
+        } finally {
+          await size(W);
+        }
+      });
+
+      await check('p', theme, async () => {
+        await trend();
+        const label = dayLabel(info.earlier);
+        await click((L, a) => document.querySelector('a[data-day="' + a + '"]'), info.earlier, "the earlier day's column");
+        await waitFor((L, a) => document.querySelector('h1').innerText.trim() === 'Story' && L.rows().length === a, info.earlier_rows, 'Story on ' + label);
+        const r = await evalPage((L, a) => ({ rows: L.rows().length, label: L.leaves(a).length > 0, kept: document.body.innerText.includes('as its stories were kept'), media: L.media() }), label);
+        await click(() => [...document.querySelectorAll('header nav a')].find((a) => a.innerText.trim() === 'Story'), null, "Story's tab");
+        await waitFor((L, a) => L.rows().length === a, info.rows, "today's rows from Story's tab");
+        return {
+          ok: r.label && r.kept && r.rows === info.earlier_rows, media: r.media,
+          text: 'the column of ' + label + ' opens Story on ' + (r.label ? 'that day' : 'ANOTHER DAY') + ', ' + r.rows + ' rows of ' + info.earlier_rows + "; Story's tab is today again, " + info.rows + ' rows',
+        };
+      });
+
+      await check('q', theme, async () => {
+        const kept = readFileSync(info.trend.file);
+        try {
+          await trend();
+          const a = await evalPage((L) => ({ ...L.week(), media: L.media() }));
+          const wrong = [];
+          for (const x of onLane) {
+            const k = a.ticks.find((y) => y.i === x.i);
+            if (!k || k.day !== x.day || k.line !== 'thread-' + x.thread || !k.shown)
+              wrong.push('finished ' + (x.i + 1) + ' is ' + (k ? 'on ' + k.day + ' of ' + k.line + (k.shown ? '' : ', NOT shown') : 'not a tick') + ', not on ' + x.day + ' of thread-' + x.thread);
+          }
+          if (a.ticks.length !== onLane.length) wrong.push(a.ticks.length + ' ticks');
+          // An open item's thread is the last thread line above it; one of no thread stands under the built-on lines.
+          const over = (id) => a.lines.slice(0, a.lines.findIndex((l) => l.id === id)).map((l) => l.id).filter((l) => /^(thread|built)-/.test(l)).pop();
+          told.trend.still_open.forEach((x, i) => {
+            const want = x.thread === null ? 'built-' + (info.trend.built_on - 1) : 'thread-' + x.thread;
+            if (over('open-' + i) !== want) wrong.push('open ' + (i + 1) + ' is under ' + over('open-' + i) + ', not ' + want);
+          });
+          const old = JSON.parse(kept);
+          old.trend.finished = old.trend.finished.map((x) => x.text);
+          for (const x of old.trend.still_open) delete x.thread;
+          writeFileSync(info.trend.file, JSON.stringify(old));
+          await trend('the week as it was kept before');
+          const b = await evalPage((L) => ({ ...L.week(), doc: document.documentElement.scrollHeight, h: innerHeight }));
+          await shot(theme + '-week-before');
+          const order = b.lines.map((l) => l.id.replace(/-\d+$/, '')).filter((x, i, l) => x !== l[i - 1]).join(' ');
+          const listed = b.lines.length === lines + onLane.length && b.ticks.length === 0 && order === 'thread built open finished';
+          return {
+            ok: onLane.length > 0 && wrong.length === 0 && listed && b.doc <= b.h, media: a.media,
+            text: (wrong.length ? 'WRONG: ' + wrong.join('; ') : onLane.length + ' finished are ticks on their thread and day, ' + told.trend.still_open.filter((x) => x.thread !== null).length + ' open are under their thread and the rest on their own') +
+              '; kept without the fields: ' + b.lines.length + ' lines, ' + b.ticks.length + ' ticks, ' + (listed ? 'every item in its own list' : 'NOT every item in its own list (' + order + ')') + ', the document is ' + b.doc + ' px',
+          };
+        } finally {
+          writeFileSync(info.trend.file, kept);
+        }
+      });
+
+      await check('r', theme, async () => {
+        const kept = readFileSync(info.trend.file);
+        const fill = (l, n) => Array.from({ length: n }, (_, i) => l[i % l.length]);
+        const read = [];
+        try {
+          for (const fields of [true, false]) {
+            const o = JSON.parse(kept);
+            const t = o.trend;
+            [t.threads, t.built_on, t.finished, t.still_open] = [fill(t.threads, 8), fill(t.built_on, 8), fill(t.finished, 12), fill(t.still_open, 12)]; // trend.py's clean() keeps no more
+            if (!fields) [t.finished, t.still_open] = [t.finished.map((x) => x.text), t.still_open.map((x) => ({ text: x.text, since: x.since }))];
+            writeFileSync(info.trend.file, JSON.stringify(o));
+            await trend('the largest week');
+            const a = await evalPage((L) => ({ ...L.week(), doc: document.documentElement.scrollHeight, words: L.words(), h: innerHeight, media: L.media() }));
+            await shot(theme + '-largest-' + (fields ? 'placed' : 'listed'));
+            const count = (w, k) => w.lines.filter((l) => l.id.startsWith(k + '-')).length;
+            const folds = (k) => a.more.filter((m) => (k === 'built') === (m.id === 'more-built')).reduce((n, m) => n + m.n, 0);
+            const wrong = [];
+            if (a.doc > a.h) wrong.push('the document is ' + a.doc + ' px, TALLER than the window');
+            const hidden = [...a.lines, ...a.more].filter((x) => !x.shown || x.bottom > a.h).length;
+            if (hidden) wrong.push(hidden + ' lines NOT shown');
+            if (count(a, 'thread') !== 8 || count(a, 'finished') + a.ticks.length !== 12) wrong.push('ONLY ' + count(a, 'thread') + ' threads and ' + (count(a, 'finished') + a.ticks.length) + ' finished');
+            if (count(a, 'open') + folds('open') !== 12) wrong.push(count(a, 'open') + ' open and +' + folds('open') + ' are NOT 12');
+            if (count(a, 'built') + folds('built') !== 8) wrong.push(count(a, 'built') + ' built-on and +' + folds('built') + ' are NOT 8');
+            if (!a.more.some((m) => /^((Still )?open )?\+\d+ (more )?open$/i.test(m.text))) wrong.push('no +N open');
+            // The oldest first: under each thread, and among those of none, nothing folded is older than what shows.
+            const older = (i) => t.still_open[i].since || '';
+            t.still_open.forEach((x, i) => {
+              if (a.lines.some((l) => l.id === 'open-' + i)) return;
+              const later = t.still_open.findIndex((y, k) => (y.thread ?? null) === (x.thread ?? null) && older(k) > older(i) && a.lines.some((l) => l.id === 'open-' + k));
+              if (later >= 0) wrong.push('open ' + (i + 1) + ' is folded and the younger ' + (later + 1) + ' shows');
+            });
+            // Each +N opens its rest in place.
+            await evalPage(() => [...document.querySelectorAll('[data-more] > button')].forEach((e) => e.click()));
+            await settle((L) => L.week().lines.length);
+            const b = await evalPage((L) => L.week());
+            if (count(b, 'open') !== 12 || count(b, 'built') !== 8) wrong.push('opened, ONLY ' + count(b, 'open') + ' open and ' + count(b, 'built') + ' built-on');
+            t.still_open.forEach((x, i) => {
+              const over = b.lines.slice(0, b.lines.findIndex((l) => l.id === 'open-' + i)).map((l) => l.id).filter((l) => /^(thread|built)-/.test(l)).pop();
+              const want = x.thread === null || x.thread === undefined ? 'built-7' : 'thread-' + x.thread;
+              if (over !== want) wrong.push('open ' + (i + 1) + ' opened under ' + over + ', not ' + want);
+            });
+            read.push({ wrong, media: a.media, text: (fields ? 'with' : 'without') + ' the fields ' + a.doc + ' px of ' + a.h + ', ' + count(a, 'open') + ' open shown and +' + folds('open') + ', ' + count(a, 'built') + ' built-on and +' + folds('built') + ', ' + a.words + ' words' });
+          }
+        } finally {
+          writeFileSync(info.trend.file, kept);
+        }
+        const wrong = read.flatMap((r) => r.wrong);
+        return {
+          ok: read.length === 2 && wrong.length === 0, media: read[0].media,
+          text: 'the largest week: ' + read.map((r) => r.text).join('; ') + '; ' + (wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the oldest show, and each +N opens the rest in place'),
+        };
       });
 
       await check('h', theme, async () => {

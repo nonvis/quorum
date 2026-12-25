@@ -312,12 +312,20 @@ project from the stories kept each day (`scripts/trend.py`):
   decisions with your words, Claude's calls briefly, what came out as counts and
   note titles, the open items — bounded to ~40K tokens (note titles are trimmed
   first, then Claude's calls). It returns an overview, the threads across the
-  days, what built on earlier decisions, what finished, what is still open (since
-  which day) and where the work is heading; code drops any day outside the window.
+  days, what built on earlier decisions, what finished (on which day), what is still
+  open (since which day), each on its thread when it belongs to one, and where the work
+  is heading; code drops any day outside the window and any thread that is not there.
   About a cent or two.
 - **Kept** in `.quorum/radio/trends/<project>.json` under the sha256 of what was
   sent: a press with nothing new returns it at $0; a new or changed story (or the
   window moving on) makes it stale until told again. Under the cap.
+- **The page is a picture of the week**: seven day columns with each day's sessions, whose decisions and what came
+  out (told or not, $0; a day opens on Story), and under them, once told, each thread as a lane over its days, what
+  was built on an earlier decision as a dashed link, each open item from its day to today with its age, and what
+  finished. A finished item that names its thread and its day is a tick on that lane, and an open one sits under its
+  thread; in a trend told before they did, both keep their own lists. A week with more than one screen or 250 words
+  keeps the oldest open items of its longest lists and folds the rest into a `+N more open` that opens them in place.
+  The words open in place on a click.
 
 ## Terms
 
@@ -404,10 +412,17 @@ model. It is never a login item and never restarts itself.
   the document no taller than it), at most 400 words before a click, the opened session's first boxes
   inside the window, the longest headline whole on the live row beside its news mark with no row taller
   than its lane makes it, one step back to an earlier day with no Refresh, the four tabs and a removed
-  tab's link landing on Story, the Terms dialog, no console error. One of its ten checks takes a narrower
+  tab's link landing on Story, the Terms dialog, no console error. One of Story's ten checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, all inside the
-  window, with no sideways scroll; only the document may be taller than the window there. Each check
+  window, with no sideways scroll; only the document may be taller than the window there. Eight more hold Trend's
+  page, on the week around that day (`story_sample.py` keeps three more days, leaves two gaps and has the week told by
+  the scripted model: four threads, two built-on, three finished, seven still open): one screen with every title whole
+  and every mark on its day, at most 250 words before a click, each thread opened inside the window, the week with no
+  trend told and nothing asked of a model, the 1152 px window with no sideways scroll, and a day's column opening Story
+  on that day; a seventh, that a finished item's tick and an open item land on the day and the thread they name, and
+  that the week kept without them still draws; an eighth, that the most a told week can hold is one screen too, with the
+  oldest open items shown and each `+N` opening the rest. Each check
   prints its own `OK` or `RED` line with its reading, and the media state where it read the page; the
   verdict line is `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store,
   no key and not `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends
@@ -487,7 +502,7 @@ day spent on it (`scripts/overnight.py`; `quorum overnight <project>`).
 make install   # ~/.local/bin/quorum -> scripts/quorum_cli.py, plus three skills into ~/.claude/skills
 make doctor    # read-only check
 make test      # every scripts/*_test.py, then the app's unit tests
-make web-walk  # Story's page in headless Chrome on a SAMPLE day: run it after a change under radio-web/src
+make web-walk  # Story's and Trend's pages in headless Chrome on a SAMPLE week: run it after a change under radio-web/src
 ```
 
 The three skills linked into `~/.claude/skills` (`sui-dev-skills`,
@@ -510,7 +525,7 @@ scripts/radio_common.py    what Story, Trend and Radio Studio's API share: the d
 scripts/radio_store.py     the per-host store: where it is, how long a day's stories stay (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)
 scripts/radio_web.py       Radio Studio's API (and its tests); scripts/web_ctl.py = quorum web
-scripts/story_sample.py    the SAMPLE day the page walk renders: made-up sessions told by a scripted model (and its tests)
+scripts/story_sample.py    the SAMPLE day and week the page walk renders: made-up sessions told by a scripted model (and its tests)
 radio-web/                 Radio Studio, the React app; radio-web/walk.mjs = make web-walk
 scripts/install.sh, doctor.sh
 templates/skills/          the three linked skills

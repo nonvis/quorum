@@ -1,5 +1,5 @@
-import type { Trend, TrendDay, TrendView } from './types';
-import { usd } from './story';
+import type { OutputKind, Trend, TrendDay, TrendView } from './types';
+import { cut, usd } from './story';
 
 // ── days ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -19,12 +19,7 @@ export function daysText(days: readonly string[]): string {
   return days.map(dayLabel).join(' · ');
 }
 
-/** "since Tue 13 Oct", or null when the day it opened is not in the window. */
-export function sinceText(since: string | null | undefined): string | null {
-  return since ? `since ${dayLabel(since)}` : null;
-}
-
-/** The first sentence of a big picture, for the timeline. */
+/** The first sentence of a big picture, for a day's hover. */
 export function firstSentence(s: string | null | undefined): string {
   const t = (s ?? '').replace(/\s+/g, ' ').trim();
   const m = /^(.+?[.!?])(?=\s|$)/.exec(t);
@@ -51,29 +46,40 @@ export function outputsText(o: TrendDay['outputs']): string {
   ].filter(Boolean).join(', ');
 }
 
-export interface TimelineRow {
+/** One column of the week: a KST day, its counts by kind in Story's order; a day with no story kept is hollow. */
+export interface StripDay {
   day: string;
+  /** "Thu 24"; the first column and a 1st say the month too: "Fri 1 Jan". */
   label: string;
   today: boolean;
   gap: boolean;
-  counts: string;
-  outputs: string;
-  /** The first sentence of the day's first big picture ('' for a gap). */
-  line: string;
+  sessions: number;
+  you: number;
+  claude: number;
+  kinds: [OutputKind, number][];
+  /** The day in words: its label, its counts, the first sentence of its first big picture. */
+  hover: string;
 }
 
-/** The timeline as shown: the API's order (oldest first, today last), each day labelled; a gap stays a gap. */
-export function timelineRows(days: readonly TrendDay[]): TimelineRow[] {
-  const last = days.length ? days[days.length - 1].day : null;
-  return days.map((d) => ({
-    day: d.day,
-    label: dayLabel(d.day),
-    today: d.day === last,
-    gap: !d.has_story,
-    counts: dayCounts(d),
-    outputs: d.has_story ? outputsText(d.outputs) : '',
-    line: d.has_story ? firstSentence(d.big_pictures[0]) : '',
-  }));
+/** The week as seven columns, as the API orders them (oldest first, today last). */
+export function strip(days: readonly TrendDay[]): StripDay[] {
+  return days.map((d, i) => {
+    const full = dayLabel(d.day);
+    const kinds: [OutputKind, number][] = [['note', d.outputs.notes], ['commit', d.outputs.commits], ['push', d.outputs.pushes], ['server', d.outputs.servers]];
+    const said = [dayCounts(d), d.has_story ? outputsText(d.outputs) : ''].filter(Boolean).join(' · ');
+    const line = d.has_story ? firstSentence(d.big_pictures[0]) : '';
+    return {
+      day: d.day,
+      label: i === 0 || d.day.endsWith('-01') ? full : full.split(' ').slice(0, 2).join(' '),
+      today: i === days.length - 1,
+      gap: !d.has_story,
+      sessions: d.sessions,
+      you: d.decisions_you,
+      claude: d.decisions_claude,
+      kinds: kinds.filter(([, n]) => n > 0),
+      hover: `${full}: ${said}${line ? `. ${line}` : ''}`,
+    };
+  });
 }
 
 /** Whether any day of the window has a story kept (else there is nothing to tell). */
@@ -81,26 +87,187 @@ export const anyStory = (days: readonly TrendDay[]) => days.some((d) => d.has_st
 
 // ── the told trend ────────────────────────────────────────────────────────────────────────────────────
 
-export type TrendSectionKey = 'threads' | 'built_on' | 'finished' | 'still_open' | 'heading';
+/** Whole days from one KST date to another. */
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 
-export const SECTION_TITLE: Record<TrendSectionKey, string> = {
-  threads: 'Threads',
-  built_on: 'Built on earlier decisions',
-  finished: 'Finished',
-  still_open: 'Still open',
-  heading: 'Where it’s heading',
-};
+/**
+ * The columns a thread (or a built-on item) stands on, first to last. A trend told on an earlier day can name a
+ * day that has left the strip: `before`, drawn at the left edge, never dropped.
+ */
+export function threadLane(days: readonly string[], week: readonly string[]): { cols: number[]; before: boolean } {
+  const cols = [...new Set(days)].map((d) => week.indexOf(d)).filter((c) => c >= 0);
+  return { cols: cols.sort((a, b) => a - b), before: days.some((d) => d < week[0]) };
+}
 
-/** The sections after the overview, in their fixed order; an empty one is left out. */
-export function trendSections(t: Trend): TrendSectionKey[] {
-  const has: Record<TrendSectionKey, boolean> = {
-    threads: t.threads.length > 0,
-    built_on: t.built_on.length > 0,
-    finished: t.finished.length > 0,
-    still_open: t.still_open.length > 0,
-    heading: !!t.heading.trim(),
+export interface OpenLane {
+  col: number;
+  /** Open since before the week: it comes in at the left edge. */
+  before: boolean;
+  /** "4d", "today"; "7d+" when the day it opened is not known, only that it was before the told week. */
+  age: string;
+  hover: string;
+}
+
+/** A still-open item: from the day it opened to today. `toldFrom` is the first day of the week the trend was told for. */
+export function openLane(since: string | null, week: readonly string[], toldFrom: string): OpenLane {
+  const today = week[week.length - 1];
+  if (!since) return { col: 0, before: true, age: `${daysBetween(toldFrom, today) + 1}d+`, hover: `open from before ${dayLabel(toldFrom)}` };
+  const age = daysBetween(since, today);
+  return {
+    col: Math.max(0, week.indexOf(since)),
+    before: since < week[0],
+    age: age > 0 ? `${age}d` : 'today',
+    hover: age > 0 ? `open ${n(age, 'day')}, since ${dayLabel(since)}` : 'open since today',
   };
-  return (Object.keys(SECTION_TITLE) as TrendSectionKey[]).filter((k) => has[k]);
+}
+
+/**
+ * A finished item as its line, however it was kept: a bare line, or one with its day and its thread since Tell asks for
+ * them. Everything that shows one reads it here, so a tree that draws neither shows a week told with them as a plain one.
+ */
+export const finishedLine = (x: Trend['finished'][number]): string => (typeof x === 'string' ? x : x.text);
+
+/** An item with its place in the told list, which names its row. */
+export interface Item {
+  i: number;
+  text: string;
+}
+export interface Tick extends Item {
+  day: string;
+  col: number;
+}
+export interface OpenItem extends Item {
+  since: string | null;
+}
+
+/**
+ * Where each finished and open item is drawn: a finished one as a tick on its thread's lane on its day, an open one
+ * under its thread, the oldest first. One that names no thread of this trend, or a finished one with no day on the
+ * strip, stays in its own list below, as every item of a trend told before these fields does. None is dropped.
+ */
+export function placed(t: Trend, week: readonly string[]): { threads: { ticks: Tick[]; open: OpenItem[] }[]; finished: Item[]; open: OpenItem[] } {
+  const threads = t.threads.map(() => ({ ticks: [] as Tick[], open: [] as OpenItem[] }));
+  const finished: Item[] = [];
+  const open: OpenItem[] = [];
+  t.finished.forEach((x, i) => {
+    const text = finishedLine(x);
+    const { day, thread } = typeof x === 'string' ? { day: null, thread: null } : x;
+    const col = day ? week.indexOf(day) : -1;
+    const at = threads[thread ?? -1];
+    if (at && day && col >= 0) at.ticks.push({ i, text, day, col });
+    else finished.push({ i, text });
+  });
+  t.still_open
+    .map((x, i) => ({ i, text: x.text, since: x.since, thread: x.thread }))
+    .sort((a, b) => (a.since ?? '').localeCompare(b.since ?? ''))
+    .forEach(({ thread, ...x }) => (threads[thread ?? -1]?.open ?? open).push(x));
+  return { threads, finished, open };
+}
+
+/** An item's one line before a click, cut at a word. */
+export const lineOf = (text: string) => cut(text, 42);
+
+// ── a week with more than its page holds ──────────────────────────────────────────────────────────────
+
+/** The room under the strip on a 1440×900 page, in px, and the words such a page may say before a click. */
+export const LANES_PX = 534;
+const PAGE_WORDS = 250;
+/** What the page says beside its days and lanes: the tabs, four projects, the press, the told line, the strip's labels; and the badge that a story changed, with the press's "again". */
+const FRAME_WORDS = 56;
+const STALE_WORDS = 5;
+/** The oldest of a list that stay while anything else can fold. */
+const KEEP = 2;
+/** About how much of a thread's title one line holds. */
+const TITLE_CHARS = 46;
+
+const wordsOf = (s: string) => s.split(/\s+/).filter(Boolean).length;
+/** The lines a list takes with `shown` of its `all`: what is folded is one line more, its +N. */
+const linesOf = (all: number, shown: number) => (shown < all ? shown + 1 : all);
+
+export interface Folded {
+  /** The height of a line; a thread's is 4 px more. */
+  row: number;
+  /** Each thread's ticks and its open items, the oldest first, of which `shown` are lines of their own. */
+  threads: { ticks: Tick[]; open: OpenItem[]; shown: number }[];
+  open: OpenItem[];
+  shown: number;
+  finished: Item[];
+  /** How many of the built-on items are lines of their own. */
+  built: number;
+}
+
+/**
+ * The told week as its page holds it: one screen, and few enough words. When it has more, the longest list of open
+ * items gives first, its youngest folding into one "+N more open" (as a long route folds into +N on Story), then the next
+ * longest, down to the two oldest of each. A page still too tall folds what was built on, and those two last of all.
+ */
+export function folded(t: Trend, week: readonly StripDay[], stale: boolean): Folded {
+  const p = placed(t, week.map((d) => d.day));
+  const lists = [...p.threads.map((x) => x.open), p.open];
+  const shown = lists.map((l) => l.length);
+  let built = t.built_on.length;
+  const loose = lists.length - 1;
+  const finishedLines = Math.ceil(p.finished.length / 3);
+  const titles = t.threads.reduce((n, x) => n + Math.max(1, Math.ceil(x.title.length / TITLE_CHARS)), 0);
+
+  const lines = () => linesOf(t.built_on.length, built) + lists.reduce((n, l, k) => n + linesOf(l.length, shown[k]), 0) + finishedLines;
+  const px = (row: number) => {
+    const sections = [t.threads, t.built_on, p.open, p.finished].filter((l) => l.length > 0).length;
+    return sections * 7 + t.threads.length * (row + 4) + (titles - t.threads.length) * 18 + lines() * row;
+  };
+  const said = (l: readonly { text: string }[], n: number, each: number) => l.slice(0, n).reduce((w, x) => w + wordsOf(lineOf(x.text)) + each, n < l.length ? 3 : 0);
+  const words = () =>
+    FRAME_WORDS + (stale ? STALE_WORDS : 0) +
+    week.reduce((w, d) => w + wordsOf(d.label) + (d.today ? 1 : 0) + (d.gap ? 0 : 1 + (d.you ? 1 : 0) + (d.claude ? 1 : 0) + d.kinds.length), 0) +
+    t.threads.reduce((w, x) => w + wordsOf(x.title), 1) +
+    (t.built_on.length ? 2 : 0) + said(t.built_on, built, 0) +
+    lists.reduce((w, l, k) => w + (l.length ? (k === loose ? 2 : 1) : 0) + said(l, shown[k], 1), 0) +
+    (p.finished.length ? 1 : 0) + said(p.finished, p.finished.length, 0);
+
+  /** One line less: the first fold takes two items, since +1 would take the line it saves. */
+  const less = (all: number, n: number) => (n === all ? all - 2 : n - 1);
+  for (;;) {
+    const tall = px(20) > LANES_PX;
+    if (!tall && words() <= PAGE_WORDS) break;
+    /** The longest list that can give one line and still show `least`. */
+    const longest = (least: number) =>
+      lists.reduce((most, l, k) => (less(l.length, shown[k]) >= least && (most < 0 || shown[k] >= shown[most]) ? k : most), -1);
+    let k = longest(KEEP);
+    if (k < 0 && tall) {
+      if (less(t.built_on.length, built) >= 0) {
+        built = less(t.built_on.length, built);
+        continue;
+      }
+      k = longest(0);
+    }
+    if (k < 0) break;
+    shown[k] = less(lists[k].length, shown[k]);
+  }
+  // A full week's lines draw closer together, so that it is one screen too.
+  const row = t.threads.length + lines() > 18 || px(23) > LANES_PX ? 20 : 23;
+  return { row, threads: p.threads.map((x, k) => ({ ...x, shown: shown[k] })), open: p.open, shown: shown[loose], finished: p.finished, built };
+}
+
+// ── when something cannot be read ─────────────────────────────────────────────────────────────────────
+
+/** What the page says of the kept files the server could not read, a line each; nothing when it read them all. */
+export function unreadableText(u: TrendView['unreadable']): string[] {
+  const out: string[] = [];
+  if (u?.trend) out.push('The week told last cannot be read: its file is broken. Tell the week tells it again (one call); the broken file is kept beside it.');
+  if (u?.stories.length) out.push(`${n(u.stories.length, 'kept story', 'kept stories')} of these days cannot be read, so a day may be missing work.`);
+  return out;
+}
+
+/** What stands where the week does: a week already read stays when a later read fails (the server gone). */
+export function weekShown(q: { isLoading: boolean }, read: boolean): 'week' | 'loading' | 'error' {
+  return read ? 'week' : q.isLoading ? 'loading' : 'error';
+}
+
+/** What stands where the project tiles do: a server that is down is an error, never "No active project". */
+export function tilesShown(q: { isLoading: boolean; isError: boolean; data: unknown }, active: number): 'tiles' | 'none' | 'loading' | 'error' {
+  if (q.isLoading) return 'loading';
+  if (q.isError && !q.data) return 'error';
+  return active > 0 ? 'tiles' : 'none';
 }
 
 /** What a press cost: "one call · $0.02", or "kept from before · $0.00" when no story had changed. */

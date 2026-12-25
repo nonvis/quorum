@@ -6,6 +6,8 @@ story making it stale, the cap refusing before anything is sent, and the CLI. Sy
 store, a temp vault and config; the model is a recording transport (never the network, never the real key).
 Run: python3 scripts/trend_test.py
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -38,8 +40,8 @@ TOLD = {
                  "days": ["2026-10-12", "2026-09-30", "2026-10-17", "junk", "2026-10-18"]}],
     "built_on": [{"text": "SAMPLE-BUILT on the early call.", "days": ["2026-10-12", "2026-10-15"]},
                  {"text": "", "days": ["2026-10-12"]}],
-    "finished": ["SAMPLE-FINISHED the first walk", ""],
-    "still_open": [{"text": "SAMPLE-OPEN-OLD", "since": "2026-10-01"}, {"text": "SAMPLE-OPEN-NEW", "since": "2026-10-15"}],
+    "finished": [{"text": "SAMPLE-FINISHED the first walk", "day": "2026-10-15", "thread": 0}, {"text": "", "day": "2026-10-15"}],
+    "still_open": [{"text": "SAMPLE-OPEN-OLD", "since": "2026-10-01"}, {"text": "SAMPLE-OPEN-NEW", "since": "2026-10-15", "thread": 0}],
     "heading": "SAMPLE-HEADING: the second walk next.",
 }
 
@@ -221,14 +223,69 @@ class TellCase(Base):
         self.assertEqual(t["threads"], [{"title": "The sample gate", "text": "SAMPLE-THREAD moved on two days.",
                                          "days": ["2026-10-12", "2026-10-17"]}])
         self.assertEqual(t["built_on"], [{"text": "SAMPLE-BUILT on the early call.", "days": ["2026-10-12", "2026-10-15"]}])
-        self.assertEqual(t["finished"], ["SAMPLE-FINISHED the first walk"])
-        self.assertEqual(t["still_open"], [{"text": "SAMPLE-OPEN-OLD", "since": None},
-                                           {"text": "SAMPLE-OPEN-NEW", "since": "2026-10-15"}])
+        self.assertEqual(t["finished"], [{"text": "SAMPLE-FINISHED the first walk", "day": "2026-10-15", "thread": 0}])
+        self.assertEqual(t["still_open"], [{"text": "SAMPLE-OPEN-OLD", "since": None, "thread": None},
+                                           {"text": "SAMPLE-OPEN-NEW", "since": "2026-10-15", "thread": 0}])
         self.assertEqual(t["heading"], TOLD["heading"])
         self.assertEqual((t["window"], t["days_told"], t["model"], t["cost_usd"]),
                          ({"from": "2026-10-11", "to": "2026-10-17"}, ["2026-10-12", "2026-10-15", "2026-10-17"],
                           "claude-haiku-5-5", v["cost_usd"]))
         self.assertEqual(model_api.spend_month(NOW)["calls"], 1)
+
+    def test_a_finished_item_s_day_and_an_item_s_thread_are_kept_only_when_they_are_real(self):
+        th = lambda title, text="SAMPLE text": {"title": title, "text": text, "days": ["2026-10-12"]}
+        js = {"overview": "SAMPLE", "heading": "", "built_on": [],
+              "threads": [th("SAMPLE-A"), th("SAMPLE-NO-TEXT", ""), None, th("SAMPLE-B")],   # the reply's 3 is the kept 1
+              "finished": [{"text": "f%d" % i, "day": d, "thread": k} for i, (d, k) in enumerate([
+                  ("2026-10-15", 0), ("2026-10-15", 3), ("2026-10-18", 0), ("2026-09-30", 3), ("junk", 0), (None, 0),
+                  ("2026-10-12", 4), ("2026-10-12", -1), ("2026-10-12", 1), ("2026-10-12", True), ("2026-10-12", "0"), ("2026-10-12", 0.0)])],
+              "still_open": [{"text": "o0", "since": "2026-10-12", "thread": 3}, {"text": "o1", "since": "2026-10-12", "thread": 2},
+                             {"text": "o2", "since": "2026-10-12"}]}
+        t = trend.clean(js, DAYS)
+        self.assertEqual([x["title"] for x in t["threads"]], ["SAMPLE-A", "SAMPLE-B"])
+        self.assertEqual([(x["day"], x["thread"]) for x in t["finished"]], [
+            ("2026-10-15", 0), ("2026-10-15", 1), (None, 0), (None, 1), (None, 0), (None, 0),
+            ("2026-10-12", None), ("2026-10-12", None), ("2026-10-12", None), ("2026-10-12", None), ("2026-10-12", None), ("2026-10-12", None)])
+        self.assertEqual([x["thread"] for x in t["still_open"]], [1, None, None])
+        self.assertEqual(trend.clean({"finished": ["SAMPLE as a bare line"]}, DAYS)["finished"],
+                         [{"text": "SAMPLE as a bare line", "day": None, "thread": None}])
+
+    def test_the_call_asks_for_a_finished_item_s_day_and_leaves_a_thread_optional(self):
+        p = trend.SCHEMA["properties"]
+        fin, opened = p["finished"]["items"], p["still_open"]["items"]
+        self.assertEqual((fin["required"], sorted(fin["properties"]), fin["additionalProperties"]), (["text", "day"], ["day", "text", "thread"], False))
+        self.assertEqual((opened["required"], sorted(opened["properties"])), (["text", "since"], ["since", "text", "thread"]))
+        self.assertEqual({fin["properties"]["thread"]["type"], opened["properties"]["thread"]["type"]}, {"integer"})
+        self.assertLess(list(p).index("threads"), list(p).index("finished"))     # the threads are written before what points at them
+        self.assertIn("counting from 0", trend.SYSTEM)
+
+    def test_a_trend_kept_before_the_day_and_the_thread_is_shown_as_it_was(self):
+        self.fx.a_week()
+        self.fx.tell(Recorder())
+        p = trend.trend_path("sampleapp", self.fx.store_root)
+        o = json.loads(p.read_text())
+        o["trend"]["finished"] = ["SAMPLE-FINISHED the first walk"]
+        o["trend"]["still_open"] = [{"text": "SAMPLE-OPEN-NEW", "since": "2026-10-15"}]
+        p.write_text(json.dumps(o))
+        v = self.fx.view()
+        self.assertEqual((v["trend"], v["stale"]), (o["trend"], False))           # nothing is added to it
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            trend.print_view(v)
+        self.assertIn("    - SAMPLE-FINISHED the first walk\n", out.getvalue())
+        self.assertIn("    - SAMPLE-OPEN-NEW (since Thu 15 Oct)\n", out.getvalue())
+
+    def test_a_finished_item_reads_as_its_line_however_it_was_kept(self):
+        self.assertEqual([trend.finished_line(x) for x in ("SAMPLE bare", {"text": "SAMPLE placed", "day": "2026-10-15", "thread": 0},
+                                                          {"text": "SAMPLE loose", "day": None, "thread": None})],
+                         ["SAMPLE bare", "SAMPLE placed", "SAMPLE loose"])
+
+    def test_the_command_says_a_finished_item_s_day(self):
+        self.fx.a_week()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            trend.print_view(self.fx.tell(Recorder()))
+        self.assertIn("    - SAMPLE-FINISHED the first walk (Thu 15 Oct)\n", out.getvalue())
 
     def test_a_re_press_is_kept_at_zero(self):
         self.fx.a_week()

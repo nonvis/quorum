@@ -66,7 +66,7 @@ What each command does is in `README.md`; the source is the truth.
 - **Tests first.** Each change gets a test that fails on the old code, then the
   fix. Tests are standalone `unittest` files: `scripts/<module>_test.py`, run by
   `make test`. Use real temp dirs, not mocks. After a change under `radio-web/src`, also run
-  `make web-walk`: Story's page in headless Chrome on a SAMPLE day (`make test` does not run it).
+  `make web-walk`: Story's and Trend's pages in headless Chrome on a SAMPLE week (`make test` does not run it).
 - `~/.local/bin/quorum` is a symlink to `scripts/quorum_cli.py`, so a change is
   live as soon as it is saved.
 
