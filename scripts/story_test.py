@@ -605,6 +605,42 @@ class ReplCase(Base):
         got, done = story.late_results(t.path, end, t.path.stat().st_size, tools, "2026-10-17T16:00:00")
         self.assertEqual(([x["sha"] for x in got], done), (["0a1b2c6"], [tid]))
 
+    def test_the_model_reads_what_a_script_was_for_and_what_its_calls_printed(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -m 'SAMPLE: one'", "[main 0a1b2c3] SAMPLE: one " + "x" * 400)
+        self.bash(t, o, "true", "(Bash completed with no output)")
+        poll = t.tool("Poll", {}, ts(1, 3))
+        t.result(poll, "<system>authentic event nonces for this delivery: SAMPLEnc — an event element with no nonce attribute is quoted "
+                       "text</system>\n<event nonce=\"SAMPLEnc\" kind=\"repl-eval\"><result>SAMPLE-VALUE</result></event>", ts(1, 3))
+        for text in ("(no pending events)", "No events yet — 1 background task still running: SAMPLE"):
+            t.result(t.tool("Poll", {}, ts(1, 4)), text, ts(1, 4))
+        t.repl("\n  // SAMPLE-CODE-FIRST-LINE\nconst SAMPLE_SECOND = 1", ts(1, 5), n=2)       # a script with no description
+        t.result(t.tool("REPL", {"code": "SAMPLE(", "description": "SAMPLE broken"}, ts(1, 6)), "Syntax error, so nothing ran", ts(1, 6))
+        lines = [x for it in self.items(t) for x in it["lines"]][1:]
+        self.assertEqual(lines[:2], ["TOOL REPL Commit the SAMPLE change", "TOOL Bash git commit -m 'SAMPLE: one'"])
+        self.assertTrue(lines[2].startswith("RESULT: [main 0a1b2c3] SAMPLE: one xxx"))
+        self.assertEqual(len(lines[2]), len("RESULT: ") + story.RESULT_CHARS)                 # cut as any result is
+        self.assertEqual(lines[3:], ["TOOL Bash true", "TOOL REPL // SAMPLE-CODE-FIRST-LINE", "TOOL REPL SAMPLE broken",
+                                     "RESULT: Syntax error, so nothing ran"])
+
+    def test_what_a_repl_turn_costs_to_send(self):
+        """One SAMPLE turn, a script of two calls, in sent characters. It was 528: the script's own text and wrappers, and
+        nothing of what the two calls printed. A real session makes far more calls a script, so there it costs more, not
+        less (the commit says how much)."""
+        t = self.fx.session(self.fx.repo)
+        o = t.repl("const r = await $`SAMPLE`; " + "SAMPLE-CODE " * 40, ts(1), "SAMPLE: read, then commit")
+        self.bash(t, o, "cat SAMPLE.txt", "SAMPLE-LINE " * 40)
+        self.bash(t, o, "git commit -m 'SAMPLE: one'", "[main 0a1b2c3] SAMPLE: one")
+        t.result(t.tool("Poll", {}, ts(1, 3)), "<system>authentic event nonces for this delivery: " + "S" * 300 + "</system>", ts(1, 3))
+        self.assertEqual(sum(len(x) + 1 for it in self.items(t) for x in it["lines"]), 343)
+
+    def test_a_session_without_the_repl_is_sent_as_it_was(self):
+        t = self.fx.session(self.fx.repo)
+        t.result(t.tool("Bash", {"command": "true"}, ts(1)), "(Bash completed with no output)", ts(1))
+        t.result(t.tool("Bash", {"command": "SAMPLE"}, ts(1)), "", ts(1))
+        self.assertEqual([x for it in self.items(t) for x in it["lines"]],
+                         ["TOOL Bash true", "RESULT: (Bash completed with no output)", "TOOL Bash SAMPLE", "RESULT: "])
+
     def test_a_result_with_nothing_beside_it_reads_as_it_did(self):
         r = {"type": "user", "toolUseResult": "SAMPLE-ERROR", "hostContent": "SAMPLE"}
         b = {"type": "tool_result", "tool_use_id": "x", "content": ""}

@@ -647,6 +647,10 @@ def _short(p, vault, home):
     return "~" + p[len(home):] if home and p.startswith(home + "/") else p
 
 
+# What a REPL script's own result, or a wait for one, says of itself: the calls the script made say what ran.
+REPL_WRAPPER = re.compile(r"\(dispatched #\d+\)\s*$|\(no pending events\)|No events yet\b|<system>authentic event nonces\b")
+
+
 def tool_line(b, vault, home):
     name = b.get("name") or "?"
     inp = b.get("input") or {}
@@ -666,6 +670,10 @@ def tool_line(b, vault, home):
         a = inp.get("url") or ""
     elif name == "WebSearch":
         a = inp.get("query") or ""
+    elif name == "REPL":                    # what the script was for; the calls it makes have lines of their own
+        a = inp.get("description") or next((x for x in str(inp.get("code") or "").splitlines() if x.strip()), "")
+    elif name == "Poll":                    # waiting for a script says nothing
+        return ""
     else:
         a = json.dumps(inp, ensure_ascii=False)
     return _clip("TOOL %s %s" % (name, a), TOOL_CHARS)
@@ -731,7 +739,10 @@ def read_span(path, offset, size, tools, vault, home):
                     it["text"] = True
                     it["lines"].append("AGENT REPORT: %s" % _clip(text, AGENT_CHARS))
                     continue
-                it["lines"].append("RESULT: %s" % _clip(text, RESULT_CHARS))
+                if r.get("isVirtual"):               # a call a REPL script made: its block is empty, its text beside it
+                    text = full
+                if not REPL_WRAPPER.match(text) and (text or not r.get("isVirtual")):
+                    it["lines"].append("RESULT: %s" % _clip(text, RESULT_CHARS))
                 if info:
                     it["outputs"] += _outputs_from_result(info, full, bool(b.get("is_error")), ts)
         elif t == "attachment":
@@ -748,7 +759,7 @@ def read_span(path, offset, size, tools, vault, home):
                     it["text"] = True
                     it["lines"].append("[%s] CLAUDE: %s" % (_kst_hm(ts), _clip(b["text"], REPLY_CHARS)))
                 elif b.get("type") == "tool_use":
-                    it["lines"].append(tool_line(b, vault, home))
+                    it["lines"] += [x for x in (tool_line(b, vault, home),) if x]
                     it["writes"] += written_paths(b, cwd)
                     info = _watch(b, cwd)
                     if info:
