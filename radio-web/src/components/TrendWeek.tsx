@@ -130,10 +130,20 @@ export interface Opened {
  * on an earlier decision, then what is still open and what finished with no thread to stand on. A list longer than the
  * page holds ends in a "+N more open" that opens the rest in place.
  */
-export function TrendLanes({ t, week, stale, opened, marks }: { t: Trend; week: StripDay[]; stale: boolean; opened: Opened; marks: TermMarks }) {
+export function TrendLanes({
+  t, week, stale, noKey, opened, marks,
+}: {
+  t: Trend;
+  week: StripDay[];
+  stale: boolean;
+  /** The page also says that telling the week needs a key: a line the lanes leave room for. */
+  noKey: boolean;
+  opened: Opened;
+  marks: TermMarks;
+}) {
   const days = week.map((d) => d.day);
   const n = days.length;
-  const p = folded(t, week, stale);
+  const p = folded(t, week, stale, noKey);
   const row = p.row;
   const [whole, setWhole] = useState<string[]>([]); // the lists a +N has opened
   /** A list's lines as shown, then its +N when some are folded. */

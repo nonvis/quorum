@@ -82,6 +82,12 @@ export function TrendView() {
       {loading ? <LoaderCircle className="animate-spin" /> : <Sparkles />} {t && data?.stale ? 'Tell the week again' : 'Tell the week'}
     </Button>
   );
+  // Wherever the press stands, it says why it is off for want of a key.
+  const needsKey = noKey && any && (
+    <p className="text-xs text-muted-fg">
+      Telling the week needs your key: add it on <a className="text-accent hover:underline" href={href({ view: 'agent' })}>Agent</a>.
+    </p>
+  );
   const week = data ? strip(data.days) : [];
   const tiles = tilesShown(projects, active.length);
   const shown = weekShown(q, !!data);
@@ -94,7 +100,12 @@ export function TrendView() {
           <h1 className="text-xl font-semibold tracking-tight">Trend</h1>
           <p className="text-sm text-muted-fg">The last 7 days</p>
         </div>
-        {t && press}
+        {t && (
+          <div className="flex flex-wrap items-center gap-3">
+            {needsKey}
+            {press}
+          </div>
+        )}
       </div>
 
       {tiles === 'loading' ? (
@@ -155,7 +166,7 @@ export function TrendView() {
           {t && mine?.error && <p className="relative border-b bg-card px-4 py-2 text-sm text-danger">{mine.error}</p>}
           <WeekStrip week={week} />
           {t ? (
-            <TrendLanes key={`${pid} ${t.told_at}`} t={t} week={week} stale={data.stale} opened={opened} marks={marks} />
+            <TrendLanes key={`${pid} ${t.told_at}`} t={t} week={week} stale={data.stale} noKey={!!needsKey} opened={opened} marks={marks} />
           ) : (
             <div className="relative border-t bg-card px-4 py-4">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-dashed px-5 py-4">
@@ -166,11 +177,7 @@ export function TrendView() {
                 </p>
                 {press}
               </div>
-              {noKey && any && (
-                <p className="mt-3 text-xs text-muted-fg">
-                  Telling the week needs your key: add it on <a className="text-accent hover:underline" href={href({ view: 'agent' })}>Agent</a>.
-                </p>
-              )}
+              {needsKey && <div className="mt-3">{needsKey}</div>}
               {mine?.error && <p className="mt-3 text-sm text-danger">{mine.error}</p>}
             </div>
           )}
