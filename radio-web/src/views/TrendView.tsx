@@ -142,7 +142,7 @@ export function TrendView() {
           {t && mine?.error && <p className="relative border-b bg-card px-4 py-2 text-sm text-danger">{mine.error}</p>}
           <WeekStrip week={week} />
           {t ? (
-            <TrendLanes t={t} week={week} opened={opened} marks={marks} />
+            <TrendLanes key={`${pid} ${t.told_at}`} t={t} week={week} stale={data.stale} opened={opened} marks={marks} />
           ) : (
             <div className="relative border-t bg-card px-4 py-4">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-dashed px-5 py-4">

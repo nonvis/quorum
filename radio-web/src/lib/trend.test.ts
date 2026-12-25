@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  anyStory, dayCounts, dayLabel, daysText, firstSentence, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText,
+  LANES_PX, anyStory, dayCounts, dayLabel, daysText, firstSentence, folded, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText,
 } from './trend';
 import { markTerms } from './terms';
 import type { Trend, TrendDay } from './types';
@@ -173,6 +173,90 @@ describe('a finished and an open item on its thread', () => {
     expect(p.threads).toEqual([{ ticks: [], open: [] }]);
     expect(p.finished).toEqual([{ i: 0, text: 'SAMPLE finished' }]);
     expect(p.open.map((o) => [o.i, o.text, o.since])).toEqual([[1, 'SAMPLE older', null], [0, 'SAMPLE open', '2026-10-13']]);
+  });
+});
+
+describe('a week with more than its page holds', () => {
+  const days = strip(WEEK.map((d) => told(d, { big_pictures: [] })));
+  const quiet = strip(WEEK.map((d) => gap(d)));
+  const th = (i: number, title = `SAMPLE thread ${i}`) => ({ title, text: 'SAMPLE', days: ['2026-10-12'] });
+  const many = <T,>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
+  const line = (i: number) => `SAMPLE item ${i}: seven words and then some more`;
+  /** Open items `on` the threads named (null: on none), each a day younger than the one before, from the oldest day. */
+  const open = (on: (number | null)[]) => on.map((thread, i) => ({ text: line(i), since: WEEK[Math.min(6, Math.floor(i / 2))], thread }));
+  const t = (over: Partial<Trend>): Trend => ({ ...TREND, threads: many(4, th), built_on: [], finished: [], still_open: [], ...over });
+  const built = (n: number) => many(n, (i) => ({ text: line(i), days: ['2026-10-12', '2026-10-15'] }));
+  const bare = (n: number) => many(n, line);
+  const rows = (n: number, shown: number) => (shown < n ? shown + 1 : n); // the +N line is a line too
+
+  /** What the lanes come to in px, added up from what is shown: the page's own heights. */
+  const px = (x: Trend, f: ReturnType<typeof folded>) => {
+    const open_ = f.threads.reduce((n, g) => n + rows(g.open.length, g.shown), 0);
+    const loose = rows(f.open.length, f.shown);
+    const sections = [x.threads.length, x.built_on.length, loose, f.finished.length].filter(Boolean).length;
+    return sections * 7 + x.threads.length * (f.row + 4) + (open_ + rows(x.built_on.length, f.built) + loose + Math.ceil(f.finished.length / 3)) * f.row;
+  };
+
+  it('shows a week that fits whole, and says no +N', () => {
+    const f = folded(t({ built_on: built(2), finished: bare(3), still_open: open([null, 1, 1, 0, null, null, null]) }), quiet, false);
+    expect(f.threads.map((g) => [g.open.length, g.shown])).toEqual([[1, 1], [2, 2], [0, 0], [0, 0]]);
+    expect([f.open.length, f.shown, f.built, f.row]).toEqual([4, 4, 2, 23]);
+  });
+
+  it('keeps the oldest of a long list and folds the rest', () => {
+    const f = folded(t({ threads: many(6, th), built_on: built(3), finished: bare(7), still_open: open(Array(12).fill(null)).reverse() }), quiet, true);
+    expect(f.shown).toBeGreaterThanOrEqual(2);
+    expect(f.shown).toBeLessThanOrEqual(10);
+    expect(f.open.slice(0, f.shown).map((o) => o.since)).toEqual([...f.open].map((o) => o.since).sort().slice(0, f.shown));
+    expect(f.open).toHaveLength(12); // what is folded is still there to open
+  });
+
+  it('folds under the thread that holds many first, and leaves the short ones', () => {
+    const f = folded(t({ built_on: built(3), finished: bare(4), still_open: open([1, 1, 1, 1, 1, 1, 1, 1, 0, 2, null, null]) }), days, true);
+    expect(f.threads[1].shown).toBeLessThan(8);
+    expect([f.threads[0].shown, f.threads[2].shown, f.shown]).toEqual([1, 1, 2]);
+  });
+
+  it('never folds one item alone: +1 would take the line it saves', () => {
+    for (let n = 0; n <= 12; n++) {
+      const x = t({ threads: many(8, th), built_on: built(8), finished: bare(12), still_open: open(many(n, (i) => (i % 3 ? null : 0))) });
+      const f = folded(x, days, true);
+      for (const [all, shown] of [...f.threads.map((g) => [g.open.length, g.shown]), [f.open.length, f.shown], [x.built_on.length, f.built]])
+        expect(all - shown, `${n}: ${shown} of ${all}`).not.toBe(1);
+    }
+  });
+
+  it('folds what was built on before the two oldest of a list', () => {
+    const threads = many(8, (i) => th(i, i < 2 ? 'SAMPLE night gate: the flaky walk found, fixed and logged' : undefined));
+    const f = folded(t({ threads, built_on: built(8), finished: bare(12), still_open: open(Array(12).fill(null)) }), quiet, false);
+    expect(f.shown).toBe(2);
+    expect(f.built).toBeLessThan(8);
+  });
+
+  it('is one screen at the most a trend can hold, wherever its items stand', () => {
+    const at = WEEK[3];
+    const fin: Record<string, Trend['finished']> = {
+      listed: bare(12),
+      ticks: many(12, (i) => ({ text: line(i), day: at, thread: i % 8 })),
+    };
+    const on: Record<string, (number | null)[]> = {
+      'on none': Array(12).fill(null),
+      'on one thread': Array(12).fill(3),
+      'one a thread, the rest on none': many(12, (i) => (i < 8 ? i : null)),
+      'spread': many(12, (i) => i % 8),
+    };
+    for (const [a, finished] of Object.entries(fin))
+      for (const [b, places] of Object.entries(on)) {
+        const x = t({ threads: many(8, th), built_on: built(8), finished, still_open: open(places) });
+        const f = folded(x, days, true);
+        expect(px(x, f), `finished ${a}, open ${b}`).toBeLessThanOrEqual(LANES_PX);
+      }
+  });
+
+  it('gives a title of two lines its room', () => {
+    const long = 'SAMPLE night gate: the flaky walk found, fixed and logged, then watched';
+    const x = (title?: string) => t({ threads: many(8, (i) => th(i, title)), built_on: built(3), still_open: open(Array(12).fill(null)) });
+    expect(folded(x(long), quiet, false).shown).toBeLessThan(folded(x(), quiet, false).shown);
   });
 });
 

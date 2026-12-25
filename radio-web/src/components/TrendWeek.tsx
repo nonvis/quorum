@@ -1,8 +1,8 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { href } from '@/lib/route';
 import { OUTPUT_LABEL, OUTPUT_ORDER } from '@/lib/story';
-import { dayLabel, daysText, lineOf, openLane, placed, threadLane, type OpenItem, type StripDay, type Tick } from '@/lib/trend';
+import { dayLabel, daysText, folded, lineOf, openLane, threadLane, type OpenItem, type StripDay, type Tick } from '@/lib/trend';
 import type { Trend } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -127,24 +127,49 @@ export interface Opened {
 
 /**
  * The week's lanes: each thread with a tick where one of its items finished and its open items under it, what was built
- * on an earlier decision, then what is still open and what finished with no thread to stand on.
+ * on an earlier decision, then what is still open and what finished with no thread to stand on. A list longer than the
+ * page holds ends in a "+N more open" that opens the rest in place.
  */
-export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDay[]; opened: Opened; marks: TermMarks }) {
+export function TrendLanes({ t, week, stale, opened, marks }: { t: Trend; week: StripDay[]; stale: boolean; opened: Opened; marks: TermMarks }) {
   const days = week.map((d) => d.day);
   const n = days.length;
-  const p = placed(t, days);
-  // A full week's lines draw closer together, so that it is one screen too.
-  const lines = t.threads.length + t.built_on.length + t.still_open.length + Math.ceil(p.finished.length / 3);
-  const row = lines > 18 ? 20 : 23;
+  const p = folded(t, week, stale);
+  const row = p.row;
+  const [whole, setWhole] = useState<string[]>([]); // the lists a +N has opened
+  /** A list's lines as shown, then its +N when some are folded. */
+  const list = <T,>(key: string, all: readonly T[], shown: number, what: string, line: (x: T, k: number) => React.ReactNode, name: (first: boolean) => React.ReactNode, under = false) => {
+    const open = whole.includes(key);
+    return (
+      <Fragment key={key}>
+        {(open ? all : all.slice(0, shown)).map(line)}
+        {shown < all.length && (
+          <More
+            id={key}
+            text={shown > 0 ? `more ${what}` : what}
+            count={all.length - shown}
+            open={open}
+            onToggle={() => setWhole((w) => (w.includes(key) ? w.filter((x) => x !== key) : [...w, key]))}
+            under={under}
+            height={under ? row : undefined}
+          >
+            {name(shown === 0 && !open)}
+          </More>
+        )}
+      </Fragment>
+    );
+  };
+  const openName = (name: string) => (first: boolean) => (
+    <Name first={first} className="text-warn">
+      {name}
+    </Name>
+  );
   const openRow = (x: OpenItem, name: string, first: boolean, under = false) => {
     const key = `open-${x.i}`;
     const open = opened.key === key;
     const l = openLane(x.since, days, t.window.from);
     return (
       <Row key={key} id={key} label={`${x.text} (${l.hover})`} open={open} onToggle={opened.toggle} height={under ? row : undefined}>
-        <Name first={first} className="text-warn">
-          {name}
-        </Name>
+        {openName(name)(first)}
         <Text open={open} className={cn('text-[12.5px]', under && 'pl-3')}>
           <Line text={x.text} open={open} marks={marks} under={l.hover} />
         </Text>
@@ -189,7 +214,7 @@ export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDa
                     </div>
                   </div>
                 )}
-                {p.threads[i].open.map((o, k) => openRow(o, 'Open', k === 0, true))}
+                {list(`more-${i}`, p.threads[i].open, p.threads[i].shown, 'open', (o, k) => openRow(o, 'Open', k === 0, true), openName('Open'), true)}
               </Fragment>
             );
           })}
@@ -197,7 +222,7 @@ export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDa
       )}
       {t.built_on.length > 0 && (
         <Section row={row}>
-          {t.built_on.map((x, i) => {
+          {list('more-built', t.built_on, p.built, 'built on', (x, i) => {
             const key = `built-${i}`;
             const open = opened.key === key;
             return (
@@ -209,10 +234,12 @@ export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDa
                 <LinkMarks l={threadLane(x.days, days)} n={n} />
               </Row>
             );
-          })}
+          }, (first) => <Name first={first}>Built on</Name>)}
         </Section>
       )}
-      {p.open.length > 0 && <Section row={row}>{p.open.map((o, k) => openRow(o, 'Still open', k === 0))}</Section>}
+      {p.open.length > 0 && (
+        <Section row={row}>{list('more-open', p.open, p.shown, 'open', (o, k) => openRow(o, 'Still open', k === 0), openName('Still open'))}</Section>
+      )}
       {p.finished.length > 0 && (
         <Section row={row} className="bg-card">
           <div className={cn(GRID, 'relative')}>
@@ -282,6 +309,40 @@ function Row({
         className={cn('absolute inset-y-0 rounded-md transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', bare ? '-inset-x-1.5' : 'inset-x-2')}
       />
       {children}
+    </div>
+  );
+}
+
+/** What a list folds: "+4 more open", drawn as Story draws a route's folded stops; a click opens the rest in place, a second folds them again. */
+function More({
+  id, text, count, open, onToggle, under, height, children,
+}: {
+  id: string;
+  text: string;
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+  under: boolean;
+  height?: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <div data-more={id} className={cn('relative items-start', GRID)} style={height ? ({ '--row': `${height}px` } as React.CSSProperties) : undefined}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={open ? 'Show less' : `+${count} ${text}`}
+        onClick={onToggle}
+        className="absolute inset-x-2 inset-y-0 rounded-md transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      />
+      {children}
+      <span className={cn('pointer-events-none relative text-[11.5px] leading-[var(--row)] text-muted-fg', under && 'pl-3')}>
+        {open ? 'Show less' : (
+          <>
+            <span className="rounded-full bg-muted px-1.5 py-px font-medium">+{count}</span> {text}
+          </>
+        )}
+      </span>
     </div>
   );
 }

@@ -26,7 +26,9 @@
 //   (p) a day's column opens Story on that day, and Story's tab is today again
 //   (q) a finished item is a tick on its thread's lane on its day and an open item is under its thread; the same week
 //       kept without those fields, as it was before them, has every item in its own list, on one screen
-// (j) to (q) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+//   (r) the most a told week can hold (eight threads, eight built-on, twelve finished, twelve open) is one screen too, with
+//       those fields and without: the oldest open items show, a "+N more open" says how many do not, and opens them in place
+// (j) to (r) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -53,7 +55,7 @@ const TREND_WORDS = 250;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -232,7 +234,9 @@ function lib() {
       const on = [...document.querySelectorAll('[data-row]')].find((r) => y > r.getBoundingClientRect().top && y < r.getBoundingClientRect().bottom);
       return { i: Number(e.dataset.tick), day: (cols.find((d) => x > d.box.left && x < d.box.right) || {}).day || 'no day', line: on ? on.dataset.row : 'no line', shown: shown(e) };
     });
-    return { cols, lines, ticks };
+    // What a list folds: its +N, and the thread line it stands under.
+    const more = [...document.querySelectorAll('[data-more]')].map((e) => ({ id: e.dataset.more, text: (e.innerText || '').replace(/\s+/g, ' ').trim(), n: Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), shown: shown(e.querySelector('button')), bottom: e.getBoundingClientRect().bottom }));
+    return { cols, lines, ticks, more };
   };
   return { rows, leaves, shown, px, media, byHead, buttons, words, week };
 }
@@ -852,6 +856,59 @@ async function main() {
         } finally {
           writeFileSync(info.trend.file, kept);
         }
+      });
+
+      await check('r', theme, async () => {
+        const kept = readFileSync(info.trend.file);
+        const fill = (l, n) => Array.from({ length: n }, (_, i) => l[i % l.length]);
+        const read = [];
+        try {
+          for (const fields of [true, false]) {
+            const o = JSON.parse(kept);
+            const t = o.trend;
+            [t.threads, t.built_on, t.finished, t.still_open] = [fill(t.threads, 8), fill(t.built_on, 8), fill(t.finished, 12), fill(t.still_open, 12)]; // trend.py's clean() keeps no more
+            if (!fields) [t.finished, t.still_open] = [t.finished.map((x) => x.text), t.still_open.map((x) => ({ text: x.text, since: x.since }))];
+            writeFileSync(info.trend.file, JSON.stringify(o));
+            await trend('the largest week');
+            const a = await evalPage((L) => ({ ...L.week(), doc: document.documentElement.scrollHeight, words: L.words(), h: innerHeight, media: L.media() }));
+            await shot(theme + '-largest-' + (fields ? 'placed' : 'listed'));
+            const count = (w, k) => w.lines.filter((l) => l.id.startsWith(k + '-')).length;
+            const folds = (k) => a.more.filter((m) => (k === 'built') === (m.id === 'more-built')).reduce((n, m) => n + m.n, 0);
+            const wrong = [];
+            if (a.doc > a.h) wrong.push('the document is ' + a.doc + ' px, TALLER than the window');
+            const hidden = [...a.lines, ...a.more].filter((x) => !x.shown || x.bottom > a.h).length;
+            if (hidden) wrong.push(hidden + ' lines NOT shown');
+            if (count(a, 'thread') !== 8 || count(a, 'finished') + a.ticks.length !== 12) wrong.push('ONLY ' + count(a, 'thread') + ' threads and ' + (count(a, 'finished') + a.ticks.length) + ' finished');
+            if (count(a, 'open') + folds('open') !== 12) wrong.push(count(a, 'open') + ' open and +' + folds('open') + ' are NOT 12');
+            if (count(a, 'built') + folds('built') !== 8) wrong.push(count(a, 'built') + ' built-on and +' + folds('built') + ' are NOT 8');
+            if (!a.more.some((m) => /^((Still )?open )?\+\d+ (more )?open$/i.test(m.text))) wrong.push('no +N open');
+            // The oldest first: under each thread, and among those of none, nothing folded is older than what shows.
+            const older = (i) => t.still_open[i].since || '';
+            t.still_open.forEach((x, i) => {
+              if (a.lines.some((l) => l.id === 'open-' + i)) return;
+              const later = t.still_open.findIndex((y, k) => (y.thread ?? null) === (x.thread ?? null) && older(k) > older(i) && a.lines.some((l) => l.id === 'open-' + k));
+              if (later >= 0) wrong.push('open ' + (i + 1) + ' is folded and the younger ' + (later + 1) + ' shows');
+            });
+            // Each +N opens its rest in place.
+            await evalPage(() => [...document.querySelectorAll('[data-more] > button')].forEach((e) => e.click()));
+            await settle((L) => L.week().lines.length);
+            const b = await evalPage((L) => L.week());
+            if (count(b, 'open') !== 12 || count(b, 'built') !== 8) wrong.push('opened, ONLY ' + count(b, 'open') + ' open and ' + count(b, 'built') + ' built-on');
+            t.still_open.forEach((x, i) => {
+              const over = b.lines.slice(0, b.lines.findIndex((l) => l.id === 'open-' + i)).map((l) => l.id).filter((l) => /^(thread|built)-/.test(l)).pop();
+              const want = x.thread === null || x.thread === undefined ? 'built-7' : 'thread-' + x.thread;
+              if (over !== want) wrong.push('open ' + (i + 1) + ' opened under ' + over + ', not ' + want);
+            });
+            read.push({ wrong, media: a.media, text: (fields ? 'with' : 'without') + ' the fields ' + a.doc + ' px of ' + a.h + ', ' + count(a, 'open') + ' open shown and +' + folds('open') + ', ' + count(a, 'built') + ' built-on and +' + folds('built') + ', ' + a.words + ' words' });
+          }
+        } finally {
+          writeFileSync(info.trend.file, kept);
+        }
+        const wrong = read.flatMap((r) => r.wrong);
+        return {
+          ok: read.length === 2 && wrong.length === 0, media: read[0].media,
+          text: 'the largest week: ' + read.map((r) => r.text).join('; ') + '; ' + (wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the oldest show, and each +N opens the rest in place'),
+        };
       });
 
       await check('h', theme, async () => {

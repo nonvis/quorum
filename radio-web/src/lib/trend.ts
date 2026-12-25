@@ -160,6 +160,87 @@ export function placed(t: Trend, week: readonly string[]): { threads: { ticks: T
 /** An item's one line before a click, cut at a word. */
 export const lineOf = (text: string) => cut(text, 42);
 
+// ── a week with more than its page holds ──────────────────────────────────────────────────────────────
+
+/** The room under the strip on a 1440×900 page, in px, and the words such a page may say before a click. */
+export const LANES_PX = 534;
+const PAGE_WORDS = 250;
+/** What the page says beside its days and lanes: the tabs, four projects, the press, the told line, the strip's labels; and the badge that a story changed, with the press's "again". */
+const FRAME_WORDS = 56;
+const STALE_WORDS = 5;
+/** The oldest of a list that stay while anything else can fold. */
+const KEEP = 2;
+/** About how much of a thread's title one line holds. */
+const TITLE_CHARS = 46;
+
+const wordsOf = (s: string) => s.split(/\s+/).filter(Boolean).length;
+/** The lines a list takes with `shown` of its `all`: what is folded is one line more, its +N. */
+const linesOf = (all: number, shown: number) => (shown < all ? shown + 1 : all);
+
+export interface Folded {
+  /** The height of a line; a thread's is 4 px more. */
+  row: number;
+  /** Each thread's ticks and its open items, the oldest first, of which `shown` are lines of their own. */
+  threads: { ticks: Tick[]; open: OpenItem[]; shown: number }[];
+  open: OpenItem[];
+  shown: number;
+  finished: Item[];
+  /** How many of the built-on items are lines of their own. */
+  built: number;
+}
+
+/**
+ * The told week as its page holds it: one screen, and few enough words. When it has more, the longest list of open
+ * items gives first, its youngest folding into one "+N more open" (as a long route folds into +N on Story), then the next
+ * longest, down to the two oldest of each. A page still too tall folds what was built on, and those two last of all.
+ */
+export function folded(t: Trend, week: readonly StripDay[], stale: boolean): Folded {
+  const p = placed(t, week.map((d) => d.day));
+  const lists = [...p.threads.map((x) => x.open), p.open];
+  const shown = lists.map((l) => l.length);
+  let built = t.built_on.length;
+  const loose = lists.length - 1;
+  const finishedLines = Math.ceil(p.finished.length / 3);
+  const titles = t.threads.reduce((n, x) => n + Math.max(1, Math.ceil(x.title.length / TITLE_CHARS)), 0);
+
+  const lines = () => linesOf(t.built_on.length, built) + lists.reduce((n, l, k) => n + linesOf(l.length, shown[k]), 0) + finishedLines;
+  const px = (row: number) => {
+    const sections = [t.threads, t.built_on, p.open, p.finished].filter((l) => l.length > 0).length;
+    return sections * 7 + t.threads.length * (row + 4) + (titles - t.threads.length) * 18 + lines() * row;
+  };
+  const said = (l: readonly { text: string }[], n: number, each: number) => l.slice(0, n).reduce((w, x) => w + wordsOf(lineOf(x.text)) + each, n < l.length ? 3 : 0);
+  const words = () =>
+    FRAME_WORDS + (stale ? STALE_WORDS : 0) +
+    week.reduce((w, d) => w + wordsOf(d.label) + (d.today ? 1 : 0) + (d.gap ? 0 : 1 + (d.you ? 1 : 0) + (d.claude ? 1 : 0) + d.kinds.length), 0) +
+    t.threads.reduce((w, x) => w + wordsOf(x.title), 1) +
+    (t.built_on.length ? 2 : 0) + said(t.built_on, built, 0) +
+    lists.reduce((w, l, k) => w + (l.length ? (k === loose ? 2 : 1) : 0) + said(l, shown[k], 1), 0) +
+    (p.finished.length ? 1 : 0) + said(p.finished, p.finished.length, 0);
+
+  /** One line less: the first fold takes two items, since +1 would take the line it saves. */
+  const less = (all: number, n: number) => (n === all ? all - 2 : n - 1);
+  for (;;) {
+    const tall = px(20) > LANES_PX;
+    if (!tall && words() <= PAGE_WORDS) break;
+    /** The longest list that can give one line and still show `least`. */
+    const longest = (least: number) =>
+      lists.reduce((most, l, k) => (less(l.length, shown[k]) >= least && (most < 0 || shown[k] >= shown[most]) ? k : most), -1);
+    let k = longest(KEEP);
+    if (k < 0 && tall) {
+      if (less(t.built_on.length, built) >= 0) {
+        built = less(t.built_on.length, built);
+        continue;
+      }
+      k = longest(0);
+    }
+    if (k < 0) break;
+    shown[k] = less(lists[k].length, shown[k]);
+  }
+  // A full week's lines draw closer together, so that it is one screen too.
+  const row = t.threads.length + lines() > 18 || px(23) > LANES_PX ? 20 : 23;
+  return { row, threads: p.threads.map((x, k) => ({ ...x, shown: shown[k] })), open: p.open, shown: shown[loose], finished: p.finished, built };
+}
+
 /** What a press cost: "one call · $0.02", or "kept from before · $0.00" when no story had changed. */
 export function tellCost(r: Pick<TrendView, 'cost_usd' | 'cached'>): string {
   return r.cached ? 'kept from before · $0.00 — no story changed since' : `one call · ${usd(r.cost_usd)}`;
