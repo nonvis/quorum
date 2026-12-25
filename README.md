@@ -396,14 +396,15 @@ model. It is never a login item and never restarts itself.
   tab's link landing on Story, the Terms dialog, no console error. One of Story's ten checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, all inside the
-  window, with no sideways scroll; only the document may be taller than the window there. Eight more hold Trend's
+  window, with no sideways scroll; only the document may be taller than the window there. Nine more hold Trend's
   page, on the week around that day (`story_sample.py` keeps three more days, leaves two gaps and has the week told by
   the scripted model: four threads, two built-on, three finished, seven still open): one screen with every title whole
   and every mark on its day, at most 250 words before a click, each thread opened inside the window, the week with no
   trend told and nothing asked of a model, the 1152 px window with no sideways scroll, and a day's column opening Story
   on that day; a seventh, that a finished item's tick and an open item land on the day and the thread they name, and
   that the week kept without them still draws; an eighth, that the most a told week can hold is one screen too, with the
-  oldest open items shown and each `+N` opening the rest. Each check
+  oldest open items shown and each `+N` opening the rest; a ninth, that with no key the press is off and one line says
+  why, a week told or not. Each check
   prints its own `OK` or `RED` line with its reading, and the media state where it read the page; the
   verdict line is `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store,
   no key and not `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends

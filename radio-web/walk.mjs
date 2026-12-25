@@ -28,7 +28,9 @@
 //       kept without those fields, as it was before them, has every item in its own list, on one screen
 //   (r) the most a told week can hold (eight threads, eight built-on, twelve finished, twelve open) is one screen too, with
 //       those fields and without: the oldest open items show, a "+N more open" says how many do not, and opens them in place
-// (j) to (r) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+//   (s) with no key on file, a week told and none told: the press is off and one line says why, on one screen still and in
+//       at most 250 words
+// (j) to (s) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -55,7 +57,7 @@ const TREND_WORDS = 250;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -909,6 +911,43 @@ async function main() {
           ok: read.length === 2 && wrong.length === 0, media: read[0].media,
           text: 'the largest week: ' + read.map((r) => r.text).join('; ') + '; ' + (wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the oldest show, and each +N opens the rest in place'),
         };
+      });
+
+      await check('s', theme, async () => {
+        const NEEDS = 'Telling the week needs your key: add it on Agent.';
+        const kept = readFileSync(info.trend.file);
+        // The server runs the fake model, so its health is answered in the page as a server with no key answers it.
+        const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', {
+          source: 'const get = window.fetch; window.fetch = async (u, o) => { const r = await get(u, o); if (!String(u).endsWith("/api/health")) return r;' +
+            ' const h = await r.json(); return new Response(JSON.stringify({ ...h, fake: false, agent: { ...h.agent, present: false } }), { status: r.status }); };',
+        });
+        const read = [];
+        try {
+          for (const told_ of [true, false]) {
+            if (!told_) rmSync(info.trend.file);
+            await trend('the week with no key');
+            await waitFor((L) => L.leaves('no key').length > 0, null, 'the page to hear there is no key');
+            const r = await evalPage((L, needs) => {
+              const says = [...document.querySelectorAll('p')].filter((e) => (e.innerText || '').replace(/\s+/g, ' ').trim() === needs);
+              const press = L.buttons(/^Tell the week/);
+              return {
+                says: says.length, shown: says.every(L.shown), link: says.every((e) => !!e.querySelector('a[href="#/agent"]')), off: press.length === 1 && press[0].disabled,
+                lanes: L.week().lines.length, doc: document.documentElement.scrollHeight, h: innerHeight, words: L.words(), media: L.media(),
+              };
+            }, NEEDS);
+            await shot(theme + '-no-key-' + (told_ ? 'told' : 'untold'));
+            read.push({
+              ...r, ok: r.says === 1 && r.shown && r.link && r.off && r.lanes > 0 === told_ && r.doc <= r.h && r.words <= TREND_WORDS,
+              text: (told_ ? 'a week told: ' : 'none told: ') + (r.off ? 'the press is off' : 'THE PRESS IS NOT OFF') + ', ' +
+                (r.says === 1 && r.shown && r.link ? 'the line says why' : 'THE LINE SAYING WHY SHOWS ' + (r.shown ? r.says : 0) + ' TIMES') + ', the document is ' + r.doc + ' px' +
+                (r.doc <= r.h ? '' : ', TALLER than the window') + ', ' + r.words + ' words',
+            });
+          }
+        } finally {
+          await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+          writeFileSync(info.trend.file, kept);
+        }
+        return { ok: read.length === 2 && read.every((r) => r.ok), media: read[0].media, text: 'with no key, ' + read.map((r) => r.text).join('; ') };
       });
 
       await check('h', theme, async () => {

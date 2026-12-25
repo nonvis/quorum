@@ -175,6 +175,8 @@ const PAGE_WORDS = 250;
 /** What the page says beside its days and lanes: the tabs, four projects, the press, the told line, the strip's labels; and the badge that a story changed, with the press's "again". */
 const FRAME_WORDS = 56;
 const STALE_WORDS = 5;
+/** The line that says telling the week needs a key. */
+const KEY_WORDS = 10;
 /** The oldest of a list that stay while anything else can fold. */
 const KEEP = 2;
 /** About how much of a thread's title one line holds. */
@@ -201,7 +203,7 @@ export interface Folded {
  * items gives first, its youngest folding into one "+N more open" (as a long route folds into +N on Story), then the next
  * longest, down to the two oldest of each. A page still too tall folds what was built on, and those two last of all.
  */
-export function folded(t: Trend, week: readonly StripDay[], stale: boolean): Folded {
+export function folded(t: Trend, week: readonly StripDay[], stale: boolean, noKey = false): Folded {
   const p = placed(t, week.map((d) => d.day));
   const lists = [...p.threads.map((x) => x.open), p.open];
   const shown = lists.map((l) => l.length);
@@ -217,7 +219,7 @@ export function folded(t: Trend, week: readonly StripDay[], stale: boolean): Fol
   };
   const said = (l: readonly { text: string }[], n: number, each: number) => l.slice(0, n).reduce((w, x) => w + wordsOf(lineOf(x.text)) + each, n < l.length ? 3 : 0);
   const words = () =>
-    FRAME_WORDS + (stale ? STALE_WORDS : 0) +
+    FRAME_WORDS + (stale ? STALE_WORDS : 0) + (noKey ? KEY_WORDS : 0) +
     week.reduce((w, d) => w + wordsOf(d.label) + (d.today ? 1 : 0) + (d.gap ? 0 : 1 + (d.you ? 1 : 0) + (d.claude ? 1 : 0) + d.kinds.length), 0) +
     t.threads.reduce((w, x) => w + wordsOf(x.title), 1) +
     (t.built_on.length ? 2 : 0) + said(t.built_on, built, 0) +

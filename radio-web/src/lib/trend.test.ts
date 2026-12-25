@@ -253,6 +253,14 @@ describe('a week with more than its page holds', () => {
       }
   });
 
+  it('leaves room for the line that asks for a key', () => {
+    // A week that says just under 250 words folds once the page also says that telling it needs a key.
+    const x = (n: number) => t({ built_on: built(3), finished: bare(5), still_open: open(Array(n).fill(null)) });
+    const n = Array.from({ length: 12 }, (_, i) => i + 1).filter((k) => folded(x(k), quiet, true).shown === k).pop()!;
+    expect(n).toBeLessThan(12);
+    expect(folded(x(n), quiet, true, true).shown).toBeLessThan(n);
+  });
+
   it('gives a title of two lines its room', () => {
     const long = 'SAMPLE night gate: the flaky walk found, fixed and logged, then watched';
     const x = (title?: string) => t({ threads: many(8, (i) => th(i, title)), built_on: built(3), still_open: open(Array(12).fill(null)) });
