@@ -225,13 +225,13 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertTrue(o["ok"])
         self.assertTrue(o["fake"])
-        self.assertEqual(o["agent"], {"present": True, "stopped": None})
+        self.assertEqual((o["agent"], o["stopped"]), ({"present": True}, None))
         self.assertNotIn('claude', o)          # health has no claude check (#131)
 
     def test_health_carries_no_voice(self):
         """#143: the voice install went with the recap; health says nothing of it."""
         o = self.j("GET", "/api/health")[1]
-        self.assertEqual(set(o), {"ok", "fake", "agent", "vault", "store", "running"})
+        self.assertEqual(set(o), {"ok", "fake", "agent", "stopped", "vault", "store", "running"})
 
     def test_the_built_app_is_served_with_a_spa_fallback(self):
         s, h, b = self.req("GET", "/")
@@ -458,7 +458,7 @@ class WebCase(unittest.TestCase):
             s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
             self.assertEqual((s, set(o), o["status"]), (200, {"error", "status"}, 402))
             self.assertIn("nothing was sent", o["error"])
-            self.assertEqual(self.j("GET", "/api/health")[1]["agent"]["stopped"],
+            self.assertEqual(self.j("GET", "/api/health")[1]["stopped"],
                              {"why": "cap", "at": "2026-10-17T05:00:00Z", "until": "2026-11-01"})
         finally:
             self.app.fake = True
@@ -520,8 +520,8 @@ class WebCase(unittest.TestCase):
             self.assertEqual(ev[-1], {"event": "exit", "code": 1})
             h = self.j("GET", "/api/health")[1]
             self.assertFalse(h["fake"])                     # the page as the real door makes it
-            self.assertEqual((h["agent"]["present"], h["agent"]["stopped"]["why"]), (True, "key"))
-            self.assertEqual(self.j("GET", "/api/agent")[1]["stopped"], h["agent"]["stopped"])
+            self.assertEqual((h["agent"]["present"], h["stopped"]["why"]), (True, "key"))
+            self.assertEqual(self.j("GET", "/api/agent")[1]["stopped"], h["stopped"])
             self.assertEqual(self.j("POST", "/api/agent/check", {}), (200, {"error": words, "status": 502}))
             self.j("POST", "/api/terms", {"project": "sampleapp", "term": "SampleApp/57"})
             self.assertEqual(self.j("POST", "/api/terms/explain", {"project": "sampleapp", "term": "SampleApp/57"}),

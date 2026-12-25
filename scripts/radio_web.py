@@ -421,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if parts == ["health"] and m == "GET":
             return self._send(200, {"ok": True, "fake": a.fake and not model_api.fake_api(),   # the page as the real door makes it
-                                    "agent": {"present": model_api.key_status()["present"], "stopped": model_api.stopped(a.now())},
+                                    "agent": {"present": model_api.key_status()["present"]}, "stopped": model_api.stopped(a.now()),
                                     "vault": str(a.vault), "store": str(a.store_root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})
         if parts[:1] == ["projects"]:
