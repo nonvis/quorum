@@ -353,7 +353,9 @@ class TellCase(Base):
         self.assertNotIn("unreadable", self.fx.view())
         f = story.day_files(story.stories_dir(self.fx.store_root), DAYS[-1])[0]
         f.write_text("{ half")
-        self.assertEqual(self.fx.view()["unreadable"], {"trend": None, "stories": [str(f)]})
+        broken = {"trend": None, "stories": [str(f)]}
+        self.assertEqual(self.fx.view()["unreadable"], broken)
+        self.assertEqual([self.fx.tell(Recorder())["unreadable"], self.fx.tell(must_not_send)["unreadable"]], [broken] * 2)     # a press says it too
 
     def test_the_fake_answers_at_zero_with_no_key(self):
         self.fx.a_week()

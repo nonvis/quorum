@@ -9,10 +9,11 @@
 //   (healthy)    the control: three sessions told by three calls, and no line over the tabs
 //   (no-key)     no key file: nothing is sent, and each tab says to add one on Agent
 //   (refused)    the API answers 401: asked once, not once a session; said by every press, and on every tab until there is a new
-//                key, a reload included
+//                key, a reload and a day opened from Trend's week included
 //   (cap)        the month's cap is reached: refused before a request leaves, with the day it starts over
 //   (ledger)     the month's spend cut short on disk: no $0, so nothing leaves; said on every tab before any press, and kept
-//   (overloaded) 529 on the second of the three sessions: the other two are told, and the next Refresh asks for that one alone
+//   (overloaded) 529 on the second of the three sessions: the other two are told, and the next Refresh asks for that one alone;
+//                a week told before stays as it was, in the store and on the page (so in the four below)
 //   (timeout)    the same with no answer in time
 //   (not-json)   the second's answer is not JSON      } paid once, not kept, and asked for again:
 //   (cut)        the second's answer is cut off       } never read as an empty answer
@@ -20,7 +21,8 @@
 //   (offline)    no network: nothing arrives, nothing is lost
 //   (stopped)    the studio's own server stops while the second is told: the open page, the other tabs, its return, the next Refresh
 //   (terms)      the list of terms cut short on disk: the dialog says so, and the next add keeps it beside the new one
-//   (broken)     a kept story, an earlier day's and the told week cut short on disk: said, and never written over
+//   (broken)     a kept story, an earlier day's and the told week cut short on disk: said on Story and on Trend until each is told
+//                again, and never written over
 // Each check prints its own OK or RED line with its reading. The verdict line is FAULTS GREEN or FAULTS RED and the exit
 // code says the same. A host that cannot walk: one line saying so, exit 0. No real store, no real key, no model.
 // A console error is one the page makes: an exception or a console.error. Chrome's own "Failed to load resource" line for
@@ -328,7 +330,10 @@ async function main() {
     const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!(await post('/api/terms', { project: info.project, term: 'SampleApp/24' })).ok) throw new Error('the SAMPLE term was not added');
     for (const k of ['store', 'config']) cpSync(info[k], join(pristine, k), { recursive: true, preserveTimestamps: true });
-    rmSync(join(pristine, 'store', 'trends'), { recursive: true }); // the SAMPLE week is told: a state starts before that, so Tell the week has a call to make
+    // The SAMPLE week is told. A state starts before that, so Tell the week has a call to make; the ones that tell a session
+    // put it back, for a week told before whose stories have changed.
+    const toldBefore = readFileSync(info.trend.file, 'utf8');
+    rmSync(join(pristine, 'store', 'trends'), { recursive: true });
 
     const profile = join(scratch, 'chrome');
     const flags = [
@@ -575,14 +580,29 @@ async function main() {
         await h.says('Terms', s.words);
         await shot(name + '-terms');
         h.ok(JSON.stringify(JSON.parse(read(terms)).terms[0].explanation) === JSON.stringify(JSON.parse(listed).terms[0].explanation), 'no explanation kept', 'THE FAILED ANSWER WAS KEPT AS THE EXPLANATION');
+        const week = s.told.length ? toldBefore : null;
+        if (week) {
+          mkdirSync(dirname(trend), { recursive: true });
+          writeFileSync(trend, week);
+        }
         await load('#/trend');
         if (s.line) await h.says('Trend on opening', s.line);
         await tell();
         await h.says('Trend', s.words);
         await shot(name + '-trend');
-        h.ok(read(trend) === null, 'no week kept', 'A WEEK WAS KEPT');
+        if (week) {
+          const shown = await text();
+          h.ok(read(trend) === week, 'the week told before is byte for byte as it was', 'THE WEEK TOLD BEFORE CHANGED');
+          h.ok(JSON.parse(week).trend.threads.every((t) => shown.includes(t.title)), 'and still on the page', 'THE WEEK TOLD BEFORE LEFT THE PAGE');
+        } else h.ok(read(trend) === null, 'no week kept', 'A WEEK WAS KEPT');
         if (s.cut) h.ok(read(spend) === ledger, 'the ledger is still as it was', 'THE LEDGER WAS WRITTEN OVER');
         else h.ok(paid() === before + 2 * s.paid, 'each paid ' + (s.paid ? 'once' : 'nothing'), 'TERMS AND TREND PAID ' + (paid() - before));
+        if (name === 'refused') {
+          await evalPage((d) => document.querySelector('a[data-day="' + d + '"]')?.click(), info.earlier);
+          await waitFor((n) => document.querySelector('h1').innerText === 'Story' && document.querySelectorAll('button[aria-expanded]').length === n, info.earlier_rows, "Story to open on the day pressed in Trend's week");
+          h.ok(/as its stories were kept/.test(await text()), "a day of Trend's week opens Story on that day");
+          await h.says('there it', s.line);
+        }
         await load('#/agent');
         if (s.line) await h.says('Agent', s.line);
         if (name === 'refused') await h.says('Agent', /Anthropic refused this key .* Press Change key and paste a new one\./);
@@ -696,9 +716,13 @@ async function main() {
       await h.says('the earlier day', /A story kept on this day cannot be read, so the day may be missing work\..* a Claude Code session can look at what is in /);
       await shot('broken-earlier');
       await load('#/trend');
-      const says = /cannot be read/.test(await text());
-      h.ok(true, says ? 'Trend says it too' : 'Trend does not say it yet (its view is not wired to unreadable)');
+      const [gone, two] = [/The week told last cannot be read: its file is broken\. Tell the week tells it again \(one call\); the broken file is kept beside it\./, /2 kept stories of these days cannot be read, so a day may be missing work\./];
+      await h.says('Trend', gone);
+      await h.says('and', two);
+      await shot('broken-trend');
       await tell();
+      h.ok(!gone.test(await text()), 'told again, the week is no longer said to be broken', 'TREND STILL SAYS THE WEEK IS BROKEN');
+      await h.says('of the stories it', two);
       h.ok(read(trend + '.unreadable') === week && JSON.parse(read(trend)).trend.overview.startsWith('SAMPLE'), 'the week is told again and the broken file kept beside it', 'THE BROKEN WEEK WAS WRITTEN OVER');
       await load('');
       await refresh();
