@@ -155,7 +155,7 @@ class Recording:
         b = json.loads(body)
         self.prompts.append(b["messages"][0]["content"])
         r = self.replies.pop(0) if len(self.replies) > 1 else (self.replies[0] if self.replies else {})
-        full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": []}
+        full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": [], "headline": "", "route": []}
         full.update(r)
         return 200, {}, json.dumps({"model": b["model"], "content": [{"type": "text", "text": json.dumps(full)}],
                                     "stop_reason": "end_turn",
@@ -1558,6 +1558,112 @@ class NoteFactsCase(Base):
         self.assertNotIn("before today", rec.prompts[0])
 
 
+class BrokenCase(Base):
+    """What a failed check, an answer of the wrong shape and a story file that cannot be read leave behind."""
+
+    def path(self, t):
+        return self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
+
+    def test_an_answer_of_another_shape_leaves_the_part_to_be_told(self):
+        # It read as an empty answer: the check moved past the new part, said "done", and no later check sent it again.
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        kept = self.path(t).read_bytes()
+        t.prompt("SAMPLE-NEW-PART: and now the second gate", ts(3))
+
+        def shaped(text):
+            return lambda m, u, h, body, w: (200, {}, json.dumps({"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}).encode())
+        for text in ('{"answer": "SAMPLE"}', '{"big_picture": {"text": "x"}, "now": "", "new_decisions": {}, "output_lines": [], "open": [], '
+                     '"headline": "", "route": []}', "SAMPLE: not JSON"):
+            r = self.fx.refresh("sampleapp", shaped(text))
+            self.assertEqual((len(r["errors"]), r["sessions"]), (1, []), text)
+            self.assertEqual(self.path(t).read_bytes(), kept, text)
+        rec = Recording({"big_picture": "SAMPLE told on"})
+        self.assertEqual(self.fx.refresh("sampleapp", rec)["errors"], [])
+        self.assertIn("SAMPLE-NEW-PART", rec.prompts[0])
+
+    def three(self):
+        """Three of today's sessions with something new; answers what each request gets, and counts them."""
+        ids = ["5e55100%d-aaaa-bbbb-cccc-000000000001" % n for n in (1, 2, 3)]
+        for n, sid in enumerate(ids):
+            self.fx.session(self.fx.repo, sid).prompt("SAMPLE-PART-%d" % n, ts(1 + n))
+        asked = []
+
+        def answers(status):
+            def t(method, url, headers, body, timeout):
+                asked.append(url)
+                return status, {"retry-after": "0"}, b"{}"
+            return t
+        return answers, asked
+
+    def test_a_refresh_stops_at_the_first_refused_key(self):
+        # It asked once for every session with something new, and was refused every time.
+        answers, asked = self.three()
+        r = self.fx.refresh("sampleapp", answers(401))
+        self.assertEqual((len(asked), r["errors"], r["sessions"]), (1, ["the key was refused (401): paste a new one on the Agent tab"], []))
+        model_api.remove_key()
+        r = self.fx.refresh("sampleapp", never)
+        self.assertEqual((len(r["errors"]), r["errors"][0].startswith("no key on file")), (1, True))
+        model_api.save_key(KEY)
+        rec = Recording({"big_picture": "SAMPLE told"})
+        self.assertEqual((self.fx.refresh("sampleapp", rec)["errors"], len(rec.prompts)), ([], 3))       # and all three are still to tell
+
+    def test_a_refresh_stops_at_the_cap_and_goes_on_past_a_busy_api(self):
+        answers, asked = self.three()
+        spend = self.fx.config / "anthropic-spend.json"
+        spend.write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))
+        r = self.fx.refresh("sampleapp", never)
+        self.assertEqual((len(r["errors"]), r["errors"][0].startswith("this month's cap is $40.00")), (1, True))
+        spend.unlink()
+        self.assertEqual(len(self.fx.refresh("sampleapp", answers(400))["errors"]), 3)                   # one session's fault: the others are asked
+        self.assertEqual(len(asked), 3)
+
+    def test_a_refused_key_met_on_yesterdays_part_stops_the_refresh_too(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        t.prompt("SAMPLE-EVENING", ts(13))
+        os.utime(t.path, ((NOW + timedelta(hours=8)).timestamp(),) * 2)
+        later = NOW + timedelta(days=1)
+        self.fx.session(self.fx.repo, "5e551002-aaaa-bbbb-cccc-000000000001").add(
+            {"type": "user", "timestamp": "2026-10-18T01:00:00.000Z", "origin": {"kind": "human"}, "promptSource": "typed",
+             "message": {"role": "user", "content": "SAMPLE-TODAY"}}, mtime=later - timedelta(minutes=2))
+        asked = []
+        r = self.fx.refresh("sampleapp", lambda *a: (asked.append(a[1]), (401, {}, b"{}"))[1], now=later)
+        self.assertEqual((len(asked), r["errors"], r["sessions"]), (1, ["the key was refused (401): paste a new one on the Agent tab"], []))
+
+    def test_a_story_that_cannot_be_read_says_so_and_is_kept_when_it_is_told_again(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        p = self.path(t)
+        half = p.read_bytes()[:200]
+        p.write_bytes(half)
+        [s] = self.fx.view("sampleapp")["sessions"]
+        self.assertEqual((s["story"], s["unreadable"]), (None, True))
+
+        def down(*a):
+            raise model_api.ModelError("SAMPLE: no network")
+        self.assertEqual(len(self.fx.refresh("sampleapp", down)["errors"]), 1)
+        self.assertEqual((p.read_bytes(), [f.name for f in p.parent.iterdir()]), (half, [p.name]))    # a failed check moves nothing
+        self.assertEqual(self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told again"}))["errors"], [])
+        [s] = self.fx.view("sampleapp")["sessions"]
+        self.assertEqual((s["story"]["big_picture"], "unreadable" in s), ("SAMPLE told again", False))
+        aside = p.with_name(p.name + ".unreadable")
+        self.assertEqual(aside.read_bytes(), half)
+        p.write_bytes(half[:50])                                     # a second one does not take the first one's place
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told a third time"}))
+        self.assertEqual((aside.read_bytes(), p.with_name(p.name + ".unreadable-2").read_bytes()), (half, half[:50]))
+        self.assertEqual(self.fx.refresh("sampleapp", never)["errors"], [])      # nothing new, no call, and it is a story again
+
+    def test_an_earlier_day_names_the_file_it_could_not_read(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        later = NOW + timedelta(days=1)
+        self.assertNotIn("unreadable", self.fx.view("sampleapp", now=later, day="2026-10-17"))
+        self.path(t).write_text("{ half")
+        v = self.fx.view("sampleapp", now=later, day="2026-10-17")
+        self.assertEqual((v["sessions"], v["unreadable"]), ([], [str(self.path(t))]))
+
+
 class TellCase(Base):
     """The Tell job's two numbers, `quorum story` with no project: per project the days with a story among the
     days the store keeps and the last one, and the month's spend against the cap. $0, nothing written."""
@@ -1617,6 +1723,47 @@ class TellCase(Base):
         self.assertEqual(self.view()["spend"], {"month": "2026-10", "usd": 0.0, "calls": 0, "cap_usd": model_api.MONTHLY_CAP_USD})
         self.spent(1.25, 7)
         self.assertEqual(self.view()["spend"], {"month": "2026-10", "usd": 1.25, "calls": 7, "cap_usd": model_api.MONTHLY_CAP_USD})
+
+    def cli(self, *args):
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=NOW.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        env.pop("QUORUM_MODEL_FAKE", None)
+        return subprocess.run([sys.executable, str(HERE / "story.py")] + list(args), env=env, capture_output=True, text=True)
+
+    def test_a_ledger_that_cannot_be_read_is_said_and_never_reads_as_nothing_spent(self):
+        f = self.fx.config / "anthropic-spend.json"
+        for text, month in (('{"months": {"2026-10": {"usd": 39.5, "ca', "at least $39.50 of $40.00"), ('{"mon', "not known, of $40.00")):
+            f.write_text(text)
+            p = self.cli()
+            self.assertEqual(p.returncode, 0, p.stderr)
+            first = p.stdout.splitlines()[0]
+            self.assertTrue(first.startswith("! this month's spend cannot be read"), first)
+            self.assertIn("have a Claude Code session repair %s" % f, first)
+            self.assertIn("This month (2026-10): %s\n" % month, p.stdout)
+        self.fx.a_day()
+        p = self.cli("refresh", "sampleapp")                         # and nothing is sent on it
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("nothing was sent: have a Claude Code session repair", p.stderr)
+        self.assertEqual(f.read_text(), '{"mon')
+
+    def test_what_stops_every_call_is_the_first_line_above_the_numbers(self):
+        """A key refused on 12-13 was found on 12-24: this readout is read at every close, and it said nothing."""
+        self.put("2026-10-17", self.A, ["sampleapp"])
+        self.assertTrue(self.cli().stdout.startswith("Stories kept"))
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=lambda *a: (401, {}, b"{}"), now=NOW - timedelta(hours=3))
+        out = self.cli().stdout.splitlines()
+        self.assertEqual(out[0], "! Anthropic refused the key on file, since 2026-10-17 11:00 KST: nothing new can be told; paste a new one on "
+                                 "Agent (Radio Studio)")
+        self.assertTrue(out[1].startswith("Stories kept"))
+        self.assertNotIn(KEY, "".join(out))
+        model_api.remove_key()
+        self.assertEqual(self.cli().stdout.splitlines()[0], "! no key on file: nothing new can be told; paste one on Agent (Radio Studio)")
+        model_api.save_key(KEY)
+        self.spent(39.9999, 7)
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u", transport=never, now=NOW)
+        self.assertEqual(self.cli().stdout.splitlines()[0], "! this month's $40.00 cap is reached: nothing new can be told until 1 November (KST)")
 
     def test_nothing_is_written_and_a_day_past_the_days_kept_is_left_alone(self):
         old = self.put("2026-10-01", self.A, ["sampleapp"])

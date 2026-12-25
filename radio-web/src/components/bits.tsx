@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
-import { cellOpacity } from '@/lib/story';
-import type { Project, StoryOverview } from '@/lib/types';
+import { cellOpacity, money, spendText, usd } from '@/lib/story';
+import { when } from '@/lib/format';
+import type { Stopped } from '@/lib/api';
+import type { Project, Spend, StoryOverview } from '@/lib/types';
 
 export function OnAir({ live = false, className }: { live?: boolean; className?: string }) {
   return (
@@ -84,6 +86,53 @@ export function Empty({ icon, title, children }: { icon: React.ReactNode; title:
       <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-fg [&_svg]:size-6">{icon}</div>
       <div className="font-medium">{title}</div>
       {children && <div className="max-w-sm text-sm text-muted-fg">{children}</div>}
+    </div>
+  );
+}
+
+/** The day a month's cap starts over: "1 November". */
+export const capDay = (until: string | null | undefined) =>
+  until ? new Date(`${until}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long' }) : 'the 1st';
+
+/** This month against the cap, never a ledger that cannot be read as nothing spent: "at least $39.50 of $40". */
+export const spentText = (s: Spend) =>
+  !s.broken ? spendText(s) : s.usd ? `at least ${spendText(s)}` : `not known, of ${money(s.cap_usd)}`;
+
+/**
+ * One line over every tab for what stops the whole app, and the one thing to do: the studio's own server gone, the key
+ * refused, the month's cap reached, the spend ledger unreadable. Nothing when nothing does.
+ */
+export function StopLine({ down, stopped }: { down: boolean; stopped: Stopped | null | undefined }) {
+  if (!down && !stopped) return null;
+  return (
+    <div role="alert" className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-center text-sm">
+      {down ? (
+        <>
+          <span className="font-medium text-danger">Radio Studio’s server is not answering.</span> Start it again in a terminal:{' '}
+          <code className="font-mono text-xs">quorum web start</code>. This page comes back by itself.
+        </>
+      ) : stopped!.why === 'ledger' ? (
+        <>
+          <span className="font-medium text-danger">
+            This month’s spend cannot be read{stopped!.usd ? ` (at least ${usd(stopped!.usd)})` : ''}, so the cap cannot be held.
+          </span>{' '}
+          Nothing new is sent until a Claude Code session repairs <code className="break-all font-mono text-xs">{stopped!.path}</code>; what is already told can
+          be read.
+        </>
+      ) : stopped!.why === 'key' ? (
+        <>
+          <span className="font-medium text-danger">Anthropic refused the key on file ({when(stopped!.at)}).</span> Nothing new can be told until you{' '}
+          <a className="font-medium text-accent underline underline-offset-2" href="#/agent">
+            paste a new one on Agent
+          </a>
+          .
+        </>
+      ) : (
+        <>
+          <span className="font-medium text-danger">This month’s cap is reached.</span> Nothing new can be told until {capDay(stopped!.until)} (KST); what is
+          already told can be read.
+        </>
+      )}
     </div>
   );
 }

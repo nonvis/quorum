@@ -4,14 +4,16 @@ Python stdlib only (#98): urllib, no SDK, no install.
 
   ~/.config/quorum/ (0700; QUORUM_CONFIG_DIR overrides, for tests)
     anthropic.key          the key (0600), never Sidebar's; shown only as its last 4
-    agent.json             {"model": ...} and the model list of the last key check
+    agent.json             {"model": ...}, the model list of the last key check, and what stopped the last
+                           call while it still stands (stopped(): a key refused, the month's cap)
     anthropic-spend.json   per KST month: {"usd", "calls"} (0600)
 
 The cap is a hard stop at the transport: before a request leaves, this month's
 spend plus the request's worst case (the UTF-8 bytes of system + user + schema
 counted as input tokens, plus max_tokens as output, at the model's list rate)
-must fit MONTHLY_CAP_USD, else CapReached and nothing is sent. After a reply,
-its real cost (from `usage`) goes to the ledger. Rates come from
+must fit MONTHLY_CAP_USD, else CapReached and nothing is sent. A ledger that cannot
+be read whole is no $0: nothing is sent on it and it is never written over. After a
+reply, its real cost (from `usage`) goes to the ledger. Rates come from
 spend_readout's table: one rate table in the repo.
 
 QUORUM_MODEL_FAKE=1 (or an injected transport) answers without a network:
@@ -20,10 +22,10 @@ caller's own `fake_reply`), $0, no key read, no ledger written. The key never
 appears in a reply, an error or a log.
 """
 import fcntl
+import http.client
 import json
 import os
 import re
-import socket
 import time
 import urllib.error
 import urllib.request
@@ -52,8 +54,12 @@ class ModelError(Exception):
     """A call that did not give a usable reply: HTTP, refusal, max_tokens, no key."""
 
 
-class CapReached(ModelError):
-    """The month's cap would be passed: refused before the request left."""
+class CallsStopped(ModelError):
+    """No other call would do better until the owner acts: no key, a refused key, the cap. A refresh stops at it."""
+
+
+class CapReached(CallsStopped):
+    """The month's cap would be passed, or what was spent of it cannot be read: refused before the request left."""
 
 
 # ── files ───────────────────────────────────────────────────────────────────
@@ -81,6 +87,8 @@ def _write_private(path, text):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())              # on the disk before the rename: a power cut must not leave an empty file
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except BaseException:
@@ -151,6 +159,7 @@ def save_key(key):
         raise ValueError("that is not an Anthropic API key (it starts with sk-ant-, no spaces)")
     d = _ensure_dir()
     _write_private(d / KEY_FILE, k + "\n")
+    _unstop("key")
     return key_status()
 
 
@@ -160,6 +169,84 @@ def remove_key():
     except FileNotFoundError:
         pass
     return key_status()
+
+
+# ── what stops every call ───────────────────────────────────────────────────
+
+def _next_month(now=None):
+    """The first day of the next month, KST: when the cap starts over."""
+    d = (now or datetime.now(timezone.utc)).astimezone(KST).date().replace(day=1)
+    return (d + timedelta(days=32)).replace(day=1)
+
+
+def _day(d):
+    return "%d %s" % (d.day, d.strftime("%B"))
+
+
+def stopped(now=None):
+    """What stops every call now, so a page opened later can say it. A ledger that cannot be read whole, read from the
+    file itself: {"why": "ledger", "at": None, "until": None, "path", "usd": the least it shows, or None}. Else what
+    stopped the last call and still stands: {"why": "key", "at", "until":
+    None} while the key on file is the one that was refused, {"why": "cap", "at", "until": the day the next month
+    starts} for the rest of that month; None when nothing does. A call that works ends either."""
+    led, text = _read_ledger()
+    if led is None:
+        return {"why": "ledger", "at": None, "until": None, "path": str(config_dir() / SPEND_FILE), "usd": _at_least(text, month_of(now))[0]}
+    return _remembered(now)
+
+
+def stop_line(now=None):
+    """What stops every call, as one plain line with the one thing to do, for the command line: no key, or what
+    stopped() says; None when nothing does. No request is sent and nothing is written."""
+    if not _key():
+        held = "the key file does not hold an Anthropic key" if _raw_key() else "no key on file"
+        return "%s: nothing new can be told; paste %s on Agent (Radio Studio)" % (held, "a new one" if _raw_key() else "one")
+    s = stopped(now)
+    if not s:
+        return None
+    if s["why"] == "ledger":
+        return _unread(now, "is")
+    if s["why"] == "key":
+        try:
+            at = datetime.strptime(s["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone(KST)
+            since = ", since %s KST" % at.strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError):
+            since = ""
+        return "Anthropic refused the key on file%s: nothing new can be told; paste a new one on Agent (Radio Studio)" % since
+    return "this month's $%.2f cap is reached: nothing new can be told until %s (KST)" % (MONTHLY_CAP_USD, _day(_next_month(now)))
+
+
+def _remembered(now=None):
+    s = _read_json(AGENT_FILE).get("stopped")
+    if not isinstance(s, dict):
+        return None
+    if s.get("why") == "key" and _key() and s.get("tail") == _tail(_key()):
+        return {"why": "key", "at": s.get("at"), "until": None}
+    if s.get("why") == "cap" and s.get("month") == month_of(now):
+        return {"why": "cap", "at": s.get("at"), "until": _next_month(now).isoformat()}
+    return None
+
+
+def _keep_agent(o):
+    try:
+        _write_private(_ensure_dir() / AGENT_FILE, json.dumps(o, indent=1) + "\n")
+    except OSError:
+        pass                                  # not remembered: the error itself is still told
+
+
+def _stop(why, now=None):
+    """Remember what stopped a call (key | cap); one that already stands keeps the time it began."""
+    cur = _remembered(now)
+    if not cur or cur["why"] != why:
+        at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _keep_agent(dict(_read_json(AGENT_FILE), stopped={"why": why, "at": at, "month": month_of(now), "tail": _tail(_key())}))
+
+
+def _unstop(*whys):
+    o = _read_json(AGENT_FILE)
+    if isinstance(o.get("stopped"), dict) and o["stopped"].get("why") in whys:
+        del o["stopped"]
+        _keep_agent(o)
 
 
 # ── the model and its price ─────────────────────────────────────────────────
@@ -214,21 +301,46 @@ def month_of(now=None):
     return (now or datetime.now(timezone.utc)).astimezone(KST).strftime("%Y-%m")
 
 
+def _amount(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x < float("inf")
+
+
+def _read_ledger():
+    """(the ledger, None), or (None, what its file holds) when it is there and cannot be read whole: cut short, or a
+    month without its two numbers. No file is a ledger not begun."""
+    try:
+        text = (config_dir() / SPEND_FILE).read_text()
+    except FileNotFoundError:
+        return {"months": {}}, None
+    except (OSError, ValueError):
+        return None, ""
+    try:
+        o = json.loads(text)
+    except ValueError:
+        return None, text
+    months = o.get("months") if isinstance(o, dict) else None
+    if isinstance(months, dict) and all(isinstance(r, dict) and _amount(r.get("usd")) and _amount(r.get("calls")) for r in months.values()):
+        return o, None
+    return None, text
+
+
+def _at_least(text, m):
+    """(usd or None, calls) of month `m` in a ledger that cannot be read whole; a number the cut may have shortened is not counted."""
+    row = re.search(r'"%s"\s*:\s*\{\s*"usd"\s*:\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,}](?:\s*"calls"\s*:\s*(\d+)\s*\})?' % re.escape(m), text)
+    return (float(row.group(1)), int(row.group(2) or 0)) if row else (None, 0)
+
+
 class _Ledger:
-    """anthropic-spend.json under an exclusive lock for one read-check-write."""
+    """anthropic-spend.json under an exclusive lock for one read-check-write. `broken`: it cannot be read whole, so
+    nothing may be spent on it and it is never written over."""
 
     def __enter__(self):
         d = _ensure_dir()
         self.path = d / SPEND_FILE
         self.lk = open(d / ".spend.lock", "a")
         fcntl.flock(self.lk, fcntl.LOCK_EX)
-        try:
-            self.data = json.loads(self.path.read_text())
-            if not isinstance(self.data, dict):
-                self.data = {}
-        except (OSError, ValueError):
-            self.data = {}
-        self.data.setdefault("months", {})
+        self.data, text = _read_ledger()
+        self.broken = text is not None
         return self
 
     def month(self, m):
@@ -243,10 +355,22 @@ class _Ledger:
 
 
 def spend_month(now=None):
+    """The month's spend against the cap; with `broken` when the ledger cannot be read whole: then `usd` and `calls`
+    are only what is still readable of it, a least."""
     m = month_of(now)
-    row = (_read_json(SPEND_FILE).get("months") or {}).get(m) or {}
-    return {"month": m, "usd": round(float(row.get("usd") or 0.0), 6), "calls": int(row.get("calls") or 0),
-            "cap_usd": MONTHLY_CAP_USD}
+    led, text = _read_ledger()
+    if led is None:
+        usd, calls = _at_least(text, m)
+        return {"month": m, "usd": round(usd or 0.0, 6), "calls": calls, "cap_usd": MONTHLY_CAP_USD, "broken": True}
+    row = led["months"].get(m) or {"usd": 0.0, "calls": 0}
+    return {"month": m, "usd": round(float(row["usd"]), 6), "calls": int(row["calls"]), "cap_usd": MONTHLY_CAP_USD}
+
+
+def _unread(now=None, was="was"):
+    """What a ledger that cannot be read whole stops, and the one thing to do."""
+    least = _at_least(_read_ledger()[1] or "", month_of(now))[0]
+    return ("this month's spend cannot be read%s, so the $%.2f cap cannot be held; nothing %s sent: have a Claude Code session "
+            "repair %s" % ("" if least is None else " (at least $%.2f)" % least, MONTHLY_CAP_USD, was, config_dir() / SPEND_FILE))
 
 
 def worst_case(model, system, user, schema, max_tokens):
@@ -272,13 +396,20 @@ def http_transport(method, url, headers, body, timeout):
     """(status, headers {lower: value}, body bytes); HTTP errors are a status, not an exception."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
-    except urllib.error.HTTPError as e:
-        with e:
-            return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read()
-    except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
-        raise ModelError("could not reach the API: %s" % getattr(e, "reason", e))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read()
+    except http.client.HTTPException:
+        raise ModelError("the connection to Anthropic broke off before the answer ended: try again")
+    except OSError as e:                      # URLError is one, and so is a time-out while the answer is read
+        why = getattr(e, "reason", e)
+        if isinstance(why, TimeoutError):
+            raise ModelError("Anthropic did not answer in %d s: try again in a few minutes" % timeout)
+        raise ModelError("could not reach Anthropic (%s): check this Mac's network, then try again" % (
+            getattr(why, "strerror", None) or why))
 
 
 FAKE_MODELS = [{"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
@@ -326,6 +457,27 @@ def _fake_env():
     return os.environ.get("QUORUM_MODEL_FAKE") == "1"
 
 
+def fake_api():
+    """The failure walk's seam (radio-web/walk-faults.mjs), read only where the fake was asked for: with
+    QUORUM_MODEL_FAKE_API=http://127.0.0.1:<port> the fake is the whole real door (the key on file, the cap, the
+    ledger, the retries, urllib) against a scripted API on this machine. None without it. It wants a
+    QUORUM_CONFIG_DIR of its own, so the owner's key is never what it sends."""
+    v = os.environ.get("QUORUM_MODEL_FAKE_API")
+    if not v:
+        return None
+    if not re.match(r"^http://127\.0\.0\.1:\d{1,5}\Z", v) or not os.environ.get("QUORUM_CONFIG_DIR"):
+        raise ModelError("QUORUM_MODEL_FAKE_API takes http://127.0.0.1:<port>, with a QUORUM_CONFIG_DIR of its own")
+    return v
+
+
+def fake_door():
+    """The fake's transport: the canned replies, or the real one pointed at fake_api() (a wait of 3 s at most)."""
+    base = fake_api()
+    if not base:
+        return fake_transport
+    return lambda method, url, headers, body, timeout: http_transport(method, url.replace(API, base, 1), headers, body, min(timeout, 3))
+
+
 def _sleep(s):
     time.sleep(s)
 
@@ -336,6 +488,41 @@ def _error_text(status, body):
         return "HTTP %d: %s%s" % (status, e.get("type") or "error", (": " + str(e.get("message"))[:300]) if e.get("message") else "")
     except (ValueError, AttributeError):
         return "HTTP %d" % status
+
+
+REFUSED = "the key was refused (%d): paste a new one on the Agent tab"
+
+
+def _failed(status, body):
+    """A status that is not an answer, in plain words with the one thing to do; one with no words of its own keeps the API's."""
+    if status == 429:
+        return "Anthropic asks this key to slow down (429): wait a minute, then try again"
+    if status == 529:
+        return "Anthropic is overloaded (529): try again in a few minutes"
+    if status >= 500:
+        return "Anthropic had an error of its own (%d): try again in a few minutes" % status
+    return _error_text(status, body)
+
+
+_KINDS = {"string": (str, "a string"), "array": (list, "a list"), "object": (dict, "an object"), "boolean": (bool, "true or false"),
+          "integer": (int, "a number"), "number": ((int, float), "a number")}
+
+
+def _misfit(schema, js):
+    """Where a reply breaks its schema's shape ("now is not a string"), or None: an object with every required key,
+    each of its own kind. What is inside a list is the caller's to read (each drops an entry it cannot use)."""
+    if schema.get("type") != "object":
+        return None
+    if not isinstance(js, dict):
+        return "it is not an object"
+    for k in schema.get("required") or []:
+        if k not in js:
+            return "no %s" % k
+    for k, s in (schema.get("properties") or {}).items():
+        kind, words = _KINDS.get(s.get("type"), (object, ""))
+        if k in js and (not isinstance(js[k], kind) or (words == "a number" and isinstance(js[k], bool))):
+            return "%s is not %s" % (k, words)
+    return None
 
 
 def _send(transport, method, url, headers, body, key, timeout=TIMEOUT):
@@ -359,6 +546,8 @@ def list_models(key=None, transport=None):
     """GET /v1/models (no tokens): [{"id", "name", "in", "out"}], prices from the rate table or None.
     The list is kept in agent.json for the Agent tab's model picker."""
     fake = transport is None and _fake_env()
+    if fake and fake_api():
+        fake, transport = False, fake_door()
     tr = transport or (fake_transport if fake else http_transport)
     k = str(key).strip() if key else (None if fake else _key())
     if not k and not fake:
@@ -367,14 +556,19 @@ def list_models(key=None, transport=None):
     for _ in range(10):
         url = API + "/v1/models?limit=100" + ("&after_id=" + after if after else "")
         status, _h, data = _send(tr, "GET", url, {"x-api-key": k or "fake", "anthropic-version": VERSION}, None, k, timeout=30)
+        on_file = not fake and k == _key()          # a pasted key's check says nothing of the one on file
         if status in (401, 403):
-            raise ModelError("the key was refused (%d)" % status)
+            if on_file:
+                _stop("key")
+            raise CallsStopped(REFUSED % status)
         if status != 200:
-            raise ModelError(_scrub("listing the models failed: " + _error_text(status, data), k))
+            raise ModelError(_scrub("the key was not checked: " + _failed(status, data), k))
         try:
             o = json.loads(data)
         except ValueError:
-            raise ModelError("listing the models failed: the reply was not JSON")
+            raise ModelError("the key was not checked: Anthropic's answer could not be read; try again")
+        if on_file:
+            _unstop("key")
         for m in o.get("data") or []:
             mid = str(m.get("id") or "")
             if not mid:
@@ -402,6 +596,8 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
     model = model or get_model()
     if fake is None:
         fake = transport is None and _fake_env()
+    if fake and fake_api():
+        fake, transport = False, fake_door()
     if fake:
         tr = (lambda *a: fake_transport(*a, reply=fake_reply)) if fake_reply else fake_transport
     else:
@@ -424,46 +620,57 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
     if not fake:
         key = _key()
         if not key:
-            raise ModelError("no key on file: paste one on the Agent tab (%s)" % (config_dir() / KEY_FILE))
+            raise CallsStopped("no key on file: paste one on the Agent tab (%s)" % (config_dir() / KEY_FILE))
         headers["x-api-key"] = key
         worst = worst_case(model, system, user, schema, max_tokens)
         if worst is None:
             raise CapReached("%s has no price in the rate table, so the cap cannot hold it; nothing was sent" % model)
         m = month_of(now)
         with _Ledger() as led:
+            if led.broken:
+                raise CapReached(_unread(now))
             spent = float(led.month(m)["usd"])
         if spent + worst > MONTHLY_CAP_USD + 1e-12:
+            _stop("cap", now)
             raise CapReached("this month's cap is $%.2f: $%.4f spent + this request's worst case $%.4f would pass it; "
-                             "nothing was sent" % (MONTHLY_CAP_USD, spent, worst))
+                             "nothing was sent; it starts over on %s (KST)" % (MONTHLY_CAP_USD, spent, worst, _day(_next_month(now))))
     status, _h, raw = _send(tr, "POST", API + "/v1/messages", headers, data, key)
     if status in (401, 403):
-        raise ModelError("the key was refused (%d)" % status)
+        if not fake:
+            _stop("key", now)
+        raise CallsStopped(REFUSED % status)
     if status != 200:
-        raise ModelError(_scrub(_error_text(status, raw), key))
+        raise ModelError(_scrub(_failed(status, raw), key))
     try:
         o = json.loads(raw)
     except ValueError:
-        raise ModelError("the reply was not JSON")
+        raise ModelError("Anthropic's answer could not be read: try again")
     used = o.get("model") or model
     usage = o.get("usage") or {}
     cost = 0.0 if fake else cost_of(used, usage)
     if not fake:
         with _Ledger() as led:
-            row = led.month(month_of(now))
-            row["usd"] = round(float(row["usd"]) + cost, 8)
-            row["calls"] = int(row["calls"]) + 1
-            led.save()
+            if not led.broken:                # broken while the call ran: kept as it is, and no other call leaves on it
+                row = led.month(month_of(now))
+                row["usd"] = round(float(row["usd"]) + cost, 8)
+                row["calls"] = int(row["calls"]) + 1
+                led.save()
+        _unstop("key", "cap")
+    lost = "so it was not kept; it cost $%.4f: try again" % cost
     text = "".join(b.get("text") or "" for b in (o.get("content") or []) if b.get("type") == "text")
     stop = o.get("stop_reason")
     if stop == "refusal":
         cat = (o.get("stop_details") or {}).get("category") or "unspecified"
         raise ModelError("the model refused (%s)" % cat)
     if stop == "max_tokens":
-        raise ModelError("the reply was cut at max_tokens (%d)" % int(max_tokens))
+        raise ModelError("Claude's answer was cut off at its limit (%d tokens), %s" % (int(max_tokens), lost))
     js = None
     if schema:
         try:
             js = json.loads(text)
+            bad = _misfit(schema, js)
         except ValueError:
-            raise ModelError("the reply was not the JSON the schema asked for")
+            bad = "not JSON"
+        if bad:                               # an answer of another shape is not an empty one: nothing may read it as told
+            raise ModelError("Claude's answer was not in the form asked for (%s), %s" % (bad, lost))
     return {"text": text, "json": js, "usage": usage, "cost_usd": round(cost, 8), "model": used}

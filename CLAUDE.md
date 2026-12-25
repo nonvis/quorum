@@ -26,7 +26,7 @@ What each command does is in `README.md`; the source is the truth.
   Every other command is deterministic and costs $0. Radio Studio's modules call the Anthropic Messages
   API through `scripts/model_api.py` (stdlib `urllib`) on Quorum's own key,
   `~/.config/quorum/anthropic.key` (0600), with a fixed $40/month cap enforced before a request
-  leaves; never `claude -p` (overnight keeps the `claude` CLI: it is an agent session with tools).
+  leaves (a spend ledger that cannot be read whole lets none leave); never `claude -p` (overnight keeps the `claude` CLI: it is an agent session with tools).
   Never print or log the key. The core (`quorum_cli.py`, `vault_index.py`, `repo_index.py`,
   `spend_readout.py`, `lint.py`) never imports `story.py`, `trend.py`, `terms.py`, `model_api.py` or a `radio_*.py`:
   the CLI runs them as subprocesses. Tests use a temp `QUORUM_CONFIG_DIR` and a fake
@@ -47,7 +47,8 @@ What each command does is in `README.md`; the source is the truth.
   `quorum story` writes its per-session, per-day state to
   `.quorum/radio/stories/<YYYY-MM-DD>/` (kept 14 days by that day), the Terms list
   `.quorum/radio/terms/<project>.json` (no sweep: a term stays until removed); `quorum trend --tell` writes
-  the project's last told trend `.quorum/radio/trends/<project>.json`; `scripts/model_api.py` writes only
+  the project's last told trend `.quorum/radio/trends/<project>.json` (a file of these three that cannot be read is moved
+  beside itself, `<name>.unreadable`, never written over); `scripts/model_api.py` writes only
   `~/.config/quorum/` (the key, `agent.json`, the spend ledger); `quorum overnight` writes only its per-host
   record `.quorum/overnight/` and the night's scratch inside it, removed after a done night
   (the vault session it starts writes `00_Inbox/` and
@@ -66,7 +67,8 @@ What each command does is in `README.md`; the source is the truth.
 - **Tests first.** Each change gets a test that fails on the old code, then the
   fix. Tests are standalone `unittest` files: `scripts/<module>_test.py`, run by
   `make test`. Use real temp dirs, not mocks. After a change under `radio-web/src`, also run
-  `make web-walk`: Story's and Trend's pages in headless Chrome on a SAMPLE week (`make test` does not run it).
+  `make web-walk`: Story's and Trend's pages in headless Chrome on a SAMPLE week, then the failing states
+  (`radio-web/walk-faults.mjs`; a new way to fail gets its check there). `make test` does not run it.
 - `~/.local/bin/quorum` is a symlink to `scripts/quorum_cli.py`, so a change is
   live as soon as it is saved.
 

@@ -2,12 +2,12 @@ import { Fragment, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { BookOpen, BookText, ChevronDown, ChevronLeft, ChevronRight, FolderKanban, KeyRound, RefreshCw, X } from 'lucide-react';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type Failure } from '@/lib/api';
 import { hm, span, when } from '@/lib/format';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, storyCounts, usd, writePick,
+  notePath, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, usd, writePick,
   type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
@@ -19,10 +19,12 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Tip } from '@/components/ui/tooltip';
-import { Elapsed, Empty, OnAir, ProjectTile, type TileSignal } from '@/components/bits';
+import { Elapsed, Empty, OnAir, ProjectTile, spentText, type TileSignal } from '@/components/bits';
 import { LaneAxis, LaneSvg } from '@/components/StoryLane';
 import { MARK_LABEL, Mark, StopGlyph } from '@/components/StoryMarks';
 import { Marked, TermCard, TermsPanel, useTermExplain, type TermMarks } from '@/components/Terms';
+
+const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
 /** The lane's width in px: the day from 00:00 to its last hour. */
 const LANE_W = 300;
@@ -123,7 +125,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
               <BookText /> Terms{termList ? ` · ${termList.terms.length}` : ''}
             </Button>
           )}
-          {data && <span className="text-xs text-muted-fg">This month: {spendText(data.spend)}</span>}
+          {data && <span className="text-xs text-muted-fg">This month: {spentText(data.spend)}</span>}
           {!day && (
             <Button
               disabled={!pid || blocked || sessions.length === 0}
@@ -138,6 +140,8 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
 
       {projects.isLoading ? (
         <div className="h-16 animate-pulse rounded-xl bg-muted" />
+      ) : projects.isError && !projects.data ? (
+        <Card className="p-6 text-sm text-danger">Could not read the projects: {errText(projects.error)}</Card>
       ) : active.length === 0 ? (
         <Card>
           <Empty icon={<FolderKanban />} title="No active project">
@@ -208,15 +212,25 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
         </Card>
       )}
 
-      {!pid ? null : q.isLoading || !shown ? (
+      {data?.unreadable && (
+        <Card className="space-y-1 p-4 text-sm">
+          <div className="font-medium text-danger">
+            {data.unreadable.length === 1 ? 'A story kept' : `${data.unreadable.length} stories kept`} on this day cannot be read, so the day may be missing work.
+          </div>
+          <div className="text-muted-fg">
+            A finished day is not told again. Nothing was deleted: a Claude Code session can look at what is in{' '}
+            <span className="break-all font-mono text-xs">{data.unreadable.join(', ')}</span>.
+          </div>
+        </Card>
+      )}
+
+      {!pid ? null : !data && q.isError ? (
+        <Card className="p-6 text-sm text-danger">Could not read the stories: {errText(q.error)}</Card>
+      ) : !data || !shown ? (
         <div className="space-y-3">
           <div className="h-16 animate-pulse rounded-xl bg-muted" />
           <div className="h-64 animate-pulse rounded-xl bg-muted" />
         </div>
-      ) : q.isError ? (
-        <Card className="p-6 text-sm text-danger">
-          Could not read the stories: {q.error instanceof ApiError ? q.error.message : String(q.error)}
-        </Card>
       ) : sessions.length === 0 ? (
         <Card>
           {day && today ? (
@@ -444,7 +458,13 @@ function SessionRow({
             <span className="shrink-0 text-xs tabular-nums text-muted-fg">{span(s.started, s.last)}</span>
           </span>
           <span className={cn('mt-1 flex h-[18px] items-center overflow-hidden whitespace-nowrap text-[11px] text-muted-fg lg:max-xl:col-start-2 lg:max-xl:mt-0', BAND.under)}>
-            {s.story ? <RouteLine route={shownRoute(s.story.route, s.live)} /> : 'Not told yet'}
+            {s.story ? (
+              <RouteLine route={shownRoute(s.story.route, s.live)} />
+            ) : s.unreadable ? (
+              <span className="text-danger">Its kept story cannot be read</span>
+            ) : (
+              'Not told yet'
+            )}
           </span>
         </span>
         <span className={cn('hidden lg:block lg:max-xl:col-start-3', BAND.under)}>
@@ -547,7 +567,9 @@ function SessionOpen({
         </>
       ) : (
         <p className="rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-fg">
-          {readOnly ? 'Not told.' : noKey ? 'Not told yet — add your key on Agent to tell it.' : 'Not told yet — Refresh tells it.'}
+          {s.unreadable
+            ? `The story kept for this session cannot be read: its file is broken. ${noKey ? 'Add your key on Agent to tell it' : 'Refresh tells it'} again from the start of the day (a new call); the broken file is kept beside it.`
+            : readOnly ? 'Not told.' : noKey ? 'Not told yet — add your key on Agent to tell it.' : 'Not told yet — Refresh tells it.'}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-fg">
@@ -671,8 +693,15 @@ function OutputItem({ o, showNew, marks }: { o: StoryOutput; showNew: boolean; m
   );
 }
 
-function RunPanel({ run, sessions, onDismiss }: { run: StoryRun; sessions: StorySession[]; onDismiss: () => void }) {
+/** A session as its row names it, or by its id when it is not on the page. */
+function titleOf(sessions: StorySession[], short: string): string {
+  const s = sessions.find((x) => x.short === short);
+  return s ? rowTitle(s, 60) : `session ${short}`;
+}
+
+function RunPanel({ run, sessions, onDismiss }: { run: StoryRun & { failures: Failure[] }; sessions: StorySession[]; onDismiss: () => void }) {
   const live = runBusy(run.phase);
+  const failed = run.failures.reduce((n, f) => n + f.sessions.length, 0);
   const one = run.session ? sessions.find((s) => s.id === run.session) : null;
   const checked = Object.keys(run.results).length;
   return (
@@ -692,7 +721,9 @@ function RunPanel({ run, sessions, onDismiss }: { run: StoryRun; sessions: Story
               </>
             )}
             {run.phase === 'done' && `Done · ${checked} checked · ${usd(run.cost)}`}
-            {run.phase === 'failed' && <span className="text-danger">Stopped{run.error ? '' : ': failed'}</span>}
+            {run.phase === 'failed' && (
+              <span className="text-danger">{failed ? `${checked} checked, ${failed} not` : `Stopped${checked ? ` · ${checked} checked` : ''}`}</span>
+            )}
           </div>
         </div>
         {!live && (
@@ -701,7 +732,14 @@ function RunPanel({ run, sessions, onDismiss }: { run: StoryRun; sessions: Story
           </Button>
         )}
       </div>
-      {run.error && <p className="mt-2 whitespace-pre-wrap text-sm text-danger">{run.error}</p>}
+      {run.failures.map((f) => (
+        <p key={f.text} className="mt-2 whitespace-pre-wrap text-sm text-danger first-letter:uppercase">
+          {f.sessions.length === 1 && <span className="font-medium">{titleOf(sessions, f.sessions[0])}: </span>}
+          {f.sessions.length > 1 && <span className="font-medium">{f.sessions.length} sessions: </span>}
+          {f.text}
+        </p>
+      ))}
+      {run.phase === 'failed' && <p className="mt-1 text-sm text-muted-fg">What is already told is kept; the next Refresh goes on from there.</p>}
       {run.logs.length > 0 && (
         <div className="mt-3 max-h-40 space-y-0.5 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-[11px] leading-relaxed text-muted-fg">
           {run.logs.slice(-60).map((l, k) => (

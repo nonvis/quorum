@@ -22,3 +22,13 @@ def default_root(env=None):
     env = os.environ if env is None else env
     v = env.get("QUORUM_RADIO_STORE")
     return Path(v) if v else REPO / ".quorum" / "radio"
+
+
+def keep_aside(p):
+    """A file of the store that cannot be read (cut short, not JSON), moved beside itself (<name>.unreadable, then -2,
+    -3) before another takes its place: what was in it is lost only when someone decides so."""
+    n, q = 1, p.with_name(p.name + ".unreadable")
+    while q.exists():
+        n += 1
+        q = p.with_name("%s.unreadable-%d" % (p.name, n))
+    os.replace(p, q)

@@ -10,7 +10,10 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import unittest
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -46,13 +49,49 @@ def must_not_send(*a):
     raise AssertionError("the transport was called")
 
 
+class LocalApi:
+    """A scripted API on 127.0.0.1 for the real transport: `answer(handler)` writes each reply on the socket."""
+
+    def __init__(self, answer):
+        seen = self.seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def _any(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.command, self.path, self.headers.get("x-api-key"), body))
+                answer(self)
+            do_GET = do_POST = _any
+
+            def log_message(self, *a):
+                pass
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        self.url = "http://127.0.0.1:%d" % self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, args=(0.02,), daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def answers(status, body, length=None):
+    """An answer for LocalApi; `length` other than the body's makes a reply that breaks off."""
+    def go(h):
+        h.send_response(status)
+        h.send_header("Content-Length", str(len(body) if length is None else length))
+        h.end_headers()
+        h.wfile.write(body)
+    return go
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name) / "quorum"
-        self.env = {k: os.environ.get(k) for k in ("QUORUM_CONFIG_DIR", "QUORUM_MODEL_FAKE")}
+        self.env = {k: os.environ.get(k) for k in ("QUORUM_CONFIG_DIR", "QUORUM_MODEL_FAKE", "QUORUM_MODEL_FAKE_API")}
         os.environ["QUORUM_CONFIG_DIR"] = str(self.dir)
-        os.environ.pop("QUORUM_MODEL_FAKE", None)
+        for k in ("QUORUM_MODEL_FAKE", "QUORUM_MODEL_FAKE_API"):
+            os.environ.pop(k, None)
         self.sleeps = []
         self._sleep = model_api._sleep
         model_api._sleep = self.sleeps.append
@@ -163,9 +202,28 @@ class CallCase(Base):
             model_api.call("s", "u", transport=t)
         self.assertEqual(model_api.spend_month()["calls"], 1)
 
-    def test_max_tokens_is_an_error(self):
-        with self.assertRaisesRegex(model_api.ModelError, "max_tokens"):
+    def test_an_answer_cut_short_says_so_and_what_it_cost(self):
+        with self.assertRaisesRegex(model_api.ModelError, r"cut off at its limit \(4000 tokens\).*not kept; it cost \$0\.0070: try again"):
             model_api.call("s", "u", transport=Recorder(reply("half", stop="max_tokens")))
+        self.assertEqual(model_api.spend_month()["calls"], 1)
+
+    def test_an_answer_that_breaks_its_schema_is_an_error_and_not_an_empty_answer(self):
+        # A reply of another shape read as an empty one: the caller moved past what it had asked about and it was never told.
+        item = {"type": "object", "properties": {"by": {"type": "string", "enum": ["you", "claude"]}}, "required": ["by"]}
+        schema = {"type": "object", "additionalProperties": False, "required": ["a", "xs"],
+                  "properties": {"a": {"type": "string"}, "xs": {"type": "array", "items": item}, "n": {"type": "integer"},
+                                 "b": {"type": "boolean"}, "any": {}}}
+        for bad, where in (("SAMPLE: not JSON", "not JSON"), ("[]", "it is not an object"), ('{"answer": "SAMPLE"}', "no a"),
+                           ('{"a": "x"}', "no xs"), ('{"a": {"text": "x"}, "xs": []}', "a is not a string"),
+                           ('{"a": "x", "xs": {"by": "you"}}', "xs is not a list"),
+                           ('{"a": "x", "xs": [], "n": true}', "n is not a number"), ('{"a": "x", "xs": [], "b": 1}', "b is not true or false")):
+            with self.assertRaises(model_api.ModelError, msg=bad) as cm:
+                model_api.call("s", "u", schema=schema, transport=Recorder(reply(bad)))
+            self.assertRegex(str(cm.exception), r"not in the form asked for \(%s\).*it cost \$0\.0070: try again" % where)
+        # An extra key is let by, and what is inside a list is the caller's to read: it drops an entry it cannot use.
+        good = {"a": "x", "xs": [{"by": "you"}, {"by": "someone"}, 3], "n": 3, "b": False, "any": True, "more": "SAMPLE"}
+        self.assertEqual(model_api.call("s", "u", schema=schema, transport=Recorder(reply(json.dumps(good))))["json"], good)
+        self.assertEqual(model_api.spend_month()["calls"], 9)          # each one was answered, so each one was paid
 
     def test_the_ledger_takes_the_real_cost_from_usage(self):
         t = Recorder(reply(usage={"input_tokens": 1000, "output_tokens": 500, "cache_read_input_tokens": 1_000_000,
@@ -217,9 +275,13 @@ class CallCase(Base):
         self.assertEqual(len(t.requests), 3)
         self.assertEqual(self.sleeps, [3.0, 4.0])
         t = Recorder(busy)
-        with self.assertRaisesRegex(model_api.ModelError, "HTTP 529: overloaded_error"):
+        with self.assertRaisesRegex(model_api.ModelError, r"^Anthropic is overloaded \(529\): try again in a few minutes$"):
             model_api.call("s", "u", transport=t)
         self.assertEqual(len(t.requests), 3)           # the first try and two retries
+        for status, words in ((429, r"slow down \(429\): wait a minute, then try again"), (500, r"error of its own \(500\): try again in a few minutes")):
+            with self.assertRaisesRegex(model_api.ModelError, words):
+                model_api.call("s", "u", transport=Recorder((status, {}, b"{}")))
+        self.assertEqual(model_api.spend_month()["calls"], 1)          # no row for what was never answered
 
     def test_the_key_never_appears_in_an_error(self):
         echo = (400, {}, json.dumps({"type": "error", "error": {"type": "invalid_request_error",
@@ -228,8 +290,234 @@ class CallCase(Base):
             model_api.call("s", "u", transport=Recorder(echo))
         self.assertNotIn(KEY, str(cm.exception))
         self.assertIn("invalid_request_error", str(cm.exception))
-        with self.assertRaisesRegex(model_api.ModelError, r"^the key was refused \(401\)$"):
+        with self.assertRaisesRegex(model_api.ModelError, r"^the key was refused \(401\): paste a new one on the Agent tab$"):
             model_api.call("s", "u", transport=Recorder((401, {}, b"{}")))
+
+    def test_the_cap_says_when_it_starts_over(self):
+        for now, day in ((datetime(2026, 10, 17, 13, 30, tzinfo=timezone.utc), "1 November"),
+                         (datetime(2026, 12, 31, 14, 0, tzinfo=timezone.utc), "1 January"),
+                         (datetime(2026, 10, 31, 16, 0, tzinfo=timezone.utc), "1 December")):     # already November in KST
+            (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {model_api.month_of(now): {"usd": 39.9999, "calls": 7}}}))
+            with self.assertRaisesRegex(model_api.CapReached, r"nothing was sent; it starts over on %s \(KST\)$" % day):
+                model_api.call("s", "u", transport=must_not_send, now=now)
+
+
+class ReachCase(Base):
+    """The real transport against a socket on this machine: every way a request can fail to be answered is a ModelError in
+    plain words, never an exception the caller does not catch (the page showed its traceback)."""
+
+    def go(self, answer, timeout=5):
+        api = LocalApi(answer)
+        self.addCleanup(api.close)
+        return model_api.http_transport("POST", api.url + "/v1/messages", {}, b"{}", timeout)
+
+    def test_a_connection_that_breaks_off_half_way(self):
+        with self.assertRaisesRegex(model_api.ModelError, "^the connection to Anthropic broke off before the answer ended: try again$"):
+            self.go(answers(200, b'{"half":', length=100))
+        with self.assertRaisesRegex(model_api.ModelError, "broke off"):                  # an error's own body can break off too
+            self.go(answers(500, b'{"half":', length=100))
+
+    def test_no_answer_in_time_is_not_no_network(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with self.assertRaisesRegex(model_api.ModelError, "^Anthropic did not answer in 1 s: try again in a few minutes$"):
+            self.go(lambda h: gate.wait(5), timeout=1)
+
+        def slow_body(h):
+            h.send_response(200)
+            h.send_header("Content-Length", "10")
+            h.end_headers()
+            h.wfile.flush()
+            gate.wait(5)
+        with self.assertRaisesRegex(model_api.ModelError, "did not answer in 1 s"):
+            self.go(slow_body, timeout=1)
+
+    def test_nothing_there(self):
+        api = LocalApi(answers(200, b"{}"))
+        api.close()
+        with self.assertRaisesRegex(model_api.ModelError, r"^could not reach Anthropic \(Connection refused\): check this Mac's network, then try again$"):
+            model_api.http_transport("GET", api.url, {}, None, 5)
+
+
+class LedgerCase(Base):
+    """A ledger that cannot be read whole: it read as $0 spent, and the cap let another month's worth through."""
+
+    NOW = datetime(2026, 10, 17, 13, 30, tzinfo=timezone.utc)
+    WHOLE = json.dumps({"months": {"2026-09": {"usd": 12.5, "calls": 40}, "2026-10": {"usd": 39.5, "calls": 91}}}, indent=1) + "\n"
+
+    def setUp(self):
+        super().setUp()
+        model_api.save_key(KEY)
+        self.spend = self.dir / "anthropic-spend.json"
+
+    def broken(self, text):
+        self.spend.write_text(text)
+        sp = model_api.spend_month(self.NOW)
+        with self.assertRaises(model_api.CapReached) as cm:           # what stops a refresh, and a 402 on the web
+            model_api.call("s", "u", transport=must_not_send, now=self.NOW)
+        self.assertEqual(self.spend.read_text(), text)                # kept as it is, and nothing beside it
+        self.assertFalse([p for p in self.dir.iterdir() if p.name.startswith("anthropic-spend") and p != self.spend])
+        return sp, str(cm.exception), model_api.stopped(self.NOW)
+
+    def test_no_paid_call_leaves_on_a_ledger_cut_short_and_it_is_never_written_over(self):
+        cut = self.WHOLE[:self.WHOLE.rindex('"calls"')]               # October's spend is whole, the rest is gone
+        sp, said, stop = self.broken(cut)
+        self.assertEqual(sp, {"month": "2026-10", "usd": 39.5, "calls": 0, "cap_usd": 40.0, "broken": True})
+        self.assertEqual(said, "this month's spend cannot be read (at least $39.50), so the $40.00 cap cannot be held; nothing was sent: "
+                               "have a Claude Code session repair %s" % self.spend)
+        self.assertEqual(stop, {"why": "ledger", "at": None, "until": None, "path": str(self.spend), "usd": 39.5})
+
+    def test_a_number_cut_short_is_not_counted(self):
+        cut = self.WHOLE[:self.WHOLE.rindex("9.5")]                    # "usd": 3 is what is left of 39.5
+        sp, said, stop = self.broken(cut)
+        self.assertEqual((sp["usd"], sp["broken"], stop["usd"]), (0.0, True, None))
+        self.assertIn("this month's spend cannot be read, so the $40.00 cap", said)
+
+    def test_whatever_is_not_a_ledger_holds_every_call(self):
+        for text in ("", "[]", "{}", '{"months": []}', '{"months": {"2026-10": {}}}', '{"months": {"2026-10": {"usd": NaN, "calls": 1}}}',
+                     '{"months": {"2026-10": {"usd": -5, "calls": 1}}}', '{"months": {"2026-10": {"usd": "39", "calls": 1}}}',
+                     '{"months": {"2026-10": {"usd": true, "calls": 1}}}'):
+            self.assertEqual(self.broken(text)[2]["why"], "ledger", text)
+
+    def test_no_ledger_yet_is_a_month_not_begun_and_a_repaired_one_goes_on(self):
+        self.assertEqual(model_api.spend_month(self.NOW), {"month": "2026-10", "usd": 0.0, "calls": 0, "cap_usd": 40.0})
+        self.broken(self.WHOLE[:40])
+        self.spend.write_text(self.WHOLE)
+        self.assertIsNone(model_api.stopped(self.NOW))
+        model_api.call("s", "u", max_tokens=100, transport=Recorder(reply(usage={"input_tokens": 2, "output_tokens": 1})), now=self.NOW)
+        self.assertEqual(model_api.spend_month(self.NOW)["calls"], 92)
+
+    def test_a_key_refused_before_it_broke_keeps_its_time(self):
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=Recorder((401, {}, b"{}")), now=self.NOW)
+        self.spend.write_text("{")
+        with self.assertRaises(model_api.ModelError):
+            model_api.list_models(transport=Recorder((401, {}, b"{}")))
+        self.spend.unlink()
+        self.assertEqual(model_api.stopped(self.NOW), {"why": "key", "at": "2026-10-17T13:30:00Z", "until": None})
+
+    def test_the_line_for_the_command_line(self):
+        self.assertIsNone(model_api.stop_line(self.NOW))
+        self.spend.write_text(self.WHOLE[:self.WHOLE.rindex('"calls"')])
+        self.assertEqual(model_api.stop_line(self.NOW), "this month's spend cannot be read (at least $39.50), so the $40.00 cap cannot be held; "
+                         "nothing is sent: have a Claude Code session repair %s" % self.spend)
+
+    def test_the_key_check_costs_nothing_and_still_goes(self):
+        self.spend.write_text("{")
+        model_api.list_models(transport=Recorder((200, {}, b'{"data": []}')))
+        self.assertEqual(self.spend.read_text(), "{")
+
+    def test_one_that_breaks_while_a_call_runs_is_not_written_over(self):
+        def t(*a):
+            self.spend.write_text("{ half")
+            return reply("fine")
+        self.assertEqual(model_api.call("s", "u", transport=t, now=self.NOW)["text"], "fine")        # paid for: it is given
+        self.assertEqual(self.spend.read_text(), "{ half")
+
+    def test_a_file_is_on_the_disk_before_it_takes_the_old_ones_place(self):
+        # Without it a power cut can leave the new name on an empty file: the one way our own write could cut it.
+        did, fsync, replace = [], os.fsync, os.replace
+        os.fsync = lambda fd: (did.append("fsync"), fsync(fd))[1]
+        os.replace = lambda a, b: (did.append("replace"), replace(a, b))[1]
+        try:
+            model_api._write_private(self.spend, self.WHOLE)
+        finally:
+            os.fsync, os.replace = fsync, replace
+        self.assertEqual((did, self.spend.read_text()), (["fsync", "replace"], self.WHOLE))
+
+
+class StoppedCase(Base):
+    """What made the last call impossible is remembered while it stands, so a page opened later says it: a key refused
+    on 12-13 was found on 12-24."""
+
+    NOW = datetime(2026, 10, 17, 13, 30, tzinfo=timezone.utc)
+    REFUSED = (401, {}, b"{}")
+
+    def setUp(self):
+        super().setUp()
+        model_api.save_key(KEY)
+
+    def refused(self, now=None):
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=Recorder(self.REFUSED), now=now or self.NOW)
+
+    def test_a_refused_key_stands_until_a_call_works(self):
+        self.assertIsNone(model_api.stopped(self.NOW))
+        self.refused()
+        want = {"why": "key", "at": "2026-10-17T13:30:00Z", "until": None}
+        self.assertEqual(model_api.stopped(self.NOW), want)
+        self.refused(self.NOW + timedelta(days=9))                    # still refused: since when is what it says
+        self.assertEqual(model_api.stopped(self.NOW + timedelta(days=40)), want)
+        self.assertNotIn(KEY, (self.dir / "agent.json").read_text())
+        self.assertEqual(stat.S_IMODE((self.dir / "agent.json").stat().st_mode), 0o600)
+        model_api.call("s", "u", transport=Recorder(reply()), now=self.NOW)
+        self.assertIsNone(model_api.stopped(self.NOW))
+
+    def test_a_new_key_or_no_key_ends_it(self):
+        self.refused()
+        model_api.save_key(KEY[:-4] + "ABCD")
+        self.assertIsNone(model_api.stopped(self.NOW))
+        self.refused()
+        (self.dir / "anthropic.key").write_text(KEY + "\n")           # put there by hand
+        self.assertIsNone(model_api.stopped(self.NOW))
+        self.refused()
+        model_api.save_key(KEY)                                       # the same one saved again: he has seen to it
+        self.assertIsNone(model_api.stopped(self.NOW))
+        self.refused()
+        model_api.remove_key()
+        self.assertIsNone(model_api.stopped(self.NOW))
+
+    def test_the_key_check_says_it_too_and_only_of_the_key_on_file(self):
+        with self.assertRaises(model_api.ModelError):
+            model_api.list_models(KEY[:-4] + "ABCD", transport=Recorder(self.REFUSED))      # a pasted one, not saved
+        self.assertIsNone(model_api.stopped(self.NOW))
+        with self.assertRaises(model_api.ModelError):
+            model_api.list_models(transport=Recorder(self.REFUSED))
+        self.assertEqual(model_api.stopped(self.NOW)["why"], "key")
+        model_api.list_models(transport=Recorder((200, {}, b'{"data": []}')))
+        self.assertIsNone(model_api.stopped(self.NOW))
+
+    def test_the_one_line_for_the_command_line(self):
+        self.assertIsNone(model_api.stop_line(self.NOW))
+        self.refused()
+        self.assertEqual(model_api.stop_line(self.NOW + timedelta(days=11)), "Anthropic refused the key on file, since 2026-10-17 22:30 KST: "
+                         "nothing new can be told; paste a new one on Agent (Radio Studio)")
+        o = json.loads((self.dir / "agent.json").read_text())
+        o["stopped"]["at"] = None                                     # a hand-edited file never breaks the readout
+        (self.dir / "agent.json").write_text(json.dumps(o))
+        self.assertEqual(model_api.stop_line(self.NOW), "Anthropic refused the key on file: nothing new can be told; paste a new one on Agent (Radio Studio)")
+        model_api.remove_key()
+        self.assertEqual(model_api.stop_line(self.NOW), "no key on file: nothing new can be told; paste one on Agent (Radio Studio)")
+        (self.dir / "anthropic.key").write_text("SAMPLE: not a key\n")
+        self.assertEqual(model_api.stop_line(self.NOW), "the key file does not hold an Anthropic key: nothing new can be told; "
+                         "paste a new one on Agent (Radio Studio)")
+        model_api.save_key(KEY)
+        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u", transport=must_not_send, now=self.NOW)
+        self.assertEqual(model_api.stop_line(self.NOW), "this month's $40.00 cap is reached: nothing new can be told until 1 November (KST)")
+        self.assertIsNone(model_api.stop_line(self.NOW + timedelta(days=20)))
+
+    def test_the_cap_stands_for_its_month(self):
+        spend = self.dir / "anthropic-spend.json"
+        spend.write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u", transport=must_not_send, now=self.NOW)
+        self.assertEqual(model_api.stopped(self.NOW), {"why": "cap", "at": "2026-10-17T13:30:00Z", "until": "2026-11-01"})
+        self.assertIsNone(model_api.stopped(self.NOW + timedelta(days=20)))
+        model_api.list_models(transport=Recorder((200, {}, b'{"data": []}')))      # the key works: the cap still stands
+        model_api.save_key(KEY)
+        self.assertEqual(model_api.stopped(self.NOW)["why"], "cap")
+        self.assertEqual(json.loads(spend.read_text())["months"]["2026-10"]["calls"], 7)
+
+    def test_a_busy_hour_and_the_fake_leave_nothing_behind(self):
+        with self.assertRaises(model_api.ModelError):
+            model_api.call("s", "u", transport=Recorder((529, {}, b"{}")), now=self.NOW)
+        self.assertIsNone(model_api.stopped(self.NOW))
+        self.refused()
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        model_api.call("s", "u")
+        self.assertEqual(model_api.stopped(self.NOW)["why"], "key")
 
 
 class ModelsCase(Base):
@@ -308,6 +596,66 @@ class FakeCase(Base):
         os.environ["QUORUM_MODEL_FAKE"] = "1"                    # fake=False is the real door, even under the env
         with self.assertRaises(model_api.ModelError):
             model_api.call("s", "u", schema=schema, fake=False, transport=must_not_send)      # no key: nothing sent
+
+
+class FakeApiCase(Base):
+    """QUORUM_MODEL_FAKE_API: the failure walk's scripted API. Under the fake only, the whole real door (the key on
+    file, the cap, the ledger, urllib) runs against an address on this machine."""
+
+    def scripted(self, answer):
+        api = LocalApi(answer)
+        self.addCleanup(api.close)
+        os.environ["QUORUM_MODEL_FAKE_API"] = api.url
+        return api
+
+    def test_under_the_fake_the_real_door_runs_against_the_scripted_api(self):
+        _s, _h, body = reply("fine", usage={"input_tokens": 1000, "output_tokens": 100})
+        api = self.scripted(answers(200, body))
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        with self.assertRaisesRegex(model_api.ModelError, "no key"):
+            model_api.call("s", "u")
+        self.assertEqual(api.seen, [])
+        model_api.save_key(KEY)
+        self.assertEqual(model_api.call("s", "u")["text"], "fine")
+        self.assertEqual([(m, p, k) for m, p, k, _b in api.seen], [("POST", "/v1/messages", KEY)])
+        self.assertEqual(model_api.spend_month()["calls"], 1)
+        self.assertEqual(model_api.call("s", "u", fake=True, transport=must_not_send)["text"], "fine")   # the web server's way
+        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {model_api.month_of(): {"usd": 39.9999, "calls": 7}}}))
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u")
+        self.assertEqual(len(api.seen), 2)
+
+    def test_the_models_list_asks_the_scripted_api_too(self):
+        api = self.scripted(answers(401, b"{}"))
+        model_api.save_key(KEY)
+        for kw in ({"transport": model_api.fake_door()}, {}):
+            os.environ["QUORUM_MODEL_FAKE"] = "1"
+            with self.assertRaisesRegex(model_api.ModelError, "refused"):
+                model_api.list_models(**kw)
+        self.assertEqual([p.split("?")[0] for _m, p, _k, _b in api.seen], ["/v1/models"] * 2)
+
+    def test_without_the_fake_it_changes_nothing(self):
+        os.environ["QUORUM_MODEL_FAKE_API"] = "http://127.0.0.1:9"
+        model_api.save_key(KEY)
+        t = Recorder(reply("fine"))
+        keep, model_api.http_transport = model_api.http_transport, t
+        try:
+            self.assertEqual(model_api.call("s", "u")["text"], "fine")
+        finally:
+            model_api.http_transport = keep
+        self.assertEqual(t.requests[0]["url"], "https://api.anthropic.com/v1/messages")
+
+    def test_only_this_machine_and_only_with_its_own_config_folder(self):
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        model_api.save_key(KEY)
+        for bad in ("https://api.example.com", "http://127.0.0.1:80.example.com", "http://127.0.0.1:4801/x", "http://localhost:4801"):
+            os.environ["QUORUM_MODEL_FAKE_API"] = bad
+            with self.assertRaisesRegex(model_api.ModelError, "QUORUM_MODEL_FAKE_API"):
+                model_api.call("s", "u")
+        os.environ["QUORUM_MODEL_FAKE_API"] = "http://127.0.0.1:9"
+        os.environ.pop("QUORUM_CONFIG_DIR")          # the owner's own key is never sent there
+        with self.assertRaisesRegex(model_api.ModelError, "QUORUM_CONFIG_DIR"):
+            model_api.call("s", "u")
 
 
 if __name__ == "__main__":

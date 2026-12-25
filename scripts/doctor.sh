@@ -27,8 +27,11 @@ if [ -s "$cfg/anthropic.key" ]; then
     d=$(stat -f %Lp "$cfg" 2>/dev/null || stat -c %a "$cfg" 2>/dev/null)
     [ "$m" = 600 ] || [ "$m" = 400 ] && [ "$d" = 700 ] && ok "anthropic key on file ($cfg, 0$m in a 0$d folder)" \
         || bad "anthropic key at $cfg/anthropic.key is mode 0$m in a 0$d folder: chmod 600 it, 700 the folder"
+    # What stopped the last call and still stands (a refused key, the cap, a spend ledger that cannot be read): from the files, no request sent.
+    stop=$(QUORUM_CONFIG_DIR="$cfg" python3 -c "import sys; sys.path.insert(0, '$REPO_ROOT/scripts'); import model_api; print(model_api.stop_line() or '')" 2>/dev/null)
+    [ -n "$stop" ] && warn "$stop"
 else
-    warn "no anthropic key at $cfg/anthropic.key: Story needs one (Radio Studio > Agent) or --fake"
+    warn "no anthropic key at $cfg/anthropic.key: paste one on Agent (Radio Studio); Story, Trend and Terms need it, or --fake"
 fi
 command -v claude >/dev/null && ok "claude on PATH (overnight)" || warn "claude not on PATH: overnight will not start"
 # Overnight: every Bash command of the night runs sandboxed, and the night will not start without it.

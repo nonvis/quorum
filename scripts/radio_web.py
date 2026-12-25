@@ -149,7 +149,7 @@ class App:
         except ValueError as e:
             raise HttpError(400, str(e))
         sp = model_api.spend_month(self.now())
-        v["spend"] = {"month": sp["month"], "usd": sp["usd"], "cap_usd": sp["cap_usd"]}
+        v["spend"] = {k: sp[k] for k in ("month", "usd", "cap_usd", "broken") if k in sp}
         v["agent"] = {"present": model_api.key_status()["present"]}
         return v
 
@@ -243,7 +243,7 @@ class App:
 
     # ── the agent (#135): key, model, spend; the key never leaves ─────────────
     def _transport(self):
-        return model_api.fake_transport if self.fake else None
+        return model_api.fake_door() if self.fake else None
 
     def agent(self):
         k = model_api.key_status()
@@ -253,7 +253,8 @@ class App:
             p = model_api.price(model)
             models.append({"id": model, "name": model, "in": p["in"] if p else None, "out": p["out"] if p else None})
         return {"key": {"present": k["present"], "tail": k["tail"], "mode_ok": k["mode_ok"], "problem": k.get("problem")}, "model": model,
-                "models": models, "spend": model_api.spend_month(self.now()), "sent_line": SENT_LINE}
+                "models": models, "spend": model_api.spend_month(self.now()), "sent_line": SENT_LINE,
+                "stopped": model_api.stopped(self.now())}
 
     def agent_check(self, body):
         key = body.get("key")
@@ -413,8 +414,8 @@ class Handler(BaseHTTPRequestHandler):
         m, a = self.command, self.app
         q = parse_qs(u.query)
         if parts == ["health"] and m == "GET":
-            return self._send(200, {"ok": True, "fake": a.fake,
-                                    "agent": {"present": model_api.key_status()["present"]},
+            return self._send(200, {"ok": True, "fake": a.fake and not model_api.fake_api(),   # the page as the real door makes it
+                                    "agent": {"present": model_api.key_status()["present"]}, "stopped": model_api.stopped(a.now()),
                                     "vault": str(a.vault), "store": str(a.store_root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})
         if parts[:1] == ["projects"]:

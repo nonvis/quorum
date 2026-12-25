@@ -2,7 +2,8 @@
 """quorum story — an active project's today, told from its Claude Code sessions (#133, #134).
 
   python3 scripts/story.py
-      With no project: per project the days with a story among the days kept and the last one, and
+      With no project: what stops every call, when something does (no key, a refused one, the cap, a spend
+      ledger that cannot be read); per project the days with a story among the days kept and the last one, and
       this month's spend against the cap ($0, nothing written; tell_view).
   python3 scripts/story.py <project> [--refresh] [--session <id>] [--fake] [--json]
       Print today's story of each session that touched the project ($0 without --refresh).
@@ -1194,10 +1195,17 @@ def load_state(p):
         return None
 
 
+def unreadable(p):
+    """A story file is there and is not a story: cut short, or not JSON."""
+    return Path(p).is_file() and load_state(p) is None
+
+
 def save_state(p, st):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
     tmp.write_text(json.dumps(st, ensure_ascii=False))
+    if unreadable(p):
+        radio_store.keep_aside(p)
     os.replace(tmp, p)
 
 
@@ -1836,8 +1844,8 @@ def finish_yesterday(pid, sdir, today_ids, vault, now, transport=None, log=None,
 def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None, session=None, transport=None,
                     log=None, on_session=None, home=None):
     """Check every session of the project today (or one), after finishing yesterday's sessions that stopped
-    before midnight (a full refresh only). Returns {"cost_usd", "sessions", "closed", "errors"}; a CapReached
-    stops the rest (every later call would be refused too)."""
+    before midnight (a full refresh only). Returns {"cost_usd", "sessions", "closed", "errors"}; a CallsStopped (no
+    key, a refused one, the cap) stops the rest: every later call would be refused too."""
     now = now or datetime.now(timezone.utc)
     sdir = stories_dir(store_root)
     prepare(sdir, now, projects, vault, roots, home)
@@ -1851,7 +1859,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
         try:
             out["closed"] = finish_yesterday(pid, sdir, {s["id"] for s in sess}, vault, now, transport, log, projects,
                                              roots, home)
-        except model_api.CapReached as e:
+        except model_api.CallsStopped as e:
             out["errors"].append(str(e))
             return out
         except model_api.ModelError as e:
@@ -1860,7 +1868,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
     for s in sorted(sess, key=lambda s: s.get("started") or ""):
         try:
             r = check_session(s, vault, sdir, now, transport, log, catalog=projects, roots=roots)
-        except model_api.CapReached as e:
+        except model_api.CallsStopped as e:
             out["errors"].append(str(e))
             break
         except model_api.ModelError as e:
@@ -1942,7 +1950,8 @@ def kept_window(now=None):
 def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False):
     """An earlier kept day of the project (#151), read from the store alone ($0 and read only: no transcript,
     no sweep, nothing written): each story told that day that names the project, newest activity first, never
-    live, nothing pending. A day that is not one of the days kept, or not a date, is a ValueError."""
+    live, nothing pending; and under `unreadable`, when there are any, the day's files that could not be read (whose
+    they are is in them). A day that is not one of the days kept, or not a date, is a ValueError."""
     if not isinstance(day, str) or not DAY_RE.match(day) or day not in kept_window(now):
         raise ValueError("not one of the days kept: %r" % (day,))
     views = []
@@ -1955,7 +1964,9 @@ def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False
              "cwd": None, "size": st["offset"], "start": None, "subs": {}}
         views.append(session_view(s, st, detail, vault=_real(vault)))
     views.sort(key=lambda x: x.get("last") or "", reverse=True)
-    return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
+    v = {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
+    broken = [str(f) for f in day_files(stories_dir(store_root), day) if unreadable(f)]
+    return dict(v, unreadable=broken) if broken else v
 
 
 def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
@@ -1991,7 +2002,8 @@ def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
 
 def project_story(pid, projects, vault, store_root=None, now=None, roots=None, home=None, detail=False, day=None):
     """The project's story today, as the web reads it ($0): {project, name, day, sessions: [...]}. With an
-    earlier `day`, that day from the store alone (day_story)."""
+    earlier `day`, that day from the store alone (day_story). A session whose kept story cannot be read has no story
+    and says `unreadable`."""
     now = now or datetime.now(timezone.utc)
     if day is not None and day != day_of(now):
         return day_story(pid, projects, vault, day, store_root, now, detail)
@@ -2001,8 +2013,10 @@ def project_story(pid, projects, vault, store_root=None, now=None, roots=None, h
     sess = today_sessions(pid, projects, vault, roots, now, home, store_root)
     views = []
     for s in sess:
-        st = load_state(state_path(sdir, s["id"], day))
-        views.append(session_view(s, st if st and st.get("day") == day else None, detail, vault=_real(vault)))
+        p = state_path(sdir, s["id"], day)
+        st = load_state(p)
+        view = session_view(s, st if st and st.get("day") == day else None, detail, vault=_real(vault))
+        views.append(dict(view, unreadable=True) if unreadable(p) else view)
     return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
 
 
@@ -2016,7 +2030,8 @@ def _told(st):
 def tell_view(projects, store_root=None, now=None):
     """What `quorum story` prints with no project ($0, nothing written, nothing swept): for each active project
     the days with a story among the days the store keeps (radio_store.STORY_KEEP_DAYS, today the last) and the
-    last such day; the same over any project, with the days since; this month's spend against the cap. A day
+    last such day; the same over any project, with the days since; this month's spend against the cap; and what
+    stops every call, or None (`stop`, model_api.stop_line). A day
     counts for a project when a story kept that day names it (the state's `projects`); a story kept without
     them counts for any project only."""
     now = now or datetime.now(timezone.utc)
@@ -2046,7 +2061,7 @@ def tell_view(projects, store_root=None, now=None):
                          for p, d in days.items()],
             "any": {"days": len(told_days), "last": last,
                     "ago": (today - date.fromisoformat(last)).days if last else None},
-            "spend": model_api.spend_month(now)}
+            "spend": model_api.spend_month(now), "stop": model_api.stop_line(now)}
 
 
 def _count(n, one):
@@ -2054,6 +2069,8 @@ def _count(n, one):
 
 
 def print_tell(v):
+    if v["stop"]:
+        print("! " + v["stop"])
     print("Stories kept, last %d days (%s → %s, KST)" % (v["keep_days"], v["window"][0], v["window"][1]))
     w = max([len("any project")] + [len(p["id"]) for p in v["projects"]])
     for p in v["projects"]:
@@ -2065,7 +2082,10 @@ def print_tell(v):
     else:
         print("  %-*s  0 of %d days · no story kept" % (w, "any project", v["keep_days"]))
     s = v["spend"]
-    print("This month (%s): $%.2f of $%.2f in %s" % (s["month"], s["usd"], s["cap_usd"], _count(s["calls"], "call")))
+    if s.get("broken"):
+        print("This month (%s): %s of $%.2f" % (s["month"], "at least $%.2f" % s["usd"] if s["usd"] else "not known,", s["cap_usd"]))
+    else:
+        print("This month (%s): $%.2f of $%.2f in %s" % (s["month"], s["usd"], s["cap_usd"], _count(s["calls"], "call")))
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
@@ -2124,7 +2144,8 @@ def print_story(v):
 USAGE = """usage: quorum story
        quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
        python3 scripts/story.py refresh <project> [--session <id>] [--events] [--fake]
-  With no project: the days with a story per project among the days kept, the last one, and this
+  With no project: what stops every call, when something does (no key, a refused one, the cap); then
+  the days with a story per project among the days kept, the last one, and this
   month's spend against the cap ($0, nothing written).
   Today's work on a project, told from its Claude Code sessions (KST midnight → now).
   --refresh checks each session first: only the part written since the last check is sent, with the

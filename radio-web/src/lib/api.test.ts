@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError } from './api';
+import { api, ApiError, failures, onAnswer, SERVER_DOWN } from './api';
 import type { Agent, Stories, TermList, TermLookup } from './types';
 
 interface Sent {
@@ -212,6 +212,66 @@ describe('terms', () => {
     expect(e).toBeInstanceOf(ApiError);
     expect(e.status).toBe(402);
     expect(e.message).toContain('nothing was sent');
+  });
+});
+
+describe('a model call that failed', () => {
+  it('brings the server’s words and its status', async () => {
+    serve(() => ({ status: 502, body: { error: 'the key was refused (401): paste a new one on the Agent tab' } }));
+    for (const ask of [() => api.tellTrend('sample'), () => api.explainTerm('sample', 'P3'), () => api.checkKey()]) {
+      const e = await ask().catch((x) => x);
+      expect(e).toBeInstanceOf(ApiError);
+      expect([e.status, e.message]).toEqual([502, 'the key was refused (401): paste a new one on the Agent tab']);
+    }
+  });
+});
+
+describe('the studio’s own server gone', () => {
+  it('says so and what to do, never "TypeError: Failed to fetch"', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
+    const e = await api.stories('sample').catch((x) => x);
+    expect(e).toBeInstanceOf(ApiError);
+    expect([e.status, e.message]).toEqual([0, SERVER_DOWN]);
+    expect(SERVER_DOWN).toContain('quorum web start');
+  });
+
+  it('is the same when it goes while it answers', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, text: () => Promise.reject(new TypeError('network error')) })));
+    expect((await api.agent().catch((x) => x)).status).toBe(0);
+  });
+
+  it('is heard by the app, and so is its coming back', async () => {
+    const heard: [string, number | null][] = [];
+    const off = onAnswer((method, e) => heard.push([method, e ? e.status : null]));
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
+    await api.health().catch(() => undefined);
+    serve((s) => (s.method === 'GET' ? { body: {} } : { status: 409, body: { error: 'a job is already running' } }));
+    await api.health();
+    await api.refreshStories({ project: 'sample' }).catch(() => undefined);
+    off();
+    await api.health();
+    expect(heard).toEqual([['GET', 0], ['GET', null], ['POST', 409]]);
+  });
+});
+
+describe('a refresh’s errors by reason', () => {
+  it('says a reason once, with every session it stopped', () => {
+    expect(failures([
+      'session 5e551001: the key was refused (401): paste a new one on the Agent tab',
+      'session 5e551002: the key was refused (401): paste a new one on the Agent tab',
+      'session 5e551003: Anthropic is overloaded (529): try again in a few minutes',
+    ])).toEqual([
+      { text: 'the key was refused (401): paste a new one on the Agent tab', sessions: ['5e551001', '5e551002'] },
+      { text: 'Anthropic is overloaded (529): try again in a few minutes', sessions: ['5e551003'] },
+    ]);
+  });
+
+  it('keeps an error that names no session as it is', () => {
+    expect(failures(['this month’s cap is $40.00: nothing was sent', 'yesterday: SAMPLE'])).toEqual([
+      { text: 'this month’s cap is $40.00: nothing was sent', sessions: [] },
+      { text: 'yesterday: SAMPLE', sessions: [] },
+    ]);
+    expect(failures([])).toEqual([]);
   });
 });
 

@@ -371,6 +371,42 @@ class ListCase(Base):
         self.assertTrue(t["mentions"])
 
 
+class BrokenListCase(Base):
+    """A list cut short on disk: it read as an empty one, and the next add wrote over it, explanations and all."""
+
+    def setUp(self):
+        super().setUp()
+        model_api.save_key(KEY)
+        terms.add("sample", "P3", self.vault, self.store, now=NOW)
+        self.path = self.store / "terms" / "sample.json"
+        self.half = self.path.read_bytes()[:200]
+        self.path.write_bytes(self.half)
+        self.aside = self.path.with_name("sample.json.unreadable")
+
+    def files(self):
+        return sorted(p.name for p in self.path.parent.iterdir() if not p.name.startswith("."))
+
+    def test_it_says_so_and_nothing_that_fails_moves_it(self):
+        self.assertEqual(terms.list_terms("sample", self.store), {"project": "sample", "terms": [], "unreadable": str(self.path)})
+        with self.assertRaises(KeyError):
+            terms.remove("sample", "P3", self.store)
+        with self.assertRaises(KeyError):
+            terms.explain("sample", "P3", self.vault, self.store, transport=must_not_send, now=NOW)
+        with self.assertRaises(ValueError):
+            terms.add("sample", "  ", self.vault, self.store, now=NOW)
+        self.assertEqual((self.path.read_bytes(), self.files()), (self.half, ["sample.json"]))
+
+    def test_the_next_add_keeps_it_beside_the_new_list(self):
+        v = terms.add("sample", "SX-43", self.vault, self.store, now=NOW)
+        self.assertEqual(([t["term"] for t in v["terms"]], "unreadable" in v), (["SX-43"], False))
+        self.assertEqual(self.aside.read_bytes(), self.half)
+        self.path.write_text("[]")                                    # broken another way: the first one keeps its place
+        self.assertEqual(terms.list_terms("sample", self.store)["unreadable"], str(self.path))
+        terms.add("sample", "P3", self.vault, self.store, now=NOW)
+        self.assertEqual((self.aside.read_bytes(), self.files()),
+                         (self.half, ["sample.json", "sample.json.unreadable", "sample.json.unreadable-2"]))
+
+
 # ── explain: one call, cached by what it read ───────────────────────────────
 
 class ExplainCase(Base):
@@ -552,6 +588,14 @@ class CliCase(Base):
         self.assertEqual(json.loads(p.stdout)["name"], "SAMPLE lantern step")
         p = self.run_cli("lookup", "nope", "P3")
         self.assertEqual(p.returncode, 2)
+
+    def test_a_list_that_cannot_be_read_is_said(self):
+        self.run_cli("add", "sample", "P3")
+        p = self.store / "terms" / "sample.json"
+        p.write_text("{ half")
+        r = self.run_cli("list", "sample")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "sample: its list of terms cannot be read (%s): the next add starts a new one and keeps this one beside it" % p)
 
     def test_add_list_remove_and_the_quorum_verb(self):
         self.assertEqual(self.run_cli("add", "sample", "P3").returncode, 0)
