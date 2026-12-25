@@ -362,25 +362,30 @@ def _gather(pid, projects, vault, store_root, now, roots, home):
     return days, stories, user, hashlib.sha256(user.encode()).hexdigest()
 
 
-def _view(pid, projects, days, stories, trend, stale, cost, store_root):
-    """What the page and the command read; when the store holds files that cannot be read, also `unreadable`: {trend:
-    the told week's file or None, stories: the window's story files (whose they are is in them)}."""
-    v = {"project": pid, "name": projects[pid]["name"], "days": [summarize(d, stories[d]) for d in days],
-         "trend": trend, "stale": bool(stale), "cost_usd": round(float(cost or 0.0), 6)}
-    p, sdir = trend_path(pid, store_root), story.stories_dir(store_root)
-    broken = {"trend": str(p) if trend is None and p.is_file() else None,
+def _view(pid, projects, days, stories, trend, stale, cost):
+    return {"project": pid, "name": projects[pid]["name"], "days": [summarize(d, stories[d]) for d in days],
+            "trend": trend, "stale": bool(stale), "cost_usd": round(float(cost or 0.0), 6)}
+
+
+def _broken(v, days, p, store_root):
+    """The view with `unreadable`, when the store holds files that cannot be read: {trend: the told week's file or
+    None, stories: the window's story files (whose they are is in them)}."""
+    sdir = story.stories_dir(store_root)
+    broken = {"trend": str(p) if p.is_file() and _load(p) is None else None,
               "stories": [str(f) for d in days for f in story.day_files(sdir, d) if story.unreadable(f)]}
     return dict(v, unreadable=broken) if broken["trend"] or broken["stories"] else v
 
 
 def trend_view(pid, projects, vault, store_root=None, now=None, roots=None, home=None):
-    """{project, name, days, trend (the last told, or None), stale (a story changed since), cost_usd: 0} ($0), and
-    `unreadable` as _view says."""
+    """{project, name, days, trend (the last told, or None), stale (a story changed since), cost_usd: 0} ($0); and
+    `unreadable` when a file of theirs cannot be read (_broken)."""
     now = now or datetime.now(timezone.utc)
     days, stories, _user, sha = _gather(pid, projects, vault, store_root, now, roots, home)
-    kept = _load(trend_path(pid, store_root))
+    p = trend_path(pid, store_root)
+    kept = _load(p)
     t = kept["trend"] if kept else None
-    return _view(pid, projects, days, stories, t, bool(t) and kept.get("sha") != sha, 0.0, store_root)
+    v = _view(pid, projects, days, stories, t, bool(t) and kept.get("sha") != sha, 0.0)
+    return _broken(v, days, p, store_root)
 
 
 def tell_trend(pid, projects, vault, store_root=None, now=None, roots=None, home=None, transport=None, fake=None):
@@ -396,7 +401,7 @@ def tell_trend(pid, projects, vault, store_root=None, now=None, roots=None, home
     with _Lock(p):
         kept = _load(p)
         if kept and kept.get("sha") == sha:
-            return dict(_view(pid, projects, days, stories, kept["trend"], False, 0.0, store_root), cached=True)
+            return dict(_broken(_view(pid, projects, days, stories, kept["trend"], False, 0.0), days, p, store_root), cached=True)
         res = model_api.call(SYSTEM, user, schema=SCHEMA, max_tokens=MAX_TOKENS, effort=EFFORT, purpose="trend",
                              transport=transport, fake=fake, now=now, fake_reply=_fake_reply(days, stories))
         t = clean(res.get("json"), days)
@@ -407,7 +412,7 @@ def tell_trend(pid, projects, vault, store_root=None, now=None, roots=None, home
                  window={"from": days[0], "to": days[-1]}, days_told=[d for d in days if stories[d]],
                  tokens={"in": int(u.get("input_tokens") or 0), "out": int(u.get("output_tokens") or 0)})
         _save(p, {"v": 1, "project": pid, "sha": sha, "trend": t})
-    return dict(_view(pid, projects, days, stories, t, False, t["cost_usd"], store_root), cached=False)
+    return dict(_broken(_view(pid, projects, days, stories, t, False, t["cost_usd"]), days, p, store_root), cached=False)
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
@@ -444,8 +449,16 @@ def print_view(v):
             d["decisions_claude"], outs))
         if d["big_pictures"]:
             print("  %-10s  %s" % ("", story._clip(_first_sentence(d["big_pictures"][0]), 160)))
-    t = v["trend"]
+    t, broken = v["trend"], v.get("unreadable") or {}
+    lost = broken.get("stories") or []
+    if lost:
+        print("  %s of these days cannot be read, so a day may be missing work: %s" % (
+            "a kept story" if len(lost) == 1 else "%d kept stories" % len(lost), ", ".join(lost)))
     print("")
+    if broken.get("trend"):
+        print("Trend: the week told last cannot be read: its file is broken (%s). quorum trend %s --tell tells it again (one call, "
+              "about a cent or two); the broken file is kept beside it" % (broken["trend"], v["project"]))
+        return
     if not t:
         print("Trend: not told yet (quorum trend %s --tell: one call, about a cent or two)" % v["project"])
         return
