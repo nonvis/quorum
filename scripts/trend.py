@@ -314,7 +314,7 @@ def _save(p, o):
     tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
     tmp.write_text(json.dumps(o, indent=1, ensure_ascii=False) + "\n")
     if p.is_file() and _load(p) is None:       # it cannot be read: kept beside the new one, as story.py keeps its own
-        story.keep_aside(p)
+        radio_store.keep_aside(p)
     os.replace(tmp, p)
 
 

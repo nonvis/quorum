@@ -534,6 +534,8 @@ class _List:
     def save(self):
         tmp = self.path.with_name(".%s.%d.tmp" % (self.path.name, os.getpid()))
         tmp.write_text(json.dumps(self.data, indent=1, ensure_ascii=False) + "\n")
+        if unreadable(self.path):
+            radio_store.keep_aside(self.path)
         os.replace(tmp, self.path)
 
     def __exit__(self, *a):
@@ -541,13 +543,21 @@ class _List:
         self.lk.close()
 
 
-def read_list(path, project):
+def _load(path):
     try:
         d = json.loads(Path(path).read_text())
     except (OSError, ValueError):
-        d = {}
-    if not isinstance(d, dict) or not isinstance(d.get("terms"), list):
-        d = {"v": 1, "project": project, "terms": []}
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get("terms"), list) else None
+
+
+def unreadable(path):
+    """A list is there and cannot be read: cut short, or not a list of terms."""
+    return Path(path).is_file() and _load(path) is None
+
+
+def read_list(path, project):
+    d = _load(path) or {"v": 1, "project": project, "terms": []}
     d["terms"] = [e for e in d["terms"] if isinstance(e, dict) and isinstance(e.get("term"), str)]
     return d
 
@@ -569,9 +579,11 @@ def view(e):
 
 
 def list_terms(project, store_root=None):
-    """{project, terms: [...]}, in the order they were added."""
-    d = read_list(store_path(project, store_root), project)
-    return {"project": project, "terms": [view(e) for e in d["terms"]]}
+    """{project, terms: [...]}, in the order they were added; with `unreadable` (its path) when the list is there and
+    cannot be read."""
+    p = store_path(project, store_root)
+    v = {"project": project, "terms": [view(e) for e in read_list(p, project)["terms"]]}
+    return dict(v, unreadable=str(p)) if unreadable(p) else v
 
 
 def add(project, term, vault=None, store_root=None, projects=None, now=None):
@@ -768,7 +780,9 @@ def main(argv):
     if as_json:
         print(json.dumps(v, indent=1, ensure_ascii=False))
         return 0
-    if not v["terms"]:
+    if v.get("unreadable"):
+        print("%s: its list of terms cannot be read (%s): the next add starts a new one and keeps this one beside it" % (pid, v["unreadable"]))
+    elif not v["terms"]:
         print("%s: no terms yet (quorum terms add %s <term>)" % (pid, pid))
     for t in v["terms"]:
         print("%-10s %s%s" % (t["term"], t["name"] or ("(not defined in the notes)" if not t["found"] else ""),

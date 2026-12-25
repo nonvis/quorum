@@ -18,6 +18,7 @@
 //   (shape)      the second's answer is another shape }
 //   (offline)    no network: nothing arrives, nothing is lost
 //   (stopped)    the studio's own server stops while the second is told: the open page, the other tabs, its return, the next Refresh
+//   (terms)      the list of terms cut short on disk: the dialog says so, and the next add keeps it beside the new one
 //   (broken)     a kept story, an earlier day's and the told week cut short on disk: said, and never written over
 // Each check prints its own OK or RED line with its reading. The verdict line is FAULTS GREEN or FAULTS RED and the exit
 // code says the same. A host that cannot walk: one line saying so, exit 0. No real store, no real key, no model.
@@ -244,7 +245,7 @@ const CALLS = {
   shape: { fault: 'shape', words: /answer was not in the form asked for \(no \w+\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8'], paid: 1 },
   offline: { offline: true, words: /could not reach Anthropic \(Connection refused\): check this Mac's network, then try again/, who: '3 sessions: ', told: [], asks: [], paid: 0, key: true },
 };
-const CHECKS = ['healthy', 'no-key', ...Object.keys(CALLS), 'stopped', 'broken'];
+const CHECKS = ['healthy', 'no-key', ...Object.keys(CALLS), 'stopped', 'terms', 'broken'];
 
 async function main() {
   if (typeof WebSocket === 'undefined') skip('node ' + process.version + ' has no WebSocket (22 or later drives Chrome)');
@@ -642,6 +643,32 @@ async function main() {
       api.asked.length = 0;
       await refresh();
       h.ok(api.asked.join() === '7,8' && paid() === before + 2, 'the next Refresh told 7 and 8, not 6 again', 'THE NEXT REFRESH ASKED FOR ' + api.asked.join());
+      h.quiet();
+    });
+
+    await check('terms', async (h) => {
+      if (!(await post('/api/terms/explain', { project: info.project, term: 'SampleApp/24' })).ok) throw new Error('the term was not explained');
+      const cut = read(terms).slice(0, 300);
+      writeFileSync(terms, cut);
+      api.asked.length = 0;
+      const before = paid();
+      await load('');
+      await press(/^Terms( · \d+)?$/);
+      await waitFor(() => !!document.querySelector('[role="dialog"]'), null, 'the Terms dialog');
+      await sleep(300);
+      await h.says('the dialog', /The terms kept for SampleApp cannot be read: their file is broken\. Look a term up and add it to start a new list; the broken file is kept beside it/);
+      await shot('terms-broken');
+      await press(/^Look up a term$/, '[role="dialog"]');
+      await sleep(150);
+      await send('Input.insertText', { text: 'SampleApp/25' });
+      await press(/^Look up$/, '[role="dialog"]');
+      await waitFor(() => /Add to terms/.test(document.querySelector('[role="dialog"]').innerText), null, 'the term looked up');
+      h.ok(read(terms) === cut && !existsSync(terms + '.unreadable'), 'a lookup leaves the file where it is');
+      await press(/^Add to terms$/, '[role="dialog"]');
+      await waitFor(() => !!document.querySelector('[role="dialog"] li button'), null, 'the new list');
+      h.ok(read(terms + '.unreadable') === cut && JSON.parse(read(terms)).terms.length === 1, 'the add starts a new list and keeps the broken one beside it, byte for byte', 'THE BROKEN LIST WAS WRITTEN OVER');
+      h.ok(!/cannot be read/.test(await text()), 'and the dialog lists the new one');
+      h.ok(api.asked.length === 0 && paid() === before, 'nothing sent, nothing paid');
       h.quiet();
     });
 

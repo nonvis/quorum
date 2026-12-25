@@ -46,6 +46,10 @@ declare module './types' {
     /** An earlier day's files that cannot be read, whosever they are. */
     unreadable?: string[];
   }
+  interface TermList {
+    /** Its file, when it is there and cannot be read: `terms` is empty. */
+    unreadable?: string;
+  }
   interface TrendView {
     /** The told week's file, and the window's story files, that cannot be read. */
     unreadable?: { trend: string | null; stories: string[] };

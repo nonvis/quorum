@@ -970,22 +970,12 @@ def unreadable(p):
     return Path(p).is_file() and load_state(p) is None
 
 
-def keep_aside(p):
-    """A file that cannot be read, moved beside itself (<name>.unreadable, then -2, -3) before another takes its
-    place: what was told in it is lost only when someone decides so. It goes with its day."""
-    n, q = 1, p.with_name(p.name + ".unreadable")
-    while q.exists():
-        n += 1
-        q = p.with_name("%s.unreadable-%d" % (p.name, n))
-    os.replace(p, q)
-
-
 def save_state(p, st):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
     tmp.write_text(json.dumps(st, ensure_ascii=False))
     if unreadable(p):
-        keep_aside(p)
+        radio_store.keep_aside(p)
     os.replace(tmp, p)
 
 

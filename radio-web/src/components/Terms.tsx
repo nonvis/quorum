@@ -330,6 +330,11 @@ export function TermsPanel({
 
       {loading ? (
         <div className="mt-3 h-10 animate-pulse rounded-lg bg-muted" />
+      ) : list?.unreadable ? (
+        <p className="mt-3 text-sm">
+          <span className="font-medium text-danger">The terms kept for {name} cannot be read: their file is broken.</span> Look a term up and add it to start a new
+          list; the broken file is kept beside it (<span className="break-all font-mono text-xs">{list.unreadable}</span>).
+        </p>
       ) : terms.length === 0 ? (
         !open && <p className="mt-3 text-sm text-muted-fg">No terms yet: look one up and add it.</p>
       ) : (
