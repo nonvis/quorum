@@ -152,6 +152,7 @@ def save_key(key):
         raise ValueError("that is not an Anthropic API key (it starts with sk-ant-, no spaces)")
     d = _ensure_dir()
     _write_private(d / KEY_FILE, k + "\n")
+    _unstop("key")
     return key_status()
 
 
@@ -174,7 +175,7 @@ def _next_month(now=None):
 def stopped(now=None):
     """What stopped the last call and still stands, so a page opened later can say it: {"why": "key", "at", "until":
     None} while the key on file is the one that was refused, {"why": "cap", "at", "until": the day the next month
-    starts} for the rest of that month; None when nothing does. A call or a key check that works ends either."""
+    starts} for the rest of that month; None when nothing does. A call that works ends either."""
     s = _read_json(AGENT_FILE).get("stopped")
     if not isinstance(s, dict):
         return None
@@ -185,22 +186,26 @@ def stopped(now=None):
     return None
 
 
-def _set_stopped(why, now=None):
-    """Remember (why: key | cap) or, with None, forget. The same one standing keeps the time it began."""
+def _keep_agent(o):
     try:
-        o = _read_json(AGENT_FILE)
-        if why is None:
-            if o.pop("stopped", None) is None:
-                return
-        else:
-            cur = stopped(now)
-            if cur and cur["why"] == why:
-                return
-            at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            o["stopped"] = {"why": why, "at": at, "month": month_of(now), "tail": _tail(_key())}
         _write_private(_ensure_dir() / AGENT_FILE, json.dumps(o, indent=1) + "\n")
     except OSError:
         pass                                  # not remembered: the error itself is still told
+
+
+def _stop(why, now=None):
+    """Remember what stopped a call (key | cap); one that already stands keeps the time it began."""
+    cur = stopped(now)
+    if not cur or cur["why"] != why:
+        at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _keep_agent(dict(_read_json(AGENT_FILE), stopped={"why": why, "at": at, "month": month_of(now), "tail": _tail(_key())}))
+
+
+def _unstop(*whys):
+    o = _read_json(AGENT_FILE)
+    if isinstance(o.get("stopped"), dict) and o["stopped"].get("why") in whys:
+        del o["stopped"]
+        _keep_agent(o)
 
 
 # ── the model and its price ─────────────────────────────────────────────────
@@ -475,7 +480,7 @@ def list_models(key=None, transport=None):
         on_file = not fake and k == _key()          # a pasted key's check says nothing of the one on file
         if status in (401, 403):
             if on_file:
-                _set_stopped("key")
+                _stop("key")
             raise ModelError(REFUSED % status)
         if status != 200:
             raise ModelError(_scrub("the key was not checked: " + _failed(status, data), k))
@@ -484,7 +489,7 @@ def list_models(key=None, transport=None):
         except ValueError:
             raise ModelError("the key was not checked: Anthropic's answer could not be read; try again")
         if on_file:
-            _set_stopped(None)
+            _unstop("key")
         for m in o.get("data") or []:
             mid = str(m.get("id") or "")
             if not mid:
@@ -545,14 +550,14 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
         with _Ledger() as led:
             spent = float(led.month(m)["usd"])
         if spent + worst > MONTHLY_CAP_USD + 1e-12:
-            _set_stopped("cap", now)
+            _stop("cap", now)
             d = _next_month(now)
             raise CapReached("this month's cap is $%.2f: $%.4f spent + this request's worst case $%.4f would pass it; "
                              "nothing was sent; it starts over on %d %s (KST)" % (MONTHLY_CAP_USD, spent, worst, d.day, d.strftime("%B")))
     status, _h, raw = _send(tr, "POST", API + "/v1/messages", headers, data, key)
     if status in (401, 403):
         if not fake:
-            _set_stopped("key", now)
+            _stop("key", now)
         raise ModelError(REFUSED % status)
     if status != 200:
         raise ModelError(_scrub(_failed(status, raw), key))
@@ -569,7 +574,7 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
             row["usd"] = round(float(row["usd"]) + cost, 8)
             row["calls"] = int(row["calls"]) + 1
             led.save()
-        _set_stopped(None)
+        _unstop("key", "cap")
     lost = "so it was not kept; it cost $%.4f: try again" % cost
     text = "".join(b.get("text") or "" for b in (o.get("content") or []) if b.get("type") == "text")
     stop = o.get("stop_reason")

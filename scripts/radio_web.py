@@ -58,6 +58,14 @@ class HttpError(Exception):
         self.code, self.extra = code, extra
 
 
+class CallFailed(HttpError):
+    """The studio answered and the model did not: sent as a 200 with the error and its status (402 at the cap, else 502)
+    in the body, so the browser writes no failed request into the console for a state the page tells in words."""
+
+    def __init__(self, e, key=None):
+        super().__init__(402 if isinstance(e, model_api.CapReached) else 502, model_api._scrub(e, key))
+
+
 class Job:
     def __init__(self, kind, project, argv, env):
         self.id = uuid.uuid4().hex[:12]
@@ -206,10 +214,8 @@ class App:
             raise HttpError(404, "%s is not on %s's terms: add it first" % (term.strip(), projects[pid]["name"]))
         except ValueError as e:
             raise HttpError(400, str(e))
-        except model_api.CapReached as e:
-            raise HttpError(402, str(e))
         except model_api.ModelError as e:
-            raise HttpError(502, model_api._scrub(e))
+            raise CallFailed(e)
 
     def term_remove(self, pid, term):
         self._active(pid)
@@ -236,10 +242,8 @@ class App:
                                     fake=True if self.fake else None)
         except trend.NothingToTell as e:
             raise HttpError(400, str(e))
-        except model_api.CapReached as e:
-            raise HttpError(402, str(e))
         except model_api.ModelError as e:
-            raise HttpError(502, model_api._scrub(e))
+            raise CallFailed(e)
 
     # ── the agent (#135): key, model, spend; the key never leaves ─────────────
     def _transport(self):
@@ -253,7 +257,8 @@ class App:
             p = model_api.price(model)
             models.append({"id": model, "name": model, "in": p["in"] if p else None, "out": p["out"] if p else None})
         return {"key": {"present": k["present"], "tail": k["tail"], "mode_ok": k["mode_ok"], "problem": k.get("problem")}, "model": model,
-                "models": models, "spend": model_api.spend_month(self.now()), "sent_line": SENT_LINE}
+                "models": models, "spend": model_api.spend_month(self.now()), "sent_line": SENT_LINE,
+                "stopped": model_api.stopped(self.now())}
 
     def agent_check(self, body):
         key = body.get("key")
@@ -264,7 +269,7 @@ class App:
         try:
             models = model_api.list_models(str(key).strip() if key else None, transport=self._transport())
         except model_api.ModelError as e:
-            raise HttpError(400, model_api._scrub(e, key))
+            raise CallFailed(e, key)
         return {"ok": True, "models": models}
 
     def agent_put(self, body):
@@ -374,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.command not in ("GET", "HEAD"):
                 raise HttpError(405, "method not allowed")
             return self._static(unquote(u.path))
+        except CallFailed as e:
+            self._send(200, {"error": str(e), "status": e.code})
         except HttpError as e:
             self._send(e.code, dict({"error": str(e)}, **e.extra))
         except (BrokenPipeError, ConnectionResetError):
@@ -414,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if parts == ["health"] and m == "GET":
             return self._send(200, {"ok": True, "fake": a.fake and not model_api.fake_api(),   # the page as the real door makes it
-                                    "agent": {"present": model_api.key_status()["present"]},
+                                    "agent": {"present": model_api.key_status()["present"], "stopped": model_api.stopped(a.now())},
                                     "vault": str(a.vault), "store": str(a.store_root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})
         if parts[:1] == ["projects"]:

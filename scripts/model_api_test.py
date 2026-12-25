@@ -372,6 +372,9 @@ class StoppedCase(Base):
         (self.dir / "anthropic.key").write_text(KEY + "\n")           # put there by hand
         self.assertIsNone(model_api.stopped(self.NOW))
         self.refused()
+        model_api.save_key(KEY)                                       # the same one saved again: he has seen to it
+        self.assertIsNone(model_api.stopped(self.NOW))
+        self.refused()
         model_api.remove_key()
         self.assertIsNone(model_api.stopped(self.NOW))
 
@@ -392,6 +395,9 @@ class StoppedCase(Base):
             model_api.call("s", "u", transport=must_not_send, now=self.NOW)
         self.assertEqual(model_api.stopped(self.NOW), {"why": "cap", "at": "2026-10-17T13:30:00Z", "until": "2026-11-01"})
         self.assertIsNone(model_api.stopped(self.NOW + timedelta(days=20)))
+        model_api.list_models(transport=Recorder((200, {}, b'{"data": []}')))      # the key works: the cap still stands
+        model_api.save_key(KEY)
+        self.assertEqual(model_api.stopped(self.NOW)["why"], "cap")
         self.assertEqual(json.loads(spend.read_text())["months"]["2026-10"]["calls"], 7)
 
     def test_a_busy_hour_and_the_fake_leave_nothing_behind(self):

@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
+import model_api_test  # noqa: E402
 import radio_web  # noqa: E402
 import story  # noqa: E402
 import story_test  # noqa: E402
@@ -224,7 +225,7 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertTrue(o["ok"])
         self.assertTrue(o["fake"])
-        self.assertEqual(o["agent"], {"present": True})
+        self.assertEqual(o["agent"], {"present": True, "stopped": None})
         self.assertNotIn('claude', o)          # health has no claude check (#131)
 
     def test_health_carries_no_voice(self):
@@ -455,8 +456,10 @@ class WebCase(unittest.TestCase):
         try:
             spend.write_text(json.dumps({"months": {model_api.month_of(NOW): {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
             s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
-            self.assertEqual(s, 402)
+            self.assertEqual((s, set(o), o["status"]), (200, {"error", "status"}, 402))
             self.assertIn("nothing was sent", o["error"])
+            self.assertEqual(self.j("GET", "/api/health")[1]["agent"]["stopped"],
+                             {"why": "cap", "at": "2026-10-17T05:00:00Z", "until": "2026-11-01"})
         finally:
             self.app.fake = True
             del self.app._transport
@@ -474,7 +477,7 @@ class WebCase(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertNotIn(key.encode(), b)
         o = json.loads(b)
-        self.assertEqual(set(o), {"key", "model", "models", "spend", "sent_line"})
+        self.assertEqual(set(o), {"key", "model", "models", "spend", "sent_line", "stopped"})
         self.assertEqual(o["key"], {"present": True, "tail": KEY_TAIL, "mode_ok": True, "problem": None})
         self.assertEqual(o["model"], "claude-sonnet-5-5")
         self.assertEqual(o["models"], [{"id": "claude-sonnet-5-5", "name": "claude-sonnet-5-5", "in": 2.0, "out": 10.0}])
@@ -502,6 +505,34 @@ class WebCase(unittest.TestCase):
         self.assertEqual((s, set(o)), (400, {"error"}))
         self.j("PUT", "/api/agent", {"key": key})
         self.assertEqual(self.j("GET", "/api/agent")[1]["key"]["tail"], KEY_TAIL)
+
+    def test_a_refused_key_is_told_by_every_door_and_stands_until_there_is_a_new_one(self):
+        """The model's failure is the answer's own words with its status in the body, on a 200: the studio did answer, and
+        a browser's console then holds only the page's own faults."""
+        api = model_api_test.LocalApi(model_api_test.answers(401, b"{}"))
+        key = (self.fx.config / "anthropic.key").read_text().strip()
+        self.app.env["QUORUM_MODEL_FAKE_API"] = os.environ["QUORUM_MODEL_FAKE_API"] = api.url
+        words = "the key was refused (401): paste a new one on the Agent tab"
+        try:
+            self.fx.transcript.prompt("SAMPLE: one thing more", story_test.ts(1, 30))
+            job, ev = self.refresh({"project": "sampleapp"})
+            self.assertEqual([e["message"] for e in ev if e["event"] == "error"], ["session 5e551000: " + words])
+            self.assertEqual(ev[-1], {"event": "exit", "code": 1})
+            h = self.j("GET", "/api/health")[1]
+            self.assertFalse(h["fake"])                     # the page as the real door makes it
+            self.assertEqual((h["agent"]["present"], h["agent"]["stopped"]["why"]), (True, "key"))
+            self.assertEqual(self.j("GET", "/api/agent")[1]["stopped"], h["agent"]["stopped"])
+            self.assertEqual(self.j("POST", "/api/agent/check", {}), (200, {"error": words, "status": 502}))
+            self.j("POST", "/api/terms", {"project": "sampleapp", "term": "SampleApp/57"})
+            self.assertEqual(self.j("POST", "/api/terms/explain", {"project": "sampleapp", "term": "SampleApp/57"}),
+                             (200, {"error": words, "status": 502}))
+            self.assertFalse((self.fx.config / "anthropic-spend.json").exists())         # refused: nothing was paid
+            o = self.j("PUT", "/api/agent", {"key": "sk-ant-SAMPLE-a-second-one"})[1]
+            self.assertIsNone(o["stopped"])
+        finally:
+            api.close()
+            del os.environ["QUORUM_MODEL_FAKE_API"], self.app.env["QUORUM_MODEL_FAKE_API"]
+            self.j("PUT", "/api/agent", {"key": key})
 
     # ── jobs and gone routes ───────────────────────────────────────────────
 
