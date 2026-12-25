@@ -45,13 +45,13 @@ DEFAULT_PORT = 4747
 DEV_PORT = 5173
 JOB_KEEP = 50
 # What leaves the Mac (#135): the condensed transcript (story.py's limits), the vault notes' title, summary and added lines,
-# and what Story adds from its own store (the story so far, the earlier-day line, the gone notes' names).
+# and what Story adds from its own store (the story so far, where an earlier day's story stood, the gone notes' names).
 SENT_LINE = ("Story sends these to Anthropic, on this key: your prompts, Claude's replies, the names of the tools it "
              "used with their short arguments and the first 200 characters of each tool's output, subagents' reports, "
              "another session's message when it starts a turn, and the lines added to the vault notes a session wrote, "
-             "with each note's title and summary. With them go the story so far, one line saying when a session began, "
-             "if that was before today, with what its last kept story was about, and the names of notes that are gone "
-             "from the vault. A term's Simple / More detail sends the passage "
+             "with each note's title and summary. With them go the story so far; for a session that began before today, "
+             "one line saying when it began and where its last kept story stood: its headline, its big picture, what it "
+             "was doing and what it left open; and the names of notes that are gone from the vault. A term's Simple / More detail sends the passage "
              "that defines it and the lines of up to three notes that use it. Trend's Tell the week sends the week's kept "
              "stories: their big pictures, decisions, note titles and open items. Source code and whole files are not sent.")
 

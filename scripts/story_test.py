@@ -564,7 +564,8 @@ class SentLineCase(Base):
                      "another session's message when it starts a turn",
                      "the lines added to the vault notes a session wrote", "with each note's title and summary",
                      "the story so far",
-                     "one line saying when a session began, if that was before today, with what its last kept story was about",
+                     "for a session that began before today, one line saying when it began and where its last kept story stood: its headline, "
+                     "its big picture, what it was doing and what it left open",
                      "the names of notes that are gone from the vault"):
             self.assertIn(kind, radio_web.SENT_LINE)
         t = self.fx.a_day()
@@ -589,6 +590,25 @@ class SentLineCase(Base):
             if m["out"]:
                 self.assertLessEqual(len(x) - len("RESULT: "), 200)
             self.assertLessEqual(len(m["q"] or ""), 200)                   # Claude's question is that tool's argument
+
+    EARLIER = {"The story so far: nothing yet": "one line saying when it began", "Headline then: ": "its headline",
+               "Big picture then: ": "its big picture", "Doing then: ": "what it was doing", "Open then:": "what it left open",
+               "  - ": "what it left open"}
+
+    def test_every_line_of_where_an_earlier_day_stood_is_of_a_kind_the_owner_was_told(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE: move the ledgers", ts(1))
+        self.fx.refresh("sampleapp", Recording(CarriedCase.TOLD))
+        t.prompt("SAMPLE: go on", ts2(15, 30))
+        os.utime(t.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        rec = Recording({"big_picture": "SAMPLE: day two"})
+        self.fx.refresh("sampleapp", rec, now=NOW2)
+        lines = rec.prompts[0].split("\n\nThe new part of the session")[0].split("\n")
+        self.assertEqual(len(lines), 7)
+        for x in lines:
+            [kind] = [k for head, k in self.EARLIER.items() if x.startswith(head)] or [None]
+            self.assertIsNotNone(kind, x)
+            self.assertIn(kind, radio_web.SENT_LINE)
 
 
 class ReplCase(Base):
@@ -1331,9 +1351,9 @@ class DaysCase(Base):
         self.assertNotIn("SAMPLE-DAY-TWO", close)
         self.assertIn("SAMPLE-DAY-TWO", two)
         self.assertIn("nothing yet", two)                              # day two starts with no story so far
-        self.assertIn("The session began before today, on 2026-10-17 at 10:00 KST (its story then: SAMPLE day one, evening too); "
-                      "that part is not shown", two)
-        for gone in ("SAMPLE-EVENING", "SAMPLE-OPEN"):
+        self.assertIn("The session began before today, on 2026-10-17 at 10:00 KST; that part is not shown", two)
+        self.assertIn("\nBig picture then: SAMPLE day one, evening too\nOpen then:\n  - SAMPLE-OPEN-EVENING\n", two)
+        for gone in ("SAMPLE-EVENING", "SAMPLE-OPEN-ONE"):             # what was said that day is not sent, nor what the evening closed
             self.assertNotIn(gone, two)
         self.assertEqual(two.count("SAMPLE day one"), 1)
         st1 = json.loads(p1.read_text())
@@ -2366,6 +2386,91 @@ class CarriedCase(Base):
             self.assertNotIn("(none yet)", p.stdout)
             self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
         self.assertIn("commit SAMPLE commit 5a3e1f1", p.stdout)
+
+
+class StoodCase(Base):
+    """The first words of a new day are told knowing where the session stood: its last kept story's big picture, what it was
+    doing and its open items go with the check, marked as from that day, and what is still open stays on the list."""
+    TOLD = CarriedCase.TOLD
+    tools_only = CarriedCase.tools_only
+    first_day = CarriedCase.first_day
+
+    def goes_on(self, t, text, at=None, now=NOW2):
+        t.prompt(text, at or ts2(15, 40))
+        os.utime(t.path, ((now - timedelta(minutes=2)).timestamp(),) * 2)
+
+    def told_on(self, now, *replies):
+        rec = Recording(*replies or ({"big_picture": "SAMPLE: on to stage two"},))
+        r = self.fx.refresh("sampleapp", rec, now=now)
+        self.assertEqual((r["errors"], len(rec.prompts)), ([], 1))
+        return rec.prompts[0]
+
+    BLOCK = ("The story so far: nothing yet (this is the session's first part today). The session began before today, on 2026-10-17 at "
+             "10:00 KST; that part is not shown and is not today's work. Where it stood at the end of 2026-10-17, by its last kept story:\n"
+             "Headline then: SAMPLE ledgers onto monthly tables\nBig picture then: SAMPLE: stage one is built.\n"
+             "Doing then: SAMPLE: writing it up.\nOpen then:\n  - SAMPLE: stage two waits for a yes\n  - SAMPLE: the note is not linked\n")
+
+    def test_the_first_words_of_a_new_day_go_with_where_it_stood(self):
+        t = self.first_day()
+        self.goes_on(t, "SAMPLE: yes, start stage two")
+        sent = self.told_on(NOW2)
+        self.assertTrue(sent.startswith(self.BLOCK), sent[:900])
+        self.assertNotIn("three stages", sent)                       # the earlier day's decision is not sent, so it is not told again
+        self.goes_on(t, "SAMPLE: and the note", ts2(15, 50))
+        self.assertNotIn("then:", self.told_on(NOW2))                # once: from here on today's own story says where it stands
+
+    def test_an_earlier_open_item_the_new_part_did_not_close_is_still_open(self):
+        t = self.first_day()
+        self.goes_on(t, "SAMPLE: yes, start stage two")
+
+        def keeps_the_rule(method, url, headers, body, timeout):
+            """A model that does as it is told: the open items it was given, in their own words, less the one the part closed."""
+            sent = json.loads(body)["messages"][0]["content"]
+            given = re.search(r"\nOpen(?: then)?:\n((?:  - .*\n)+)", sent)
+            open_ = [x[4:] for x in given.group(1).splitlines()] if given else []
+            return Recording({"big_picture": "SAMPLE: stage two has begun", "open": [x for x in open_ if "stage two waits" not in x]
+                              + ["SAMPLE: stage two is half built"]})(method, url, headers, body, timeout)
+        self.assertEqual(self.fx.refresh("sampleapp", keeps_the_rule, now=NOW2)["errors"], [])
+        [s] = self.fx.view("sampleapp", now=NOW2)["sessions"]
+        self.assertEqual(s["story"]["open"], ["SAMPLE: the note is not linked", "SAMPLE: stage two is half built"])
+
+    def test_the_model_is_told_the_rule(self):
+        for rule in ("An item it left open on an earlier day is on the list too: one the new part has not closed stays, in its own words, and one it "
+                     "closed leaves", "where it stands now, in the light of where it stood", "nor one it took on an earlier day"):
+            self.assertIn(rule, story.SYSTEM)
+
+    def test_a_day_of_tools_alone_does_not_lose_where_it_stood(self):
+        t = self.first_day()
+        self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
+        self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        p = self.fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)
+        st = json.loads(p.read_text())
+        st["earlier"] = "The session began before today (its story then: SAMPLE)"       # as the code before this change kept it
+        p.write_text(json.dumps(st))
+        self.goes_on(t, "SAMPLE: yes, start stage two")
+        self.assertTrue(self.told_on(NOW2).startswith(self.BLOCK))                       # the second check of the day, its first words
+        # And a whole day with no words in between: the third day knows where the first one stood.
+        st = json.loads(p.read_text())
+        st["story"] = story.empty_story()
+        p.write_text(json.dumps(st))
+        later = CarriedCase.LATER
+        self.goes_on(t, "SAMPLE: go on", "2026-10-18T15:40:00.000Z", later)
+        self.assertIn("Where it stood at the end of 2026-10-17, by its last kept story:\nHeadline then: SAMPLE ledgers", self.told_on(later))
+
+    def test_what_it_sends_of_an_earlier_day_is_bounded(self):
+        t = self.first_day()
+        p = self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
+        st = json.loads(p.read_text())
+        st["story"].update(big_picture="SAMPLE " + "big " * 200, now="SAMPLE " + "now " * 70,
+                           open=["SAMPLE short"] + ["SAMPLE-%02d " % n + "open " * 45 for n in range(20)])
+        p.write_text(json.dumps(st))
+        self.goes_on(t, "SAMPLE: go on")
+        stood = self.told_on(NOW2).split("by its last kept story:\n")[1].split("\n\nThe new part")[0]
+        items = [x for x in stood.split("\n") if x.startswith("  - ")]
+        self.assertEqual((len(items), items[0]), (12, "  - SAMPLE short"))               # a short one stays whole, the long ones are cut
+        self.assertTrue(all(x.endswith("…") for x in items[1:]))
+        self.assertLessEqual(len(stood), 1700)                                           # about 1,500 characters and the lines' own heads
+        self.assertGreater(len(stood), 1400)
 
 
 if __name__ == "__main__":
