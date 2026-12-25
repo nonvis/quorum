@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, KeyRound, TriangleAlert } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
+import { when } from '@/lib/format';
 import { modelOption, priceText, spendText } from '@/lib/story';
 import type { Agent, AgentModel } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { capDay } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -28,6 +30,7 @@ export function AgentView() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
   const a = q.data;
+  const capped = !!a && (a.stopped?.why === 'cap' || a.spend.usd >= a.spend.cap_usd);
 
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -38,6 +41,7 @@ export function AgentView() {
       setMsg({ ok: false, text: errText(e) });
     } finally {
       setBusy(false);
+      void qc.invalidateQueries({ queryKey: ['agent'] }); // a check may have met a refusal, or ended one
     }
   };
   const took = (r: Agent) => {
@@ -58,7 +62,7 @@ export function AgentView() {
 
       {q.isLoading ? (
         <div className="h-48 animate-pulse rounded-xl bg-muted" />
-      ) : q.isError || !a ? (
+      ) : !a ? (
         <Card className="p-6 text-sm text-danger">Could not read the agent: {errText(q.error)}</Card>
       ) : (
         <>
@@ -68,7 +72,11 @@ export function AgentView() {
               <Saved a={a} busy={busy} run={run} took={took} setMsg={setMsg} onChange={() => { setMsg(null); setEditing(true); }} />
             ) : (
               <>
-              {a.key.problem && !a.key.present && <p className="text-sm text-danger">{a.key.problem}</p>}
+              {!a.key.present && (
+                <p className={cn('text-sm', a.key.problem && 'text-danger')}>
+                  {a.key.problem ?? 'No key on file yet. Story, Trend and a term’s Explain need one; what is already told can be read without it.'}
+                </p>
+              )}
               <KeyForm
                 a={a}
                 busy={busy}
@@ -100,10 +108,15 @@ export function AgentView() {
             </p>
             <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
               <div
-                className={cn('h-full rounded-full', a.spend.usd >= a.spend.cap_usd ? 'bg-danger' : 'bg-accent')}
+                className={cn('h-full rounded-full', capped ? 'bg-danger' : 'bg-accent')}
                 style={{ width: `${Math.min(100, a.spend.cap_usd ? (a.spend.usd / a.spend.cap_usd) * 100 : 0)}%` }}
               />
             </div>
+            {capped && (
+              <p className="text-sm text-danger">
+                The cap is reached: nothing more can be told until {capDay(a.stopped?.until ?? null)} (KST), when the month’s spend starts over.
+              </p>
+            )}
             <p className="text-xs text-muted-fg">
               The cap is fixed. A call that could take the month past it is refused before it leaves this Mac.
             </p>
@@ -128,6 +141,7 @@ function Saved({ a, busy, run, took, setMsg, onChange }: Common & { took: (r: Ag
   const chosen = model ?? a.model;
   const m = a.models.find((x) => x.id === chosen);
   const dirty = chosen !== a.model;
+  const refused = a.stopped?.why === 'key' ? a.stopped : null;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -136,6 +150,12 @@ function Saved({ a, busy, run, took, setMsg, onChange }: Common & { took: (r: Ag
         <Badge variant="outline" className="font-mono">{a.key.tail ?? '…'}</Badge>
         <span className="text-muted-fg">Anthropic</span>
       </div>
+      {refused && (
+        <p className="flex items-start gap-2 text-sm text-danger">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          Anthropic refused this key ({when(refused.at)}), so nothing new can be told on it. Press Change key and paste a new one.
+        </p>
+      )}
       {!a.key.mode_ok && (
         <p className="flex items-start gap-2 text-sm text-danger">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
@@ -160,7 +180,7 @@ function Saved({ a, busy, run, took, setMsg, onChange }: Common & { took: (r: Ag
             Save
           </Button>
         )}
-        <Button variant="outline" disabled={busy} onClick={onChange}>
+        <Button variant={refused ? 'default' : 'outline'} disabled={busy} onClick={onChange}>
           Change key
         </Button>
         <Button

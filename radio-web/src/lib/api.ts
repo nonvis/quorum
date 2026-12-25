@@ -17,6 +17,35 @@ import type {
   TrendView,
 } from './types';
 
+/** What stopped the last model call and still stands: the key on file refused since `at`, or the month's cap until `until` (YYYY-MM-DD). */
+export interface Stopped {
+  why: 'key' | 'cap';
+  at: string;
+  until: string | null;
+}
+
+// The fields a failing state adds to what the server answers; absent when nothing is wrong.
+declare module './types' {
+  interface Health {
+    stopped?: Stopped | null;
+  }
+  interface Agent {
+    stopped?: Stopped | null;
+  }
+  interface StorySession {
+    /** Its kept story is there and cannot be read: `story` is null. */
+    unreadable?: boolean;
+  }
+  interface Stories {
+    /** An earlier day's files that cannot be read, whosever they are. */
+    unreadable?: string[];
+  }
+  interface TrendView {
+    /** The told week's file, and the window's story files, that cannot be read. */
+    unreadable?: { trend: string | null; stories: string[] };
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -27,13 +56,42 @@ export class ApiError extends Error {
   }
 }
 
+/** An ApiError of status 0: the studio's own server gave no answer. */
+export const SERVER_DOWN = 'Radio Studio’s server is not answering. Start it again in a terminal: quorum web start';
+
+type Heard = (method: string, e: ApiError | null) => void;
+const hearing = new Set<Heard>();
+
+/** Hear how every request ended (null: answered), for what the whole app shows; returns how to stop hearing. */
+export function onAnswer(f: Heard): () => void {
+  hearing.add(f);
+  return () => void hearing.delete(f);
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await res.text();
+  try {
+    const data = await ask<T>(method, path, body);
+    hearing.forEach((f) => f(method, null));
+    return data;
+  } catch (e) {
+    if (e instanceof ApiError) hearing.forEach((f) => f(method, e));
+    throw e;
+  }
+}
+
+async function ask<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    text = await res.text();
+  } catch {
+    throw new ApiError(0, SERVER_DOWN);
+  }
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -41,6 +99,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     if (res.ok) throw new ApiError(res.status, 'the server sent something that is not JSON');
   }
   if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.errors ?? []);
+  // A model call that failed: the studio answered, and says so in the body with the status it stands for.
+  if (typeof data?.error === 'string' && typeof data.status === 'number') throw new ApiError(data.status, data.error);
   return data as T;
 }
 
@@ -75,3 +135,22 @@ export const api = {
   saveAgent: (body: AgentSave) => call<Agent>('PUT', '/agent', body),
   removeKey: () => call<Agent>('DELETE', '/agent/key'),
 };
+
+/** Why some sessions were not checked: the reason once, and the sessions (their first 8 characters) it stopped. */
+export interface Failure {
+  text: string;
+  sessions: string[];
+}
+
+/** A run's errors by reason. A refresh goes on past a session that failed, so there can be several. */
+export function failures(errors: string[]): Failure[] {
+  const out: Failure[] = [];
+  for (const e of errors) {
+    const m = /^session ([0-9a-f]{8}): ([\s\S]*)$/.exec(e);
+    const text = m ? m[2] : e;
+    let f = out.find((x) => x.text === text);
+    if (!f) out.push((f = { text, sessions: [] }));
+    if (m) f.sessions.push(m[1]);
+  }
+  return out;
+}

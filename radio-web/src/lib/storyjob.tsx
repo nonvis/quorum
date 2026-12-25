@@ -1,11 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { api, ApiError } from './api';
-import { IDLE_RUN, reduceRun, type StoryRun } from './story';
+import { StopLine } from '@/components/bits';
+import { api, ApiError, failures, onAnswer, type Failure } from './api';
+import { IDLE_RUN, reduceRun, runBusy, type StoryRun } from './story';
 import type { StoryEvent } from './types';
 
 interface Ctl extends StoryRun {
+  /** What went wrong in it, by reason. */
+  failures: Failure[];
   /** Check every session of the project, or the one session. */
   refresh: (project: string, session?: string) => Promise<void>;
   dismiss: () => void;
@@ -18,15 +21,49 @@ function busyToast() {
   toast.warning('A job is running', { description: 'A story check is on; try again when it finishes.' });
 }
 
-/** A story refresh (#134), kept while you browse; a page reload re-attaches to one still running. */
+const LOST = 'the server stopped during this check; once it runs again, press Refresh';
+
+/** Each tab's code. Loaded once the first one shows: a tab first opened after the server stopped took the whole app with it. */
+const TABS = [
+  () => import('@/views/StoryView'),
+  () => import('@/views/TrendView'),
+  () => import('@/views/ProjectsView'),
+  () => import('@/views/AgentView'),
+];
+
+/**
+ * A story refresh (#134), kept while you browse; a page reload re-attaches to one still running. Over the app, one line
+ * for what stops all of it (StopLine).
+ */
 export function StoryJobProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [run, set] = useState<StoryRun>(IDLE_RUN);
+  const [errors, setErrors] = useState<string[]>([]);
   const es = useRef<EventSource | null>(null);
+
+  const [down, setDown] = useState(false);
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health, staleTime: 30_000, retry: down ? false : 1, refetchInterval: down ? 5_000 : false });
+  useEffect(
+    () =>
+      onAnswer((method, e) => {
+        setDown(e?.status === 0);
+        if (method !== 'GET' && e?.status !== 0) void qc.invalidateQueries({ queryKey: ['health'] }); // a call may have ended or met a stop
+      }),
+    [qc],
+  );
+  const wasDown = useRef(false);
+  useEffect(() => {
+    if (wasDown.current && !down) void qc.invalidateQueries(); // it is back: every tab reads again
+    wasDown.current = down;
+  }, [down, qc]);
+  useEffect(() => {
+    for (const tab of TABS) tab().catch(() => undefined);
+  }, []);
 
   const reread = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ['stories'] });
     void qc.invalidateQueries({ queryKey: ['agent'] });
+    void qc.invalidateQueries({ queryKey: ['health'] });
   }, [qc]);
 
   const attach = useCallback(
@@ -37,17 +74,27 @@ export function StoryJobProvider({ children }: { children: ReactNode }) {
       src.onmessage = (m) => {
         const ev = JSON.parse(m.data) as StoryEvent;
         set((r) => reduceRun(r, ev));
+        if (ev.event === 'started') setErrors([]);
+        if (ev.event === 'error') setErrors((l) => [...l, ev.message]);
         if (ev.event === 'session') void qc.invalidateQueries({ queryKey: ['stories'] });
         if (ev.event === 'exit') {
           src.close();
           reread();
         }
       };
+      const lost = (there: boolean) => {
+        if (es.current !== src) return;
+        es.current = null;
+        src.close();
+        set((r) => (runBusy(r.phase) ? { ...r, phase: 'failed', error: LOST } : r));
+        setErrors([LOST]);
+        if (there) reread(); // with no server, everything is read again once it is back
+      };
       src.onerror = () => {
-        if (src.readyState === EventSource.CLOSED) {
-          set((r) => (r.phase === 'running' ? { ...r, phase: 'failed', error: r.error ?? 'lost the job’s events' } : r));
-          reread();
-        }
+        // Closed: the server is there and does not know the job, so it was started again. Else the stream broke off: with
+        // the server there the browser picks it up by itself; with no server it asks for ever, and the check looked alive.
+        if (src.readyState === EventSource.CLOSED) lost(true);
+        else api.health().catch(() => lost(false));
       };
     },
     [qc, reread],
@@ -66,6 +113,7 @@ export function StoryJobProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback<Ctl['refresh']>(
     async (project, session) => {
+      setErrors([]);
       set({ ...IDLE_RUN, phase: 'starting', project, session: session ?? null, startedAt: Date.now() });
       try {
         const { job } = await api.refreshStories(session ? { project, session } : { project });
@@ -82,7 +130,12 @@ export function StoryJobProvider({ children }: { children: ReactNode }) {
 
   const dismiss = useCallback(() => set(IDLE_RUN), []);
 
-  return <Ctx.Provider value={{ ...run, refresh, dismiss }}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={{ ...run, failures: failures(errors), refresh, dismiss }}>
+      <StopLine down={down} stopped={health.data?.stopped} />
+      {children}
+    </Ctx.Provider>
+  );
 }
 
 export function useStoryJob(): Ctl {
