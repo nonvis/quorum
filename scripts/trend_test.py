@@ -276,6 +276,28 @@ class TellCase(Base):
         with self.assertRaisesRegex(trend.NothingToTell, "no story is kept for SampleApp"):
             self.fx.tell(must_not_send)
 
+    def test_a_told_week_that_cannot_be_read_says_so_and_is_kept_when_it_is_told_again(self):
+        self.fx.a_week()
+        self.fx.tell(Recorder())
+        p = trend.trend_path("sampleapp", self.fx.store_root)
+        half = p.read_bytes()[:200]
+        p.write_bytes(half)
+        v = self.fx.view()
+        self.assertEqual((v["trend"], v["unreadable"]), (None, {"trend": str(p), "stories": []}))
+
+        def down(*a):
+            raise model_api.ModelError("SAMPLE: no network")
+        with self.assertRaises(model_api.ModelError):
+            self.fx.tell(down)
+        self.assertEqual(p.read_bytes(), half)
+        v = self.fx.tell(Recorder())
+        self.assertTrue(v["trend"]["overview"].startswith("SAMPLE-OVERVIEW"))
+        self.assertEqual(p.with_name(p.name + ".unreadable").read_bytes(), half)
+        self.assertNotIn("unreadable", self.fx.view())
+        f = story.day_files(story.stories_dir(self.fx.store_root), DAYS[-1])[0]
+        f.write_text("{ half")
+        self.assertEqual(self.fx.view()["unreadable"], {"trend": None, "stories": [str(f)]})
+
     def test_the_fake_answers_at_zero_with_no_key(self):
         self.fx.a_week()
         model_api.remove_key()

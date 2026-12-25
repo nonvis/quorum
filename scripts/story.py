@@ -965,10 +965,27 @@ def load_state(p):
         return None
 
 
+def unreadable(p):
+    """A story file is there and is not a story: cut short, or not JSON."""
+    return Path(p).is_file() and load_state(p) is None
+
+
+def keep_aside(p):
+    """A file that cannot be read, moved beside itself (<name>.unreadable, then -2, -3) before another takes its
+    place: what was told in it is lost only when someone decides so. It goes with its day."""
+    n, q = 1, p.with_name(p.name + ".unreadable")
+    while q.exists():
+        n += 1
+        q = p.with_name("%s.unreadable-%d" % (p.name, n))
+    os.replace(p, q)
+
+
 def save_state(p, st):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
     tmp.write_text(json.dumps(st, ensure_ascii=False))
+    if unreadable(p):
+        keep_aside(p)
     os.replace(tmp, p)
 
 
@@ -1669,7 +1686,8 @@ def kept_window(now=None):
 def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False):
     """An earlier kept day of the project (#151), read from the store alone ($0 and read only: no transcript,
     no sweep, nothing written): each story told that day that names the project, newest activity first, never
-    live, nothing pending. A day that is not one of the days kept, or not a date, is a ValueError."""
+    live, nothing pending; and under `unreadable`, when there are any, the day's files that could not be read (whose
+    they are is in them). A day that is not one of the days kept, or not a date, is a ValueError."""
     if not isinstance(day, str) or not DAY_RE.match(day) or day not in kept_window(now):
         raise ValueError("not one of the days kept: %r" % (day,))
     views = []
@@ -1682,7 +1700,9 @@ def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False
              "cwd": None, "size": st["offset"], "start": None, "subs": {}}
         views.append(session_view(s, st, detail, vault=_real(vault)))
     views.sort(key=lambda x: x.get("last") or "", reverse=True)
-    return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
+    v = {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
+    broken = [str(f) for f in day_files(stories_dir(store_root), day) if unreadable(f)]
+    return dict(v, unreadable=broken) if broken else v
 
 
 def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
@@ -1718,7 +1738,8 @@ def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
 
 def project_story(pid, projects, vault, store_root=None, now=None, roots=None, home=None, detail=False, day=None):
     """The project's story today, as the web reads it ($0): {project, name, day, sessions: [...]}. With an
-    earlier `day`, that day from the store alone (day_story)."""
+    earlier `day`, that day from the store alone (day_story). A session whose kept story cannot be read has no story
+    and says `unreadable`."""
     now = now or datetime.now(timezone.utc)
     if day is not None and day != day_of(now):
         return day_story(pid, projects, vault, day, store_root, now, detail)
@@ -1728,8 +1749,10 @@ def project_story(pid, projects, vault, store_root=None, now=None, roots=None, h
     sess = today_sessions(pid, projects, vault, roots, now, home, store_root)
     views = []
     for s in sess:
-        st = load_state(state_path(sdir, s["id"], day))
-        views.append(session_view(s, st if st and st.get("day") == day else None, detail, vault=_real(vault)))
+        p = state_path(sdir, s["id"], day)
+        st = load_state(p)
+        view = session_view(s, st if st and st.get("day") == day else None, detail, vault=_real(vault))
+        views.append(dict(view, unreadable=True) if unreadable(p) else view)
     return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
 
 

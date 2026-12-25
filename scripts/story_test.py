@@ -941,7 +941,7 @@ class DaysCase(Base):
 
 
 class BrokenCase(Base):
-    """What a failed check and an answer of the wrong shape leave behind."""
+    """What a failed check, an answer of the wrong shape and a story file that cannot be read leave behind."""
 
     def path(self, t):
         return self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
@@ -963,6 +963,38 @@ class BrokenCase(Base):
         rec = Recording({"big_picture": "SAMPLE told on"})
         self.assertEqual(self.fx.refresh("sampleapp", rec)["errors"], [])
         self.assertIn("SAMPLE-NEW-PART", rec.prompts[0])
+
+    def test_a_story_that_cannot_be_read_says_so_and_is_kept_when_it_is_told_again(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        p = self.path(t)
+        half = p.read_bytes()[:200]
+        p.write_bytes(half)
+        [s] = self.fx.view("sampleapp")["sessions"]
+        self.assertEqual((s["story"], s["unreadable"]), (None, True))
+
+        def down(*a):
+            raise model_api.ModelError("SAMPLE: no network")
+        self.assertEqual(len(self.fx.refresh("sampleapp", down)["errors"]), 1)
+        self.assertEqual((p.read_bytes(), [f.name for f in p.parent.iterdir()]), (half, [p.name]))    # a failed check moves nothing
+        self.assertEqual(self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told again"}))["errors"], [])
+        [s] = self.fx.view("sampleapp")["sessions"]
+        self.assertEqual((s["story"]["big_picture"], "unreadable" in s), ("SAMPLE told again", False))
+        aside = p.with_name(p.name + ".unreadable")
+        self.assertEqual(aside.read_bytes(), half)
+        p.write_bytes(half[:50])                                     # a second one does not take the first one's place
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told a third time"}))
+        self.assertEqual((aside.read_bytes(), p.with_name(p.name + ".unreadable-2").read_bytes()), (half, half[:50]))
+        self.assertEqual(self.fx.refresh("sampleapp", never)["errors"], [])      # nothing new, no call, and it is a story again
+
+    def test_an_earlier_day_names_the_file_it_could_not_read(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        later = NOW + timedelta(days=1)
+        self.assertNotIn("unreadable", self.fx.view("sampleapp", now=later, day="2026-10-17"))
+        self.path(t).write_text("{ half")
+        v = self.fx.view("sampleapp", now=later, day="2026-10-17")
+        self.assertEqual((v["sessions"], v["unreadable"]), ([], [str(self.path(t))]))
 
 
 class TellCase(Base):

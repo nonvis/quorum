@@ -313,6 +313,8 @@ def _save(p, o):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
     tmp.write_text(json.dumps(o, indent=1, ensure_ascii=False) + "\n")
+    if p.is_file() and _load(p) is None:       # it cannot be read: kept beside the new one, as story.py keeps its own
+        story.keep_aside(p)
     os.replace(tmp, p)
 
 
@@ -346,12 +348,19 @@ def _view(pid, projects, days, stories, trend, stale, cost):
 
 
 def trend_view(pid, projects, vault, store_root=None, now=None, roots=None, home=None):
-    """{project, name, days, trend (the last told, or None), stale (a story changed since), cost_usd: 0} ($0)."""
+    """{project, name, days, trend (the last told, or None), stale (a story changed since), cost_usd: 0} ($0); and,
+    when the store holds files that cannot be read, `unreadable`: {trend: the told week's file or None, stories: the
+    window's story files (whose they are is in them)}."""
     now = now or datetime.now(timezone.utc)
     days, stories, _user, sha = _gather(pid, projects, vault, store_root, now, roots, home)
-    kept = _load(trend_path(pid, store_root))
+    p = trend_path(pid, store_root)
+    kept = _load(p)
     t = kept["trend"] if kept else None
-    return _view(pid, projects, days, stories, t, bool(t) and kept.get("sha") != sha, 0.0)
+    v = _view(pid, projects, days, stories, t, bool(t) and kept.get("sha") != sha, 0.0)
+    sdir = story.stories_dir(store_root)
+    broken = {"trend": str(p) if kept is None and p.is_file() else None,
+              "stories": [str(f) for d in days for f in story.day_files(sdir, d) if story.unreadable(f)]}
+    return dict(v, unreadable=broken) if broken["trend"] or broken["stories"] else v
 
 
 def tell_trend(pid, projects, vault, store_root=None, now=None, roots=None, home=None, transport=None, fake=None):
