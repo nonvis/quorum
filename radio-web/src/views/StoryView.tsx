@@ -29,6 +29,17 @@ const LANE_W = 300;
 /** One grid for the header and every row, so the lanes share one time axis. Below lg only the title and what is open show. */
 const COLS =
   'grid grid-cols-[28px_minmax(0,1fr)_64px_14px] items-center gap-x-3 lg:grid-cols-[28px_minmax(0,1fr)_314px_104px_116px_64px_14px]';
+/**
+ * From lg to xl the title's column is too narrow for a headline, so there a row is two lines: the headline, its news and
+ * its time over the lane, as far as what is open; the route, the lane and the rest under them, in the columns above.
+ */
+const BAND = {
+  row: 'lg:max-xl:py-1',
+  both: 'lg:max-xl:row-span-2 lg:max-xl:row-start-1',
+  title: 'lg:max-xl:contents',
+  head: 'lg:max-xl:col-span-4 lg:max-xl:col-start-2 lg:max-xl:row-start-1 lg:max-xl:min-w-0',
+  under: 'lg:max-xl:row-start-2',
+};
 const LABEL = 'mt-1.5 text-[11px] uppercase tracking-wider text-muted-fg';
 const BOX_HEAD = 'mb-1 text-[10.5px] font-semibold uppercase tracking-wider';
 const NO_SIGNAL: TileSignal = { cells: Array(14).fill(0), today: { sessions: 0, live: 0 } };
@@ -400,9 +411,9 @@ function SessionRow({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className={cn(COLS, 'w-full px-4 py-2 text-left transition-colors hover:bg-muted/40')}
+        className={cn(COLS, 'w-full px-4 py-2 text-left transition-colors hover:bg-muted/40', BAND.row)}
       >
-        <span className="flex justify-center">
+        <span className={cn('flex justify-center lg:max-xl:col-start-1', BAND.both)}>
           {s.live ? (
             <span className="relative inline-flex size-3" aria-label="live">
               <span className="absolute inline-flex size-full animate-ping rounded-full bg-ok opacity-60" />
@@ -412,13 +423,14 @@ function SessionRow({
             <span className={cn('inline-flex size-3 rounded-full border border-muted-fg/60', !s.story && 'border-dashed')} />
           )}
         </span>
-        <span className="min-w-0">
+        <span className={cn('min-w-0', BAND.title)}>
           {/*
             The headline has the line. Beside the lane the time shows when there is room and gives way whole when
             there is not (it wraps under the line and is clipped there: clip, so nothing can scroll it back into
-            view); with no lane the time stays and the headline is cut. Live is the dot, never a word here.
+            view); from lg to xl the line runs over the lane and has room for both (BAND); with no lane the time
+            stays and the headline is cut. Live is the dot, never a word here.
           */}
-          <span className="flex h-[calc(14.5px*1.25)] flex-nowrap items-baseline gap-x-2 gap-y-4 overflow-clip whitespace-nowrap lg:flex-wrap">
+          <span className={cn('flex h-[calc(14.5px*1.25)] flex-nowrap items-baseline gap-x-2 gap-y-4 overflow-clip whitespace-nowrap lg:flex-wrap', BAND.head)}>
             <span className="flex min-w-0 max-w-full items-baseline gap-2">
               <span className="truncate text-[14.5px] font-semibold leading-tight" title={rowHover(s)}>
                 {rowTitle(s, 60)}
@@ -431,14 +443,14 @@ function SessionRow({
             </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-fg">{span(s.started, s.last)}</span>
           </span>
-          <span className="mt-1 flex h-[18px] items-center overflow-hidden whitespace-nowrap text-[11px] text-muted-fg">
+          <span className={cn('mt-1 flex h-[18px] items-center overflow-hidden whitespace-nowrap text-[11px] text-muted-fg lg:max-xl:col-start-2 lg:max-xl:mt-0', BAND.under)}>
             {s.story ? <RouteLine route={shownRoute(s.story.route, s.live)} /> : 'Not told yet'}
           </span>
         </span>
-        <span className="hidden lg:block">
+        <span className={cn('hidden lg:block lg:max-xl:col-start-3', BAND.under)}>
           <LaneSvg l={lane(s, day, hours, LANE_W)} ticks={ticks} width={LANE_W} />
         </span>
-        <span className="hidden lg:block">
+        <span className={cn('hidden lg:block lg:max-xl:col-start-4', BAND.under)}>
           {decided > 0 && (
             <>
               <SplitBar you={c.you} total={decided} className="h-2" />
@@ -448,7 +460,7 @@ function SessionRow({
             </>
           )}
         </span>
-        <span className="hidden items-center gap-2.5 text-[13px] font-semibold tabular-nums lg:flex">
+        <span className={cn('hidden items-center gap-2.5 text-[13px] font-semibold tabular-nums lg:flex lg:max-xl:col-start-5', BAND.under)}>
           {kinds.map((k) => (
             <span key={k} className="inline-flex items-center gap-1">
               <Mark kind={k} />
@@ -456,14 +468,18 @@ function SessionRow({
             </span>
           ))}
         </span>
-        <span>
+        <span className={cn('lg:max-xl:col-start-6', BAND.both)}>
           {c.open > 0 && (
             <span className="whitespace-nowrap rounded-full border border-warn/50 px-2 py-0.5 text-xs font-semibold text-warn">
               {c.open} open
             </span>
           )}
         </span>
-        {open ? <ChevronDown className="size-4 text-muted-fg" /> : <ChevronRight className="size-4 text-muted-fg" />}
+        {open ? (
+          <ChevronDown className={cn('size-4 text-muted-fg lg:max-xl:col-start-7', BAND.both)} />
+        ) : (
+          <ChevronRight className={cn('size-4 text-muted-fg lg:max-xl:col-start-7', BAND.both)} />
+        )}
       </button>
       {open && children}
     </div>

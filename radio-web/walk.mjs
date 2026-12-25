@@ -4,7 +4,7 @@
 // The bars the page was built to (one screen, read by looking) as a check that goes red when a change breaks
 // one. It builds a SAMPLE day (scripts/story_sample.py) and the app into its own scratch, serves both with
 // scripts/radio_web.py --fake on a free port with the clock pinned, and drives Chrome at 1440x900 over its
-// DevTools port, once in light and once in dark:
+// DevTools port, once in light and once in dark ((j) alone has a narrower window, 1152x900):
 //   (a) the day is one screen: every row ends inside the window, the document is no taller than it, nothing scrolled
 //   (b) at most 400 words before a click
 //   (c) the first row opened: right now and still open end inside the window, the page not scrolled
@@ -14,6 +14,9 @@
 //   (g) the Terms dialog opens
 //   (h) no console error and no exception anywhere in the walk
 //   (i) light and dark both, the media state printed with every reading
+//   (j) the narrow window, where a row is two lines: no sideways scroll, every row with its lane, its headline whole
+//       (the longest beside its news mark) and its time, all one height and no taller than the two lines, all in the window
+// (j) runs before (h), so (h) hears its window too, and hands the window back at 1440x900: (i) reads the page after it.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -34,11 +37,12 @@ const WEB = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(WEB);
 const W = 1440;
 const H = 900;
+const BAND_W = 1152; // between Tailwind's lg and xl, where a row is two lines
 const MAX_WORDS = 400;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -313,7 +317,8 @@ async function main() {
     await send('Log.enable');
     await send('DOM.enable');
     await send('CSS.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
+    const size = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: H, deviceScaleFactor: 1, mobile: false });
+    await size(W);
     if (shotsDir) mkdirSync(shotsDir, { recursive: true });
     say('web-walk: ' + version + ', node ' + process.version + ', ' + W + '×' + H + ', the SAMPLE day ' + info.day + ' (clock ' + info.now + '), ' + base);
 
@@ -395,7 +400,7 @@ async function main() {
       } catch (e) {
         r = { ok: false, text: 'did not finish: ' + e.message };
       }
-      if (r.media) mediaSeen[theme].push(r.media.replace(/ scrollY=.*$/, ''));
+      if (r.media && !r.own) mediaSeen[theme].push(r.media.replace(/ scrollY=.*$/, '')); // own: (j) holds its own window
       results[name][theme] = r.ok;
       say((r.ok ? 'OK  ' : 'RED ') + '(' + name + ') ' + theme.padEnd(5) + ' ' + r.text + (r.media ? ' · ' + r.media : ''));
     };
@@ -571,6 +576,66 @@ async function main() {
           text: 'the Terms dialog opened from ' + r.top + ' to ' + r.bottom + ' px' + (r.inside ? ', inside the window' : ', NOT inside the window') + ', ' + r.words +
             ' words' + (r.terms ? '' : ', and does not say Terms') + '; Escape closed it',
         };
+      });
+
+      await check('j', theme, async () => {
+        try {
+          await size(BAND_W);
+          await today();
+          const r = await evalPage((L, head) => {
+            const rs = L.rows();
+            const box = (e) => e.getBoundingClientRect();
+            const read = rs.map((x) => {
+              const line = x.children[1].firstElementChild; // the headline's line: the headline, its news, its time
+              const title = line.querySelector('[title]');
+              const time = [...line.querySelectorAll('*')].find((e) => e.childElementCount === 0 && /^\d\d:\d\d–\d\d:\d\d$/.test((e.textContent || '').trim()));
+              const news = L.leaves('news', line)[0] || null;
+              const lane = x.children[2].querySelector('svg');
+              const range = document.createRange();
+              if (title) range.selectNodeContents(title);
+              const text = title ? box(range).width : 0;
+              const cs = getComputedStyle(x);
+              return {
+                shown: L.shown(x), h: box(x).height, lane: L.shown(lane) && box(lane).right <= box(x).right,
+                over: lane ? box(x).height - box(line).height - box(lane).height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) : 0,
+                name: title ? title.textContent : 'a row with no headline', text: L.px(text), box: title ? L.px(box(title).width) : 0,
+                whole: L.shown(title) && text <= box(title).width + 0.5 && title.scrollWidth <= title.clientWidth && box(title).right <= box(line).right + 0.5,
+                long: !!title && title.textContent === head && L.shown(news),
+                time: L.shown(time) && box(time).right <= box(line).right + 0.5,
+              };
+            });
+            const hs = read.map((x) => x.h);
+            return {
+              read, last: L.px(Math.max(0, ...rs.map((x) => box(x).bottom))), h: innerHeight, w: innerWidth, wide: document.documentElement.scrollWidth, y: Math.round(scrollY),
+              low: L.px(Math.min(...hs)), tall: L.px(Math.max(...hs)), over: L.px(Math.max(0, ...read.map((x) => x.over))), media: L.media(),
+            };
+          }, info.long_headline);
+          await shot(theme + '-narrow');
+          const n = (key) => r.read.filter((x) => x[key]).length;
+          const all = r.read.length === info.rows && n('shown') === info.rows;
+          const cut = r.read.filter((x) => !x.whole);
+          const long = r.read.find((x) => x.long);
+          const want = 'theme=' + theme + ' scheme=' + theme + ' ' + BAND_W + '×' + H + ' dpr=1 scrollY=0';
+          return {
+            ok: all && r.last <= r.h && r.wide <= r.w && n('lane') === info.rows && cut.length === 0 && !!long && n('time') === info.rows && r.tall - r.low <= 0.5 &&
+              r.over <= 0.5 && r.media === want,
+            media: r.media, own: true,
+            text: [
+              r.read.length + ' rows of ' + info.rows + (all ? '' : ' (' + n('shown') + ' SHOWN)') + ', the last ends at ' + r.last + ' px of ' + r.h +
+                (r.last <= r.h ? ' (margin ' + px(r.h - r.last) + ')' : ', PAST THE WINDOW'),
+              r.wide <= r.w ? 'no sideways scroll' : 'A SIDEWAYS SCROLL: the page is ' + r.wide + ' px wide in ' + r.w,
+              n('lane') === info.rows ? 'every row shows its lane' : 'ONLY ' + n('lane') + ' rows show their lane',
+              cut.length ? 'CUT or not shown: ' + cut.map((x) => x.name + ' (' + x.text + ' px in ' + x.box + ')').join(', ') : 'every headline is whole',
+              'the ' + info.long_headline.length + '-character one ' + (long ? '(' + long.text + ' px) has its news beside it' : 'HAS NO NEWS beside it'),
+              n('time') === info.rows ? 'every row shows its time' : 'ONLY ' + n('time') + ' rows show their time',
+              r.tall - r.low <= 0.5 ? 'the rows are one height (' + r.tall + ' px)' : 'THE ROWS ARE NOT ONE HEIGHT (' + r.low + ' to ' + r.tall + ' px)',
+              r.over <= 0.5 ? 'no taller than their two lines' : 'A ROW IS ' + r.over + ' px TALLER than its two lines',
+              ...(r.media === want ? [] : ['NOT the window asked for (' + want + ')']),
+            ].join('; '),
+          };
+        } finally {
+          await size(W);
+        }
       });
 
       await check('h', theme, async () => {

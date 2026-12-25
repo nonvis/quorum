@@ -385,14 +385,17 @@ model. It is never a login item and never restarts itself.
   the document no taller than it), at most 400 words before a click, the opened session's first boxes
   inside the window, the longest headline whole on the live row beside its news mark with no row taller
   than its lane makes it, one step back to an earlier day with no Refresh, the four tabs and a removed
-  tab's link landing on Story, the Terms dialog, no console error. Each check prints its own `OK` or
-  `RED` line with its reading, and the media state where it read the page; the verdict line is
-  `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store, no key and not
-  `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends (`--keep` leaves
-  it and says where, `--shots <dir>` saves a picture of each state; Vite keeps its own caches). A host
-  that cannot walk gets one line and exit 0: no Chrome (`CHROME=<path>` names one; a path that does not
-  exist is an error), node before 22, or `radio-web` not installed. A headline's width is the host's
-  font's (the app bundles none), so the headline check names the font it measured.
+  tab's link landing on Story, the Terms dialog, no console error. One of its ten checks takes a narrower
+  window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
+  and there every row shows its lane, its whole headline and its time, all one height, all inside the
+  window, with no sideways scroll; only the document may be taller than the window there. Each check
+  prints its own `OK` or `RED` line with its reading, and the media state where it read the page; the
+  verdict line is `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store,
+  no key and not `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends
+  (`--keep` leaves it and says where, `--shots <dir>` saves a picture of each state; Vite keeps its own
+  caches). A host that cannot walk gets one line and exit 0: no Chrome (`CHROME=<path>` names one; a path
+  that does not exist is an error), node before 22, or `radio-web` not installed. A headline's width is
+  the host's font's (the app bundles none), so the headline check names the font it measured.
 
 The vault defaults to `~/nonvis/second-brain` (`QUORUM_VAULT` overrides); its
 memory directory is Claude Code's for that path (`QUORUM_MEMORY` overrides). The
