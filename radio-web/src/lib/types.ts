@@ -276,14 +276,22 @@ export interface TrendThread {
   days: string[];
 }
 
+/** What finished in the week: its day and the place of its thread, each null when the program could not hold it to the week. */
+export interface TrendFinished {
+  text: string;
+  day: string | null;
+  thread: number | null;
+}
+
 /** The week as one call told it, kept until a story changes. */
 export interface Trend {
   overview: string;
   threads: TrendThread[];
   built_on: { text: string; days: string[] }[];
-  finished: string[];
-  /** `since`: the day it was first open, or null when that day is not in the window. */
-  still_open: { text: string; since: string | null }[];
+  /** A trend told before its items had a day and a thread holds bare lines. */
+  finished: (string | TrendFinished)[];
+  /** `since`: the day it was first open, or null when that day is not in the window. `thread`: the place of its thread, if any. */
+  still_open: { text: string; since: string | null; thread?: number | null }[];
   heading: string;
   told_at: string;
   model?: string | null;

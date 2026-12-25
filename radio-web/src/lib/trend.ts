@@ -121,6 +121,42 @@ export function openLane(since: string | null, week: readonly string[], toldFrom
   };
 }
 
+/** An item with its place in the told list, which names its row. */
+export interface Item {
+  i: number;
+  text: string;
+}
+export interface Tick extends Item {
+  day: string;
+  col: number;
+}
+export interface OpenItem extends Item {
+  since: string | null;
+}
+
+/**
+ * Where each finished and open item is drawn: a finished one as a tick on its thread's lane on its day, an open one
+ * under its thread, the oldest first. One that names no thread of this trend, or a finished one with no day on the
+ * strip, stays in its own list below, as every item of a trend told before these fields does. None is dropped.
+ */
+export function placed(t: Trend, week: readonly string[]): { threads: { ticks: Tick[]; open: OpenItem[] }[]; finished: Item[]; open: OpenItem[] } {
+  const threads = t.threads.map(() => ({ ticks: [] as Tick[], open: [] as OpenItem[] }));
+  const finished: Item[] = [];
+  const open: OpenItem[] = [];
+  t.finished.forEach((x, i) => {
+    const { text, day, thread } = typeof x === 'string' ? { text: x, day: null, thread: null } : x;
+    const col = day ? week.indexOf(day) : -1;
+    const at = threads[thread ?? -1];
+    if (at && day && col >= 0) at.ticks.push({ i, text, day, col });
+    else finished.push({ i, text });
+  });
+  t.still_open
+    .map((x, i) => ({ i, text: x.text, since: x.since, thread: x.thread }))
+    .sort((a, b) => (a.since ?? '').localeCompare(b.since ?? ''))
+    .forEach(({ thread, ...x }) => (threads[thread ?? -1]?.open ?? open).push(x));
+  return { threads, finished, open };
+}
+
 /** An item's one line before a click, cut at a word. */
 export const lineOf = (text: string) => cut(text, 42);
 

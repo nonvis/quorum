@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  anyStory, dayCounts, dayLabel, daysText, firstSentence, lineOf, openLane, outputsText, strip, tellCost, threadLane, toldText,
+  anyStory, dayCounts, dayLabel, daysText, firstSentence, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText,
 } from './trend';
 import { markTerms } from './terms';
 import type { Trend, TrendDay } from './types';
@@ -125,6 +125,54 @@ describe('the lanes under the strip', () => {
     expect(lineOf(long).endsWith('…')).toBe(true);
     expect(lineOf(long).length).toBeLessThanOrEqual(43);
     expect(long.startsWith(lineOf(long).slice(0, -1))).toBe(true);
+  });
+});
+
+describe('a finished and an open item on its thread', () => {
+  const th = (title: string) => ({ title, text: 'SAMPLE', days: ['2026-10-12'] });
+  const t = (over: Partial<Trend>): Trend => ({ ...TREND, threads: [th('SAMPLE a'), th('SAMPLE b')], finished: [], still_open: [], ...over });
+
+  it('puts a finished item on its thread’s lane, on its day', () => {
+    const p = placed(t({ finished: [
+      { text: 'SAMPLE one', day: '2026-10-13', thread: 1 },
+      { text: 'SAMPLE two', day: '2026-10-17', thread: 0 },
+      { text: 'SAMPLE three', day: '2026-10-13', thread: 1 },
+    ] }), WEEK);
+    expect(p.threads.map((x) => x.ticks)).toEqual([
+      [{ i: 1, text: 'SAMPLE two', day: '2026-10-17', col: 6 }],
+      [{ i: 0, text: 'SAMPLE one', day: '2026-10-13', col: 2 }, { i: 2, text: 'SAMPLE three', day: '2026-10-13', col: 2 }],
+    ]);
+    expect(p.finished).toEqual([]);
+  });
+
+  it('lists one with no thread, no day, or a day that has left the strip: none is lost', () => {
+    const p = placed(t({ finished: [
+      { text: 'SAMPLE no thread', day: '2026-10-13', thread: null },
+      { text: 'SAMPLE no day', day: null, thread: 0 },
+      { text: 'SAMPLE before', day: '2026-10-10', thread: 0 },
+      { text: 'SAMPLE no such thread', day: '2026-10-13', thread: 2 },
+    ] }), WEEK);
+    expect(p.threads.every((x) => x.ticks.length === 0)).toBe(true);
+    expect(p.finished.map((x) => [x.i, x.text])).toEqual([[0, 'SAMPLE no thread'], [1, 'SAMPLE no day'], [2, 'SAMPLE before'], [3, 'SAMPLE no such thread']]);
+  });
+
+  it('puts an open item under its thread and leaves the rest together, the oldest first', () => {
+    const p = placed(t({ still_open: [
+      { text: 'SAMPLE d', since: '2026-10-17', thread: 1 },
+      { text: 'SAMPLE a', since: null },
+      { text: 'SAMPLE c', since: '2026-10-13', thread: 1 },
+      { text: 'SAMPLE b', since: '2026-10-12', thread: null },
+      { text: 'SAMPLE e', since: '2026-10-12', thread: 7 },
+    ] }), WEEK);
+    expect(p.threads.map((x) => x.open.map((o) => o.text))).toEqual([[], ['SAMPLE c', 'SAMPLE d']]);
+    expect(p.open.map((o) => [o.i, o.text])).toEqual([[1, 'SAMPLE a'], [3, 'SAMPLE b'], [4, 'SAMPLE e']]);
+  });
+
+  it('draws a trend kept before these fields as it was: every item in its own list', () => {
+    const p = placed(TREND, WEEK);
+    expect(p.threads).toEqual([{ ticks: [], open: [] }]);
+    expect(p.finished).toEqual([{ i: 0, text: 'SAMPLE finished' }]);
+    expect(p.open.map((o) => [o.i, o.text, o.since])).toEqual([[1, 'SAMPLE older', null], [0, 'SAMPLE open', '2026-10-13']]);
   });
 });
 

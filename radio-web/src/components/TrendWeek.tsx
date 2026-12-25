@@ -2,7 +2,7 @@ import { Fragment } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { href } from '@/lib/route';
 import { OUTPUT_LABEL, OUTPUT_ORDER } from '@/lib/story';
-import { daysText, lineOf, openLane, threadLane, type StripDay } from '@/lib/trend';
+import { dayLabel, daysText, lineOf, openLane, placed, threadLane, type OpenItem, type StripDay, type Tick } from '@/lib/trend';
 import type { Trend } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -125,15 +125,33 @@ export interface Opened {
   toggle: (key: string) => void;
 }
 
-/** The week's lanes: threads, what was built on an earlier decision, what is still open, what finished. */
+/**
+ * The week's lanes: each thread with a tick where one of its items finished and its open items under it, what was built
+ * on an earlier decision, then what is still open and what finished with no thread to stand on.
+ */
 export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDay[]; opened: Opened; marks: TermMarks }) {
   const days = week.map((d) => d.day);
   const n = days.length;
   // A full week's lines draw closer together, so that it is one screen too.
-  const lines = t.threads.length + t.built_on.length + t.still_open.length + Math.ceil(t.finished.length / 3);
+  const p = placed(t, days);
+  const lines = t.threads.length + t.built_on.length + t.still_open.length + Math.ceil(p.finished.length / 3);
   const row = lines > 18 ? 20 : 23;
-  // The oldest first, as told within a day: the lanes read as a stair down to today.
-  const open_ = t.still_open.map((x, i) => ({ x, i })).sort((a, b) => (a.x.since ?? '').localeCompare(b.x.since ?? ''));
+  const openRow = (x: OpenItem, name: string, first: boolean, under = false) => {
+    const key = `open-${x.i}`;
+    const open = opened.key === key;
+    const l = openLane(x.since, days, t.window.from);
+    return (
+      <Row key={key} id={key} label={`${x.text} (${l.hover})`} open={open} onToggle={opened.toggle} height={under ? row : undefined}>
+        <Name first={first} className="text-warn">
+          {name}
+        </Name>
+        <Text open={open} className={cn('text-[12.5px]', under && 'pl-3')}>
+          <Line text={x.text} open={open} marks={marks} under={l.hover} />
+        </Text>
+        <OpenMarks l={l} n={n} />
+      </Row>
+    );
+  };
   return (
     <>
       {t.threads.length > 0 && (
@@ -148,7 +166,7 @@ export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDa
                   <Text open={open} className="py-[calc((var(--row)-18px)/2)] text-[13.5px] font-semibold leading-[18px]">
                     {open ? <Marked text={x.title} marks={marks} /> : x.title}
                   </Text>
-                  <ThreadMarks l={threadLane(x.days, days)} n={n} />
+                  <ThreadMarks l={threadLane(x.days, days)} n={n} ticks={p.threads[i].ticks} onTick={() => opened.toggle(key)} />
                 </Row>
                 {open && (
                   <div className={cn(GRID, 'relative pb-2 pt-0.5')}>
@@ -157,9 +175,21 @@ export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDa
                       <p className="mt-1 max-w-prose text-[15px] leading-7">
                         <Marked text={x.text} marks={marks} />
                       </p>
+                      {p.threads[i].ticks.map((f) => (
+                        <div key={f.i} className="mt-1.5 flex max-w-prose items-baseline gap-2 text-[13.5px] leading-5">
+                          <span className="text-ok">
+                            <StopGlyph state="done" />
+                          </span>
+                          <span>
+                            <Marked text={f.text} marks={marks} />
+                            <span className="ml-2 whitespace-nowrap text-[11px] tabular-nums text-muted-fg">{dayLabel(f.day)}</span>
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
+                {p.threads[i].open.map((o, k) => openRow(o, 'Open', k === 0, true))}
               </Fragment>
             );
           })}
@@ -182,41 +212,22 @@ export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDa
           })}
         </Section>
       )}
-      {t.still_open.length > 0 && (
-        <Section row={row}>
-          {open_.map(({ x, i }, k) => {
-            const key = `open-${i}`;
-            const open = opened.key === key;
-            const l = openLane(x.since, days, t.window.from);
-            return (
-              <Row key={key} id={key} label={`${x.text} (${l.hover})`} open={open} onToggle={opened.toggle}>
-                <Name first={k === 0} className="text-warn">
-                  Still open
-                </Name>
-                <Text open={open} className="text-[12.5px]">
-                  <Line text={x.text} open={open} marks={marks} under={l.hover} />
-                </Text>
-                <OpenMarks l={l} n={n} />
-              </Row>
-            );
-          })}
-        </Section>
-      )}
-      {t.finished.length > 0 && (
+      {p.open.length > 0 && <Section row={row}>{p.open.map((o, k) => openRow(o, 'Still open', k === 0))}</Section>}
+      {p.finished.length > 0 && (
         <Section row={row} className="bg-card">
           <div className={cn(GRID, 'relative')}>
             <Name first>Finished</Name>
             <div className="grid gap-x-3 sm:grid-cols-2 lg:col-span-2 lg:grid-cols-3">
-              {t.finished.map((x, i) => {
-                const key = `finished-${i}`;
+              {p.finished.map((x) => {
+                const key = `finished-${x.i}`;
                 const open = opened.key === key;
                 return (
-                  <Row key={key} id={key} label={x} open={open} onToggle={opened.toggle} bare>
+                  <Row key={key} id={key} label={x.text} open={open} onToggle={opened.toggle} bare>
                     <span className="flex h-[var(--row)] items-center text-ok">
                       <StopGlyph state="done" />
                     </span>
                     <Text open={open} className="text-[12.5px]">
-                      <Line text={x} open={open} marks={marks} />
+                      <Line text={x.text} open={open} marks={marks} />
                     </Text>
                   </Row>
                 );
@@ -248,7 +259,7 @@ function Name({ first, className, children }: { first: boolean; className?: stri
  * be a button too and that text can be selected; a click anywhere else on the row closes it.
  */
 function Row({
-  id, label, open, onToggle, bare, children,
+  id, label, open, onToggle, bare, height, children,
 }: {
   id: string;
   label: string;
@@ -256,10 +267,12 @@ function Row({
   onToggle: (key: string) => void;
   /** A finished item: its glyph and its line, no lane. */
   bare?: boolean;
+  /** Its own height, where its section's lines are taller: an open item under its thread. */
+  height?: number;
   children: React.ReactNode;
 }) {
   return (
-    <div data-row={id} className={cn('relative items-start', bare ? 'flex gap-2' : GRID)}>
+    <div data-row={id} className={cn('relative items-start', bare ? 'flex gap-2' : GRID)} style={height ? ({ '--row': `${height}px` } as React.CSSProperties) : undefined}>
       <button
         type="button"
         aria-expanded={open}
@@ -312,8 +325,13 @@ function Ring({ left, size, className }: { left: string; size: number; className
   );
 }
 
-/** A thread: a mark in each day it moved on, joined from its first day to its last. */
-function ThreadMarks({ l, n }: { l: ReturnType<typeof threadLane>; n: number }) {
+/**
+ * A thread: a mark in each day it moved on, joined from its first day to its last. What finished is a tick under the lane
+ * on its day (as what came out is under a session's on Story): its line on hover, the thread's words on a click.
+ */
+function ThreadMarks({ l, n, ticks, onTick }: { l: ReturnType<typeof threadLane>; n: number; ticks: Tick[]; onTick: () => void }) {
+  const line = ticks.length > 0 ? 'top-[36%]' : 'top-1/2'; // room for the ticks under it
+  const sameDay = (x: Tick) => ticks.filter((y) => y.col === x.col);
   // The joins run between the marks, never behind them: the marks let the day's column through.
   const joins = l.cols.map((c, i) => ({ to: c, from: i > 0 ? l.cols[i - 1] : null })).filter((j) => j.from !== null || l.before);
   return (
@@ -322,13 +340,32 @@ function ThreadMarks({ l, n }: { l: ReturnType<typeof threadLane>; n: number }) 
       {joins.map((j) => (
         <span
           key={j.to}
-          className="absolute top-1/2 h-[3px] -translate-y-1/2 bg-muted-fg/45"
+          className={cn('absolute h-[3px] -translate-y-1/2 bg-muted-fg/45', line)}
           style={{ left: j.from === null ? EDGE : at(j.from, n, HALF), right: `calc(100% - ${at(j.to, n, -HALF)})` }}
         />
       ))}
       {l.cols.map((c) => (
-        <span key={c} data-mark className="absolute top-1/2 h-[9px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-current" style={{ left: at(c, n), width: `${(2 * HALF * 100) / n}%` }} />
+        <span key={c} data-mark className={cn('absolute h-[9px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-current', line)} style={{ left: at(c, n), width: `${(2 * HALF * 100) / n}%` }} />
       ))}
+      {ticks.map((x) => {
+        const day = sameDay(x);
+        const step = Math.min(0.11, 0.84 / day.length); // as parts of the day's column: every tick stays in its day
+        const said = `Finished ${dayLabel(x.day)}: ${x.text}`;
+        return (
+          <button
+            key={x.i}
+            type="button"
+            data-tick={x.i}
+            title={said}
+            aria-label={said}
+            onClick={onTick}
+            className="pointer-events-auto absolute top-[82%] flex -translate-x-1/2 -translate-y-1/2 scale-115 rounded-sm text-ok focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            style={{ left: at(x.col, n, (day.indexOf(x) - (day.length - 1) / 2) * step) }}
+          >
+            <StopGlyph state="done" />
+          </button>
+        );
+      })}
     </span>
   );
 }
