@@ -243,7 +243,7 @@ class App:
 
     # ── the agent (#135): key, model, spend; the key never leaves ─────────────
     def _transport(self):
-        return model_api.fake_transport if self.fake else None
+        return model_api.fake_door() if self.fake else None
 
     def agent(self):
         k = model_api.key_status()
@@ -413,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
         m, a = self.command, self.app
         q = parse_qs(u.query)
         if parts == ["health"] and m == "GET":
-            return self._send(200, {"ok": True, "fake": a.fake,
+            return self._send(200, {"ok": True, "fake": a.fake and not model_api.fake_api(),   # the page as the real door makes it
                                     "agent": {"present": model_api.key_status()["present"]},
                                     "vault": str(a.vault), "store": str(a.store_root),
                                     "running": [j.view() for j in a.jobs.values() if not j.done]})

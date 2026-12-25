@@ -10,7 +10,9 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -46,13 +48,48 @@ def must_not_send(*a):
     raise AssertionError("the transport was called")
 
 
+class LocalApi:
+    """A scripted API on 127.0.0.1 for the real transport: `answer(handler)` writes each reply on the socket."""
+
+    def __init__(self, answer):
+        seen = self.seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def _any(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.command, self.path, self.headers.get("x-api-key"), body))
+                answer(self)
+            do_GET = do_POST = _any
+
+            def log_message(self, *a):
+                pass
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.url = "http://127.0.0.1:%d" % self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def answers(status, body, length=None):
+    """An answer for LocalApi; `length` other than the body's makes a reply that breaks off."""
+    def go(h):
+        h.send_response(status)
+        h.send_header("Content-Length", str(len(body) if length is None else length))
+        h.end_headers()
+        h.wfile.write(body)
+    return go
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name) / "quorum"
-        self.env = {k: os.environ.get(k) for k in ("QUORUM_CONFIG_DIR", "QUORUM_MODEL_FAKE")}
+        self.env = {k: os.environ.get(k) for k in ("QUORUM_CONFIG_DIR", "QUORUM_MODEL_FAKE", "QUORUM_MODEL_FAKE_API")}
         os.environ["QUORUM_CONFIG_DIR"] = str(self.dir)
-        os.environ.pop("QUORUM_MODEL_FAKE", None)
+        for k in ("QUORUM_MODEL_FAKE", "QUORUM_MODEL_FAKE_API"):
+            os.environ.pop(k, None)
         self.sleeps = []
         self._sleep = model_api._sleep
         model_api._sleep = self.sleeps.append
@@ -308,6 +345,66 @@ class FakeCase(Base):
         os.environ["QUORUM_MODEL_FAKE"] = "1"                    # fake=False is the real door, even under the env
         with self.assertRaises(model_api.ModelError):
             model_api.call("s", "u", schema=schema, fake=False, transport=must_not_send)      # no key: nothing sent
+
+
+class FakeApiCase(Base):
+    """QUORUM_MODEL_FAKE_API: the failure walk's scripted API. Under the fake only, the whole real door (the key on
+    file, the cap, the ledger, urllib) runs against an address on this machine."""
+
+    def scripted(self, answer):
+        api = LocalApi(answer)
+        self.addCleanup(api.close)
+        os.environ["QUORUM_MODEL_FAKE_API"] = api.url
+        return api
+
+    def test_under_the_fake_the_real_door_runs_against_the_scripted_api(self):
+        _s, _h, body = reply("fine", usage={"input_tokens": 1000, "output_tokens": 100})
+        api = self.scripted(answers(200, body))
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        with self.assertRaisesRegex(model_api.ModelError, "no key"):
+            model_api.call("s", "u")
+        self.assertEqual(api.seen, [])
+        model_api.save_key(KEY)
+        self.assertEqual(model_api.call("s", "u")["text"], "fine")
+        self.assertEqual([(m, p, k) for m, p, k, _b in api.seen], [("POST", "/v1/messages", KEY)])
+        self.assertEqual(model_api.spend_month()["calls"], 1)
+        self.assertEqual(model_api.call("s", "u", fake=True, transport=must_not_send)["text"], "fine")   # the web server's way
+        (self.dir / "anthropic-spend.json").write_text(json.dumps({"months": {model_api.month_of(): {"usd": 39.9999, "calls": 7}}}))
+        with self.assertRaises(model_api.CapReached):
+            model_api.call("s", "u")
+        self.assertEqual(len(api.seen), 2)
+
+    def test_the_models_list_asks_the_scripted_api_too(self):
+        api = self.scripted(answers(401, b"{}"))
+        model_api.save_key(KEY)
+        for kw in ({"transport": model_api.fake_door()}, {}):
+            os.environ["QUORUM_MODEL_FAKE"] = "1"
+            with self.assertRaisesRegex(model_api.ModelError, "refused"):
+                model_api.list_models(**kw)
+        self.assertEqual([p.split("?")[0] for _m, p, _k, _b in api.seen], ["/v1/models"] * 2)
+
+    def test_without_the_fake_it_changes_nothing(self):
+        os.environ["QUORUM_MODEL_FAKE_API"] = "http://127.0.0.1:9"
+        model_api.save_key(KEY)
+        t = Recorder(reply("fine"))
+        keep, model_api.http_transport = model_api.http_transport, t
+        try:
+            self.assertEqual(model_api.call("s", "u")["text"], "fine")
+        finally:
+            model_api.http_transport = keep
+        self.assertEqual(t.requests[0]["url"], "https://api.anthropic.com/v1/messages")
+
+    def test_only_this_machine_and_only_with_its_own_config_folder(self):
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        model_api.save_key(KEY)
+        for bad in ("https://api.example.com", "http://127.0.0.1:80.example.com", "http://127.0.0.1:4801/x", "http://localhost:4801"):
+            os.environ["QUORUM_MODEL_FAKE_API"] = bad
+            with self.assertRaisesRegex(model_api.ModelError, "QUORUM_MODEL_FAKE_API"):
+                model_api.call("s", "u")
+        os.environ["QUORUM_MODEL_FAKE_API"] = "http://127.0.0.1:9"
+        os.environ.pop("QUORUM_CONFIG_DIR")          # the owner's own key is never sent there
+        with self.assertRaisesRegex(model_api.ModelError, "QUORUM_CONFIG_DIR"):
+            model_api.call("s", "u")
 
 
 if __name__ == "__main__":

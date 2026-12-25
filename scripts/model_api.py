@@ -326,6 +326,27 @@ def _fake_env():
     return os.environ.get("QUORUM_MODEL_FAKE") == "1"
 
 
+def fake_api():
+    """The failure walk's seam (radio-web/walk-faults.mjs), read only where the fake was asked for: with
+    QUORUM_MODEL_FAKE_API=http://127.0.0.1:<port> the fake is the whole real door (the key on file, the cap, the
+    ledger, the retries, urllib) against a scripted API on this machine. None without it. It wants a
+    QUORUM_CONFIG_DIR of its own, so the owner's key is never what it sends."""
+    v = os.environ.get("QUORUM_MODEL_FAKE_API")
+    if not v:
+        return None
+    if not re.match(r"^http://127\.0\.0\.1:\d{1,5}\Z", v) or not os.environ.get("QUORUM_CONFIG_DIR"):
+        raise ModelError("QUORUM_MODEL_FAKE_API takes http://127.0.0.1:<port>, with a QUORUM_CONFIG_DIR of its own")
+    return v
+
+
+def fake_door():
+    """The fake's transport: the canned replies, or the real one pointed at fake_api() (a wait of 3 s at most)."""
+    base = fake_api()
+    if not base:
+        return fake_transport
+    return lambda method, url, headers, body, timeout: http_transport(method, url.replace(API, base, 1), headers, body, min(timeout, 3))
+
+
 def _sleep(s):
     time.sleep(s)
 
@@ -359,6 +380,8 @@ def list_models(key=None, transport=None):
     """GET /v1/models (no tokens): [{"id", "name", "in", "out"}], prices from the rate table or None.
     The list is kept in agent.json for the Agent tab's model picker."""
     fake = transport is None and _fake_env()
+    if fake and fake_api():
+        fake, transport = False, fake_door()
     tr = transport or (fake_transport if fake else http_transport)
     k = str(key).strip() if key else (None if fake else _key())
     if not k and not fake:
@@ -402,6 +425,8 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
     model = model or get_model()
     if fake is None:
         fake = transport is None and _fake_env()
+    if fake and fake_api():
+        fake, transport = False, fake_door()
     if fake:
         tr = (lambda *a: fake_transport(*a, reply=fake_reply)) if fake_reply else fake_transport
     else:
