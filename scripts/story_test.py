@@ -9,6 +9,7 @@ Run: python3 scripts/story_test.py
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
 import radio_store  # noqa: E402
+import radio_web  # noqa: E402
 import story  # noqa: E402
 
 NOW = datetime(2026, 10, 17, 5, 0, tzinfo=timezone.utc)       # 14:00 KST
@@ -549,6 +551,42 @@ class AnswerCase(Base):
         self.assertEqual((lines.count("RESULT: SAMPLE-DECLINED"), lines.count("RESULT: SAMPLE-OUTPUT")), (1, 7))
 
 
+class SentLineCase(Base):
+    """The Agent tab tells the owner what Story sends (radio_web.SENT_LINE): every line of a session is of a kind it names, at the
+    size it names. The sentence is his to change: a new kind of line needs it changed first."""
+    KINDS = re.compile(r"(\[\d\d:\d\d\] SANG(?: \(while Claude was working\)| \(answering Claude's question \"(?P<q>.*)\"\))?: |"      # your prompts
+                       r"\[\d\d:\d\d\] CLAUDE: |"                                                         # Claude's replies
+                       r"(?P<tool>TOOL )|(?P<out>RESULT: )|(?:\[\d\d:\d\d\] )?AGENT REPORT: )")
+
+    def test_every_line_is_of_a_kind_the_owner_was_told(self):
+        for kind in ("your prompts", "Claude's replies", "the names of the tools it used with their short arguments",
+                     "the first %d characters of each tool's output" % story.RESULT_CHARS, "subagents' reports",
+                     "the lines added to the vault notes a session wrote"):
+            self.assertIn(kind, radio_web.SENT_LINE)
+        t = self.fx.a_day()
+        long = "SAMPLE " * 400
+        o = t.repl("SAMPLE " + long, ts(2), long)
+        t.inner(o, "Bash", {"command": "echo " + long}, long, ts(2, 1))
+        t.inner(o, "Agent", {"description": long, "prompt": long}, long, ts(2, 2))
+        q = [("SAMPLE-ASK " + long, ["a", "b"])]
+        t.answer(t.ask(q, ts(2, 3)), q, {q[0][0]: "a"}, ts(2, 4))
+        t.absorb("SAMPLE-MID", ts(2, 5), ts(2, 6))
+        t.absorb("<task-notification><result>%s</result></task-notification>" % long, ts(2, 7), ts(2, 7), origin="task-notification",
+                 mode="task-notification")
+        t.add({"type": "user", "timestamp": ts(2, 8), "isCompactSummary": True, "message": {"role": "user", "content": "SAMPLE-SUMMARY"}})
+        t.say(long, ts(2, 9), stop="end_turn")
+        lines = [x for it in MidTurnCase.items(self, t) for x in it["lines"]]
+        self.assertEqual(len(lines), 18)                                  # the summary writes none
+        for x in lines:
+            m = self.KINDS.match(x)
+            self.assertTrue(m, x[:80])
+            if m["tool"]:
+                self.assertLessEqual(len(x), 200)
+            if m["out"]:
+                self.assertLessEqual(len(x) - len("RESULT: "), 200)
+            self.assertLessEqual(len(m["q"] or ""), 200)                   # Claude's question is that tool's argument
+
+
 class ReplCase(Base):
     """A session that works through the REPL: one script, a pair of virtual records for each call it made."""
     items = MidTurnCase.items
@@ -960,13 +998,11 @@ class CompactedCase(Base):
         t.say("Going on.", ts(2, 1))
         return t
 
-    def test_the_summary_is_not_his_prompt_and_has_a_line_that_says_who_wrote_it(self):
+    def test_the_summary_is_not_his_prompt_and_is_not_sent(self):
         t = self.compacted()
         self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
-        [line] = [x for it in self.items(t) for x in it["lines"] if "SAMPLE-SUMMARY" in x]
-        self.assertTrue(line.startswith("[11:00] COMPACTION SUMMARY (written by Claude Code when the session was compacted, not by Sang): "
-                                        "SAMPLE-SUMMARY: he asked"), line[:160])
-        self.assertLessEqual(len(line), 120 + story.SUMMARY_CHARS)
+        self.assertEqual([x for it in self.items(t) for x in it["lines"]], ["[10:00] SANG: SAMPLE-FIRST: build the gate", "[11:01] CLAUDE: Going on."])
+        self.assertFalse(any(it["text"] for it in self.items(t) if it["ts"] == ts(2)))     # alone it is nothing to tell
 
     def test_its_words_are_never_his_quote_and_his_own_keep_their_time(self):
         self.compacted()
@@ -1630,13 +1666,15 @@ class OwnLinesCase(Base):
         self.patched(t, self.NOTE, ts(2), [" SAMPLE-OWN-ONE", "+SAMPLE-OWN-TWO"], via=t.repl("SAMPLE", ts(2)))     # from a script too
         self.assertEqual(self.added(), ["SAMPLE-OWN-TWO"])
 
-    def test_a_line_it_changed_says_what_it_was(self):
+    def test_a_line_it_changed_is_marked_and_nothing_says_what_it_was(self):
         t = self.begin()
         self.fx.note(self.NOTE, self.text() + "SAMPLE link to 40\n" + "SAMPLE-LONG " * 40 + "\n")
         self.patched(t, self.NOTE, ts(1, 1), ["-SAMPLE link to 40", "\\ No newline at end of file", "+SAMPLE link to 41"],
                      ["-" + "SAMPLE-LONG " * 40, "+" + "SAMPLE-LONG " * 40 + "end"], [" OLD-LINE-ONE", "+SAMPLE-NEW"])
-        a, b, c = self.added()
-        self.assertEqual(a, "(changed, it was: SAMPLE link to 40) SAMPLE link to 41")
+        got = self.sent()
+        self.assertNotIn("SAMPLE link to 40", got)                         # the old text was not added: it is not sent
+        a, b, c = got.split("\nadded:\n")[1].split("\n")
+        self.assertEqual(a, "(a changed line) SAMPLE link to 41")
         self.assertTrue(b.startswith("(a changed line) SAMPLE-LONG"))
         self.assertEqual(c, "SAMPLE-NEW")
 
@@ -1646,7 +1684,7 @@ class OwnLinesCase(Base):
         self.patched(t, self.NOTE, ts(1, 2), ["-SAMPLE-DRAFT", "+SAMPLE-FINAL"])
         self.patched(t, self.NOTE, ts(1, 3), ["-SAMPLE-KEPT"])
         self.patched(t, self.NOTE, ts(1, 4), [" SAMPLE-FINAL", "+SAMPLE-KEPT", "+", "+---"])
-        self.assertEqual(self.added(), ["(changed, it was: SAMPLE-DRAFT) SAMPLE-FINAL", "SAMPLE-KEPT"])
+        self.assertEqual(self.added(), ["(a changed line) SAMPLE-FINAL", "SAMPLE-KEPT"])
 
     def test_over_the_cap_the_last_written_lines_are_kept(self):
         t = self.begin()

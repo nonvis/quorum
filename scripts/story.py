@@ -66,7 +66,7 @@ KST = radio_common.KST
 LIVE_SECONDS = 600
 # His prompts go whole (the cap is for a pasted file), and so does a reply that ends a turn: it says what is done and what waits.
 PROMPT_CHARS, TURN_END_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 20_000, 8000, 1500, 200, 200, 1500
-QUESTION_CHARS = 300         # a question Claude asked him, beside his answer
+QUESTION_CHARS = TOOL_CHARS  # a question Claude asked him, beside his answer: it is that tool's argument
 # Sizes in tokens are at 1.76 characters a token, measured over 48 real calls (paths, ids and Korean: not the ~4 of prose).
 CHUNK_CHARS = 120_000        # ~68K tokens of transcript; with the notes and the story so far a call stays within ~95K
 NOTE_ADDED_CHARS = 6_000     # ~3,400 tokens of added lines per note
@@ -698,9 +698,6 @@ def _repo_name(d):
     return os.path.basename(r) if r else None
 
 
-SUMMARY_CHARS = 2000         # a compaction summary: it repeats what the records before it already said
-
-
 def read_span(path, offset, size, tools, vault, home):
     """The complete records in [offset, size): one item per record with its condensed lines and what
     code finds in it. `tools` (pending tool_use ids whose result matters) is updated in place."""
@@ -725,11 +722,9 @@ def read_span(path, offset, size, tools, vault, home):
         items.append(it)
         it["touches"] = file_touch(r) + commands_run(r)
         t, cwd, ts = r.get("type"), r.get("cwd"), r.get("timestamp")
-        if t == "user" and r.get("isCompactSummary"):       # its words are Claude Code's: never his prompt or his quote
-            it["text"] = True
-            it["lines"].append("[%s] COMPACTION SUMMARY (written by Claude Code when the session was compacted, not by Sang): %s" % (
-                _kst_hm(ts), _clip(_result_text(r.get("message") or {}), SUMMARY_CHARS)))
-        elif t == "user":
+        if t == "user" and r.get("isCompactSummary"):       # Claude Code's words: not his prompt, and nothing the owner is told is sent
+            continue
+        if t == "user":
             p = prompt_text(r)
             if p:
                 it["prompt"] = p
@@ -1066,17 +1061,14 @@ def note_line(created, summary, rel):
     return (_clip(summary, 300) or note_title(rel)) if created else "Updated: %s" % note_title(rel)
 
 
-OLD_LINE_CHARS = 200         # a changed line's old text is shown beside it up to this long
-
-
 def own_patch(r):
-    """[(ts, path, [(line, the line it replaced or None)])] when a record is the result of the session's own Write or Edit: the
-    lines it added, from the patch Claude Code keeps beside the result (all of a file the Write made); else []."""
+    """[(ts, path, [(line, whether it is another line changed)])] when a record is the result of the session's own Write or Edit:
+    the lines it added, from the patch Claude Code keeps beside the result (all of a file the Write made); else []."""
     u = r.get("toolUseResult")
     if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("filePath"), str) \
             or not isinstance(u.get("structuredPatch"), list):
         return []
-    out = [(x, None) for x in str(u.get("content") or "").splitlines()] if u.get("type") == "create" else []
+    out = [(x, False) for x in str(u.get("content") or "").splitlines()] if u.get("type") == "create" else []
     for h in u["structuredPatch"] if u.get("type") != "create" else []:
         minus, plus = [], []
         for x in [x for x in (h.get("lines") if isinstance(h, dict) else None) or [] if isinstance(x, str)] + [" "]:
@@ -1086,7 +1078,7 @@ def own_patch(r):
                 plus.append(x[1:])
                 continue
             if plus:                                # a run of changes ends: as many out as in is each line changed
-                out += zip(plus, minus if len(minus) == len(plus) else [None] * len(plus))
+                out += [(x, len(minus) == len(plus) and minus[k].strip() != x.strip()) for k, x in enumerate(plus)]
                 minus, plus = [], []
             minus = minus + [x[1:]] if x[:1] == "-" else []
     return [(r.get("timestamp") or "", u["filePath"], out)]
@@ -1094,17 +1086,17 @@ def own_patch(r):
 
 def own_lines(patches, text, cap):
     """(the lines to send, how many did not fit) of a note's own patches, oldest first: only lines still in the note, each once,
-    a changed one saying what it was; over the cap the last written are kept."""
+    a changed one marked so, never with what it was (only added lines are sent); over the cap the last written are kept."""
     now, seen, kept, n, dropped = {x.rstrip() for x in text.splitlines()}, set(), [], 0, 0
     for _ts, _path, lines in sorted(patches, key=lambda x: x[0], reverse=True):
         part = []
-        for line, old in lines:
-            line, old = line.rstrip(), (old or "").strip()
+        for line, changed in lines:
+            line = line.rstrip()
             if not line.strip() or line.strip() == "---" or line in seen or line not in now:
                 continue
             seen.add(line)
-            if old and old != line.strip():
-                line = "(%s) %s" % ("changed, it was: %s" % old if len(old) <= OLD_LINE_CHARS else "a changed line", line)
+            if changed:
+                line = "(a changed line) %s" % line
             if dropped or n + len(line) + 1 > cap:
                 dropped += 1
                 continue
