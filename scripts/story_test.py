@@ -1801,6 +1801,25 @@ class GlanceCase(Base):
         self.assertEqual(self.fx.view("sampleapp", day="2026-10-17"), self.fx.view("sampleapp"))
 
 
+class WhoDecidedCase(Base):
+    def test_the_rule_gives_him_what_he_approved(self):
+        """The wording only: a scripted model shows nothing about what a real one makes of it."""
+        [rule] = [x for x in story.SYSTEM.splitlines() if x.startswith("- new_decisions:")]
+        self.assertIn("you, when Sang decided, asked for it, or approved what Claude proposed, with his own words from his prompt "
+                      '(for an approval, the words that approve), verbatim, in "quote"', rule)
+        self.assertIn("claude, only when Claude chose with no ask and no approval from Sang, with an empty quote.", rule)
+        self.assertNotIn("without Sang asking", rule)
+
+    def test_an_approval_is_kept_as_his_with_his_words(self):
+        t = self.fx.session(self.fx.repo)
+        t.say("SAMPLE: I suggest the gate goes first. Shall I?", ts(1))
+        t.prompt("yes, do that", ts(1, 1))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate goes first", "by": "you", "quote": "yes, do that"}]}))
+        [d] = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        self.assertEqual((d["by"], d["quote"], d["at"]), ("you", "yes, do that", ts(1, 1)))
+
+
 class RouteCase(Base):
     """The headline and the route (#150): the story check also says what a session is about in at most 8 words and
     which stages it went through in at most 6 stops of at most 3 words, so a row reads without its paragraph."""
