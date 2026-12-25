@@ -371,6 +371,32 @@ class CliCase(Base):
         p = self.run_cli("sampleapp", "--tell", "--fake")
         self.assertIn("kept from before", p.stdout)
 
+    def test_a_file_that_cannot_be_read_is_said_as_the_page_says_it(self):
+        # "not told yet" stood for a told week whose file was cut short, and a day lost a story without a word.
+        self.fx.a_week()
+        self.fx.tell(Recorder())
+        p = trend.trend_path("sampleapp", self.fx.store_root)
+        p.write_bytes(p.read_bytes()[:200])
+        r = self.run_cli("sampleapp")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Trend: the week told last cannot be read: its file is broken (%s). quorum trend sampleapp --tell tells it again "
+                      "(one call, about a cent or two); the broken file is kept beside it" % p, r.stdout)
+        self.assertNotIn("not told yet", r.stdout)
+        self.assertNotIn("kept stories", r.stdout)
+        fs = [story.day_files(self.fx.sdir, d)[0] for d in ("2026-10-12", "2026-10-15")]
+        line = "a kept story of these days cannot be read, so a day may be missing work: %s"
+        fs[0].write_text("{ half")
+        self.assertIn("  " + line % fs[0], self.run_cli("sampleapp").stdout)
+        fs[1].write_text("{ half")
+        said = "  2 kept stories of these days cannot be read, so a day may be missing work: %s, %s" % tuple(fs)
+        self.assertIn(said, self.run_cli("sampleapp").stdout)
+        r = self.run_cli("sampleapp", "--tell", "--fake")            # told from what can be read, and it says so
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("A fake trend over", r.stdout)
+        self.assertIn(said, r.stdout)
+        self.assertNotIn("told last cannot be read", r.stdout)
+        self.assertTrue(p.with_name(p.name + ".unreadable").exists())
+
     def test_refusals(self):
         self.assertEqual(self.run_cli("nope").returncode, 2)
         self.assertEqual(self.run_cli("sampleapp", "--week").returncode, 2)
