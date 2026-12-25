@@ -14,7 +14,8 @@ export type OpenSession = (id: string, to: string) => void;
 
 /**
  * The project's day in words, on top of Story: what is going on, what waits on him, where it can head next. Each item names the
- * session it rests on, and a click opens that row. Until today is told it is yesterday's, and says so.
+ * session it rests on, and a click opens that row; one kept from an earlier telling says since which day. Until today is told it
+ * is the last one kept, with its day.
  */
 export function DayTelling({ t, day, today, rows, days, marks, onOpen }: {
   t: Telling;
@@ -86,6 +87,7 @@ function Items({ name, head, items, none, colour, t, rows, days, marks, onOpen }
               <span data-words>
                 <Marked text={x.text} marks={marks} />
               </span>
+              {x.since && <span className="whitespace-nowrap text-[11px] text-muted-fg"> since {dayLabel(x.since, '')}</span>}
               {on.map((s) => (
                 <Fragment key={s.id}>
                   {' '}

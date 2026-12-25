@@ -383,12 +383,21 @@ describe('the day in words', () => {
     expect(restsOn(item('a'), t, [], days)[0].name).toBe('SAMPLE export planned in…');
   });
 
+  it('opens an item kept from an earlier telling on the day whose story it rests on, not on the session’s last', () => {
+    const kept = { ...item('b'), days: ['2026-10-14'], since: '2026-10-14' };
+    expect(restsOn(kept, t, [], ['2026-10-14', ...days])[0].to).toBe('2026-10-14');
+    expect(restsOn(kept, t, [], days)[0].to).toBeNull();
+    expect(restsOn(kept, t, [session({ id: 'b' })], days)[0].to).toBe('here');
+  });
+
   it('shows the first items of a long telling and folds the rest, never fewer than three', () => {
     const line = (n: number) => ({ ...item('a'), text: 'x'.repeat(n) });
     expect(shownItems([line(40), line(40), line(40), line(40), line(40)])).toBe(5);
     expect(shownItems([line(120), line(120), line(120), line(120), line(120)])).toBeLessThan(5);
     expect(shownItems([line(240), line(240), line(240), line(240), line(240)])).toBe(3);
     expect(shownItems([line(240)])).toBe(1);
+    const four = [line(90), line(90), line(90), line(90), line(90)];
+    expect([shownItems(four), shownItems(four.map((x) => ({ ...x, since: '2026-10-14' })))]).toEqual([5, 3]); // its day takes room too
     expect(shownItems([])).toBe(0);
   });
 

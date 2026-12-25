@@ -22,9 +22,11 @@
 //       that day, the band counts its open items, and opened it shows its big picture and each open item as they stood then,
 //       with today's own commits; no row is titled by an id, and nothing is asked of a model
 //   (w) the day in words: its standing sentences above the band, each thing that waits on him and each next one whole, with
-//       the name of the session it rests on, and a click opens that session's row in the window; with none told today, yesterday's
-//       with its day, and a click on a session that is not on today's page opens it on its own; with neither, one line
-//   (x) the most a telling can hold (60 words, five waiting and four next of 20 words each, a story changed since) keeps (a) and (b)
+//       the name of the session it rests on, and a click opens that session's row in the window; one kept from an earlier telling
+//       says since which day; with none told today, yesterday's with its day; a click on a session that is not on today's page
+//       opens it on its own; with neither, one line
+//   (y) after days off: with none told today or yesterday, the latest one kept, with its day, and not the one before it
+//   (x) the most a telling can hold (60 words, five waiting and four next of 20 words each and an earlier day, a story changed since) keeps (a) and (b)
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
@@ -42,7 +44,7 @@
 //       at most 420 words told, 250 not
 //   (u) the week in words and where it is heading are read over the week without a press, whole, the heading under the other
 //       and smaller; longer than 130 and 50 words each is cut there, and "Read the rest" opens it in place
-// (j) to (x) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+// (j) to (y) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -72,7 +74,7 @@ const WAIT_MS = 8000;
 const WALK_MS = 240000;
 const BUILD_MS = 120000;
 const FIRST_ROWS = 6; // the rows a day shows with nothing scrolled, at least
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -1139,6 +1141,7 @@ async function main() {
           for (const x of want) {
             const e = r.items.find((y) => y.id === x.id);
             if (!e || !e.shown || !e.text.includes(x.text)) wrong.push(x.id + ' does not show whole');
+            else if (/ since \w{3} \d/.test(e.text) !== !!x.since || (x.since && !e.text.includes(' since ' + dayLabel(x.since)))) wrong.push(x.id + ' DOES NOT SAY since ' + (x.since ? dayLabel(x.since) : 'nothing'));
             else if (e.on.map((y) => y.id).join() !== x.sessions.join()) wrong.push(x.id + ' rests on ' + (e.on.map((y) => y.id).join() || 'nothing'));
             else if (!e.on.every((y) => y.name.length > 8 && tell.sessions.find((s) => s.id === y.id).title.startsWith(y.name.replace(/…$/, '')))) wrong.push(x.id + ' does not name its session: ' + e.on.map((y) => y.name).join(', '));
           }
@@ -1167,7 +1170,12 @@ async function main() {
           if (a.day !== info.day || /a story changed since/.test(a.card)) wrong.push('it does not read as today\'s, as told');
           for (const x of holds(a, t, "today's")) {
             for (const s of x.sessions) {
+              const here = await evalPage((L, id) => !!document.querySelector('[data-session="' + id + '"]'), s);
               await opens((L, q) => document.querySelector('[data-item="' + q[0] + '"] button[data-rests="' + q[1] + '"]'), [x.id, s], s, x.id);
+              if (!here) {
+                if (!(await evalPage((L, day) => L.leaves(day).length > 0, dayLabel(x.days[x.sessions.indexOf(s)])))) wrong.push(x.id + ' DOES NOT OPEN the day its story is on');
+                await today();
+              }
               pressed += 1;
             }
           }
@@ -1201,9 +1209,43 @@ async function main() {
         }
         return {
           ok: wrong.length === 0, media,
-          text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the standing sentences and ' + t.waiting.length + ' waiting and ' + t.next.length + ' next show whole above the band, each names its session; ' + pressed +
+          text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the standing sentences and ' + t.waiting.length + ' waiting and ' + t.next.length + ' next show whole above the band, each names its session, ' + [...t.waiting, ...t.next].filter((x) => x.since).length + ' of them since an earlier day; ' + pressed +
             " presses each opened the session named, in the window; with none today, yesterday's with its day; with neither, one line; nothing was asked of a model",
         };
+      });
+
+      await check('y', theme, async () => {
+        const files = [info.telling.file, info.telling.earlier].map((f) => [f, readFileSync(f)]);
+        const n = asked.length;
+        const back = (k) => new Date(Date.parse(info.day + 'T00:00:00Z') - k * 86400000).toISOString().slice(0, 10);
+        const made = [];
+        try {
+          for (const [f] of files) rmSync(f);
+          for (const k of [3, 2]) {
+            const o = JSON.parse(files[1][1]);
+            o.day = back(k);
+            o.telling.standing = 'SAMPLE: as it was told ' + k + ' days back.';
+            const dir = dirname(info.telling.earlier).replace(info.earlier, back(k));
+            made.push([existsSync(dirname(dir)) ? dir : dirname(dir)]);
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(join(dir, info.project + '.json'), JSON.stringify(o));
+          }
+          await today();
+          const r = await evalPage((L) => {
+            const card = document.querySelector('[data-telling]');
+            return { day: card && card.dataset.telling, text: ((card && card.innerText) || '').replace(/\s+/g, ' '), shown: L.shown(card), media: L.media() };
+          });
+          await shot(theme + '-telling-days-off');
+          const latest = r.shown && r.day === back(2) && r.text.includes('told 2 days back.') && r.text.toLowerCase().includes('told on ' + dayLabel(back(2)).toLowerCase());
+          return {
+            ok: latest && asked.length === n, media: r.media,
+            text: 'with tellings kept two and three days back and none since, today opens on ' + (r.day === null ? 'NONE' : 'the one of ' + dayLabel(r.day)) + (latest ? ', the latest, with its day' : ', NOT the one of ' + dayLabel(back(2)) + ' with its day') +
+              (asked.length === n ? '; nothing was asked of a model' : '; SOMETHING WAS ASKED'),
+          };
+        } finally {
+          for (const [d] of made) rmSync(d, { recursive: true, force: true });
+          for (const [f, b] of files) writeFileSync(f, b);
+        }
       });
 
       await check('x', theme, async () => {
@@ -1214,7 +1256,8 @@ async function main() {
         try {
           const o = JSON.parse(kept);
           Object.assign(o.telling, { standing: words(o.telling.standing, 60), waiting: fill(o.telling.waiting, 5), next: fill(o.telling.next, 4) }); // story.py's clean_day() keeps no more
-          o.stories = 'SAMPLE: another';
+          for (const x of [...o.telling.waiting, ...o.telling.next]) x.since = info.earlier;
+          o.sha = 'SAMPLE: another';
           writeFileSync(info.telling.file, JSON.stringify(o));
           await today();
           const r = await evalPage(glance, FIRST_ROWS);

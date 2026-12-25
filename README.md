@@ -296,12 +296,21 @@ sessions, for an owner who wants the high-level view, not the code.
   `quorum story <project> --refresh`) tells the day once: what is going on (at most 60 words), what waits on the
   owner (at most 5 items) and where the work can head next (at most 4), so he can decide where to go; Trend looks
   back, this looks forward. ONE call (the Agent's model, effort `low`, schema-constrained, up to 4,000 tokens) over the
-  stories alone, about 3,000 tokens: for each of today's sessions with words its headline, live or not, big picture, what
+  stories alone, about 3,000 tokens (4,000 with the rules): for each of today's sessions with words its headline, big picture, what
   it is doing, route, decisions and who took them, open items and the counts of what came out (one that has only its line
-  from an earlier day is given as that), and yesterday's telling when one is kept. A long day drops Claude's earlier
-  decisions first, whole lines at a time. No transcript, no quote, no note text; the Agent tab's sentence names it.
+  from an earlier day is given as that), and the last telling kept before today, however many days back. A long day drops
+  Claude's earlier decisions first, whole lines at a time. No transcript, no quote, no note text, nor whether a session is
+  live (one gone quiet is no story that changed); the Agent tab's sentence names it.
   Every item names the lines it rests on (`S1.open.3`, `S2.now`): code drops one that names a line the input does not
-  hold, as it drops a quote no prompt holds. Kept under the sha256 of what was sent, in
+  hold, as it drops a quote no prompt holds. An item of the last telling that today's stories do not close can be kept
+  (`Y.waiting.2`): code gives it back as it was, with the lines it rested on then and the day it was first told, which the page
+  shows (*since Fri 16 Oct*), after today's own items, and only while those lines are in the kept stories of their day.
+- **One project at a time.** A session can work on several projects, for they share the vault, and its one story is in each
+  one's day and week. So what is sent, for the day and for Trend's week, says which project it is (name, vault folders, repos) and
+  names the other projects a session worked on, on that day or on its kept days before; what came out is counted for this
+  project (a note under its folders, a commit or a push in its repos) apart from the rest; and the rule is to leave out
+  every line about another project, and to keep one whose project is not clear out of the lists.
+- **The day's telling is kept** under the sha256 of what was sent, in
   `.quorum/radio/stories/<YYYY-MM-DD>/day/<project>.json`, so it goes with its day: nothing new → no call, $0; no session with
   words → no call. One session's Refresh does not tell the day; the telling then says that a story changed since. A
   refused key or the cap stops it in a check's words, and a telling that fails leaves the kept one as it was; a session that
@@ -309,7 +318,7 @@ sessions, for an owner who wants the high-level view, not the code.
   day is told again.
 - **The page.** Radio Studio's Story draws a project's day at a glance from what the stories
   already store ($0, no call): a tile per active project with its 14 kept days and today's sessions,
-  the day in words (each item names its session, and a click opens that row; until today is told, yesterday's with its
+  the day in words (each item names its session, and a click opens that row; until today is told, the last one kept, with its
   day), a band of counts, and one row per session with its lane on the day's time axis (above the line who
   decided, below it what came out). A click opens the session: right now and what is still open
   first, then every decision and output in the order it happened, commits folded into runs. A step
@@ -339,8 +348,9 @@ project from the stories kept each day (`scripts/trend.py`):
   A day with no story kept is a gap and is said as one, never filled in.
 - **Tell the week** is ONE call (the Agent's model, effort `medium`,
   schema-constrained) over the days' stories condensed — the big pictures, your
-  decisions with your words, Claude's calls briefly, what came out as counts and
-  note titles, the open items — bounded to ~40K tokens (note titles are trimmed
+  decisions with your words, Claude's calls briefly, what came out as counts (this
+  project's apart from the rest) and this project's note titles, the open items, a line from
+  a session that also worked on other projects marked as shared — bounded to ~40K tokens (note titles are trimmed
   first, then Claude's calls). It returns an overview, the threads across the
   days, what built on earlier decisions, what finished (on which day), what is still
   open (since which day), each on its thread when it belongs to one, and where the work
@@ -461,10 +471,12 @@ model. It is never a login item and never restarts itself.
   tab's link landing on Story, the Terms dialog, no console error, and his decisions' edge in his colour
   (a border takes the colour its own class asks for); and that the session begun the day before is titled by the
   headline it had, with its day, its open items in the band's count and, opened, all of it as it stood then. Two more hold
-  the telling: every item whole and naming its session, each name's click opening that row in the window, yesterday's
+  the telling: every item whole and naming its session, each name's click opening that row in the window, an item kept from the
+  day before saying since when, yesterday's
   with its day when today is not told (and a click on a session that is not on today's page opening it on its own day), one
   line when neither is, nothing asked of a model; and the fullest telling that can be kept (60 words, nine items of 20) under the same
-  two bars, its last items folded into a `+N more` that opens in place. One of Story's fourteen checks takes a narrower
+  two bars, its last items folded into a `+N more` that opens in place. A fifteenth has tellings two and three days back
+  and none since, and today opens on the latest. One of Story's fifteen checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, with no sideways
   scroll. Ten more hold Trend's

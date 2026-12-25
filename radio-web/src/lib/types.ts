@@ -155,11 +155,15 @@ export interface TellingItem {
   refs: string[];
   /** Session ids, in the order of its refs; each is in the telling's `sessions`. */
   sessions: string[];
+  /** The day whose story of each session it reads, in the same order. */
+  days?: string[];
+  /** Kept from an earlier telling: the day it was first told. */
+  since?: string;
 }
 
 /** The project's day in words, told once after a Refresh's checks. */
 export interface Telling {
-  /** The day it tells: today's page shows yesterday's until today is told. */
+  /** The day it tells: until today is told, today's page shows the last one kept before it. */
   day: string;
   standing: string;
   waiting: TellingItem[];

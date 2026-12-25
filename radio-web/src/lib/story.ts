@@ -366,23 +366,24 @@ export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_promp
 
 /**
  * The sessions an item rests on: each by its row's name when it is on the page and else as the telling named it, and where a
- * click goes: `here` (its row), the kept day its story is on, or nowhere once that day has gone.
+ * click goes: `here` (its row), the kept day whose story of it the item reads, or nowhere once that day has gone.
  */
 export function restsOn(
-  item: Pick<TellingItem, 'sessions'>, t: Pick<Telling, 'sessions'>, rows: StorySession[], days: string[],
+  item: Pick<TellingItem, 'sessions' | 'days'>, t: Pick<Telling, 'sessions'>, rows: StorySession[], days: string[],
 ): { id: string; name: string; to: 'here' | string | null }[] {
-  return item.sessions.map((id) => {
+  return item.sessions.map((id, i) => {
     const row = rows.find((s) => s.id === id);
     const was = t.sessions.find((s) => s.id === id);
+    const day = item.days?.[i] ?? was?.day;
     const name = row ? rowTitle(row, 26) : cut(was?.title || `Session ${id.slice(0, 8)}`, 26);
-    return { id, name, to: row ? 'here' : was && days.includes(was.day) ? was.day : null };
+    return { id, name, to: row ? 'here' : day && days.includes(day) ? day : null };
   });
 }
 
 /** How many of a list's items show before a click: all while they stay within about ten lines, never fewer than three. */
-export function shownItems(items: Pick<TellingItem, 'text'>[]): number {
+export function shownItems(items: Pick<TellingItem, 'text' | 'since'>[]): number {
   let lines = 0;
-  const past = items.findIndex((x) => (lines += Math.ceil((x.text.length + 30) / 62)) > 10);
+  const past = items.findIndex((x) => (lines += Math.ceil((x.text.length + (x.since ? 46 : 30)) / 62)) > 10);
   return past < 0 ? items.length : Math.min(items.length, Math.max(3, past));
 }
 
