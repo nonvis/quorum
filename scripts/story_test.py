@@ -947,6 +947,37 @@ class CheckCase(Base):
         self.assertIn("commit SampleApp 13: the gate moves first", p.stdout)
 
 
+class CompactedCase(Base):
+    """When a session is compacted, Claude Code writes a summary of it as a `user` record: long, and with Claude's words in it."""
+    items, prompts = MidTurnCase.items, MidTurnCase.prompts
+
+    def compacted(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        t.add({"type": "user", "timestamp": ts(2), "isCompactSummary": True, "isVisibleInTranscriptOnly": True, "message": {
+            "role": "user", "content": "SAMPLE-SUMMARY: he asked to build the gate; Claude chose a blue door. " + "x" * 5000}})
+        t.say("Going on.", ts(2, 1))
+        return t
+
+    def test_the_summary_is_not_his_prompt_and_has_a_line_that_says_who_wrote_it(self):
+        t = self.compacted()
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        [line] = [x for it in self.items(t) for x in it["lines"] if "SAMPLE-SUMMARY" in x]
+        self.assertTrue(line.startswith("[11:00] COMPACTION SUMMARY (written by Claude Code when the session was compacted, not by Sang): "
+                                        "SAMPLE-SUMMARY: he asked"), line[:160])
+        self.assertLessEqual(len(line), 120 + story.SUMMARY_CHARS)
+
+    def test_its_words_are_never_his_quote_and_his_own_keep_their_time(self):
+        self.compacted()
+        rec = Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "A blue door", "by": "you", "quote": "chose a blue door"},
+            {"text": "Build the gate", "by": "you", "quote": "build the gate"}]})
+        self.fx.refresh("sampleapp", rec)
+        got = [(d["quote"], d["at"]) for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]]
+        self.assertIsNone(got[0][0])
+        self.assertEqual(got[1], ("build the gate", ts(1)))
+
+
 class SubagentCase(Base):
     """A subagent's writes are its parent session's (membership, what came out, the note deltas); its words never
     leave the Mac."""

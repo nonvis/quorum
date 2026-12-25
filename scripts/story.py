@@ -697,6 +697,9 @@ def _repo_name(d):
     return os.path.basename(r) if r else None
 
 
+SUMMARY_CHARS = 2000         # a compaction summary: it repeats what the records before it already said
+
+
 def read_span(path, offset, size, tools, vault, home):
     """The complete records in [offset, size): one item per record with its condensed lines and what
     code finds in it. `tools` (pending tool_use ids whose result matters) is updated in place."""
@@ -719,7 +722,11 @@ def read_span(path, offset, size, tools, vault, home):
               "tadd": {}, "tpop": []}
         items.append(it)
         t, cwd, ts = r.get("type"), r.get("cwd"), r.get("timestamp")
-        if t == "user":
+        if t == "user" and r.get("isCompactSummary"):       # its words are Claude Code's: never his prompt or his quote
+            it["text"] = True
+            it["lines"].append("[%s] COMPACTION SUMMARY (written by Claude Code when the session was compacted, not by Sang): %s" % (
+                _kst_hm(ts), _clip(_result_text(r.get("message") or {}), SUMMARY_CHARS)))
+        elif t == "user":
             p = prompt_text(r)
             if p:
                 it["prompt"] = p
