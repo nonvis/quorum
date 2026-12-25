@@ -21,18 +21,21 @@
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
-//   (l) at most 250 words before a click
+//   (l) at most 420 words before a click, the week's own words among them
 //   (m) each thread opened: its text and its days inside the window, the page not scrolled
 //   (n) with no trend told: the week from the stories alone, one press to tell it, nothing asked of a model
-//   (o) the narrow window: no sideways scroll, every title whole, every lane and its age inside the week's columns
+//   (o) the narrow window: no sideways scroll, the week's words and every title whole, every lane and its age inside the week's columns
 //   (p) a day's column opens Story on that day, and Story's tab is today again
 //   (q) a finished item is a tick on its thread's lane on its day and an open item is under its thread; the same week
 //       kept without those fields, as it was before them, has every item in its own list, on one screen
-//   (r) the most a told week can hold (eight threads, eight built-on, twelve finished, twelve open) is one screen too, with
-//       those fields and without: the oldest open items show, a "+N more open" says how many do not, and opens them in place
+//   (r) the most a told week can hold (eight threads, eight built-on, twelve finished, twelve open) under the longest words a
+//       week shows whole (130 and 50) is one screen too, with those fields, with an open item on every thread and without
+//       them: the words stay whole, no open item is folded before a younger one, each "+N" says how many are and opens them in place
 //   (s) with no key on file, a week told and none told: the press is off and one line says why, on one screen still and in
-//       at most 250 words
-// (j) to (t) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+//       at most 420 words told, 250 not
+//   (u) the week in words and where it is heading are read over the week without a press, whole, the heading under the other
+//       and smaller; longer than 130 and 50 words each is cut there, and "Read the rest" opens it in place
+// (j) to (u) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -55,11 +58,13 @@ const W = 1440;
 const H = 900;
 const BAND_W = 1152; // between Tailwind's lg and xl, where a row is two lines
 const MAX_WORDS = 400;
-const TREND_WORDS = 250;
+const TREND_WORDS = 420;
+const UNTOLD_WORDS = 250;
+const WHOLE = { overview: 130, heading: 50 }; // the words the week in words and its heading each show whole
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -216,6 +221,20 @@ function lib() {
     }) || null;
   const buttons = (re) => [...document.querySelectorAll('button')].filter((b) => re.test((b.innerText || '').trim()));
   const words = () => document.body.innerText.trim().split(/\s+/).filter(Boolean).length;
+  // A text read in place: how many lines of it there are, how many are not on the screen (clipped, covered or past the window), and where it stands.
+  const read = (text) => {
+    const flat = (s) => (s || '').replace(/\s+/g, ' ').trim();
+    const e = [...document.querySelectorAll('body *')].filter((x) => x.checkVisibility() && flat(x.innerText).includes(flat(text))).pop();
+    if (!e) return null;
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    const boxes = [...range.getClientRects()].filter((b) => b.width && b.height);
+    const seen = (b) => [b.left + 1, (b.left + b.right) / 2, b.right - 1].every((x) => { const hit = document.elementFromPoint(x, (b.top + b.bottom) / 2); return !!hit && e.contains(hit); });
+    return {
+      lines: new Set(boxes.map((b) => Math.round(b.left / 50) + ':' + Math.round(b.top))).size, hidden: boxes.filter((b) => !seen(b)).length,
+      top: Math.min(...boxes.map((b) => b.top)), bottom: Math.max(...boxes.map((b) => b.bottom)), size: parseFloat(getComputedStyle(e).fontSize),
+    };
+  };
   // Trend's page: the seven day columns, and each line under them with its words, whether they are whole, and the days its marks stand on.
   const week = () => {
     const cols = [...document.querySelectorAll('a[data-day]')].map((a) => ({ day: a.dataset.day, text: (a.innerText || '').replace(/\s+/g, ' ').trim(), box: a.getBoundingClientRect() }));
@@ -242,7 +261,7 @@ function lib() {
     const more = [...document.querySelectorAll('[data-more]')].map((e) => ({ id: e.dataset.more, text: (e.innerText || '').replace(/\s+/g, ' ').trim(), n: Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), shown: shown(e.querySelector('button')), bottom: e.getBoundingClientRect().bottom }));
     return { cols, lines, ticks, more };
   };
-  return { rows, leaves, shown, px, media, byHead, buttons, words, week };
+  return { rows, leaves, shown, px, media, byHead, buttons, words, read, week };
 }
 
 const inPage = (fn, arg) =>
@@ -791,15 +810,17 @@ async function main() {
         try {
           await size(BAND_W);
           await trend();
-          const r = await evalPage((L) => ({ ...L.week(), wide: document.documentElement.scrollWidth, w: innerWidth, h: innerHeight, media: L.media() }));
+          const r = await evalPage((L, said) => ({ ...L.week(), said: said.map(L.read), wide: document.documentElement.scrollWidth, w: innerWidth, h: innerHeight, media: L.media() }), [told.trend.overview, told.trend.heading]);
           await shot(theme + '-week-narrow');
+          const said = r.said.every((x) => x && x.hidden === 0);
           const want = 'theme=' + theme + ' scheme=' + theme + ' ' + BAND_W + '×' + H + ' dpr=1 scrollY=0';
           const cut = told.trend.threads.filter((x, i) => { const l = r.lines.find((y) => y.id === 'thread-' + i); return !l || l.text !== x.title || !l.whole; });
           const out = r.lines.filter((x) => !x.inside);
           return {
-            ok: r.wide <= r.w && r.cols.length === 7 && r.lines.length === lines && cut.length === 0 && out.length === 0 && r.media === want, media: r.media, own: true,
+            ok: r.wide <= r.w && said && r.cols.length === 7 && r.lines.length === lines && cut.length === 0 && out.length === 0 && r.media === want, media: r.media, own: true,
             text: [
               r.wide <= r.w ? 'no sideways scroll' : 'A SIDEWAYS SCROLL: the page is ' + r.wide + ' px wide in ' + r.w,
+              said ? "the week's words are whole" : "THE WEEK'S WORDS ARE NOT WHOLE",
               r.cols.length + ' days and ' + r.lines.length + ' lines of ' + lines,
               cut.length ? 'CUT: ' + cut.map((x) => x.title).join(', ') : 'every title is whole',
               out.length ? 'PAST THE WEEK: ' + out.map((x) => x.id).join(', ') : 'every lane and its age ends inside the week',
@@ -866,23 +887,29 @@ async function main() {
         const kept = readFileSync(info.trend.file);
         const fill = (l, n) => Array.from({ length: n }, (_, i) => l[i % l.length]);
         const read = [];
+        const NAMES = { placed: 'with the fields', spread: 'an open item on every thread', listed: 'without the fields' };
         try {
-          for (const fields of [true, false]) {
+          for (const way of Object.keys(NAMES)) {
             const o = JSON.parse(kept);
             const t = o.trend;
+            for (const k of ['overview', 'heading']) t[k] = fill(t[k].split(' '), WHOLE[k]).join(' ');
             [t.threads, t.built_on, t.finished, t.still_open] = [fill(t.threads, 8), fill(t.built_on, 8), fill(t.finished, 12), fill(t.still_open, 12)]; // trend.py's clean() keeps no more
-            if (!fields) [t.finished, t.still_open] = [t.finished.map((x) => x.text), t.still_open.map((x) => ({ text: x.text, since: x.since }))];
+            if (way === 'spread') t.still_open = t.still_open.map((x, i) => ({ ...x, thread: i % 8 }));
+            if (way === 'listed') [t.finished, t.still_open] = [t.finished.map((x) => x.text), t.still_open.map((x) => ({ text: x.text, since: x.since }))];
             writeFileSync(info.trend.file, JSON.stringify(o));
             await trend('the largest week');
-            const a = await evalPage((L) => ({ ...L.week(), doc: document.documentElement.scrollHeight, words: L.words(), h: innerHeight, media: L.media() }));
-            await shot(theme + '-largest-' + (fields ? 'placed' : 'listed'));
+            const a = await evalPage((L, said) => ({ ...L.week(), said: said.map(L.read), doc: document.documentElement.scrollHeight, words: L.words(), h: innerHeight, media: L.media() }), [t.overview, t.heading]);
+            await shot(theme + '-largest-' + way);
             const count = (w, k) => w.lines.filter((l) => l.id.startsWith(k + '-')).length;
-            const folds = (k) => a.more.filter((m) => (k === 'built') === (m.id === 'more-built')).reduce((n, m) => n + m.n, 0);
+            const kind = (m) => (m.id === 'more-built' ? 'built' : m.id === 'more-finished' ? 'finished' : 'open');
+            const folds = (k) => a.more.filter((m) => kind(m) === k).reduce((n, m) => n + m.n, 0);
             const wrong = [];
+            if (!a.said.every((x) => x && x.hidden === 0)) wrong.push("THE WEEK'S WORDS ARE NOT WHOLE");
             if (a.doc > a.h) wrong.push('the document is ' + a.doc + ' px, TALLER than the window');
             const hidden = [...a.lines, ...a.more].filter((x) => !x.shown || x.bottom > a.h).length;
             if (hidden) wrong.push(hidden + ' lines NOT shown');
-            if (count(a, 'thread') !== 8 || count(a, 'finished') + a.ticks.length !== 12) wrong.push('ONLY ' + count(a, 'thread') + ' threads and ' + (count(a, 'finished') + a.ticks.length) + ' finished');
+            if (count(a, 'thread') !== 8) wrong.push('ONLY ' + count(a, 'thread') + ' threads');
+            if (count(a, 'finished') + a.ticks.length + folds('finished') !== 12) wrong.push(count(a, 'finished') + ' finished, ' + a.ticks.length + ' ticks and +' + folds('finished') + ' are NOT 12');
             if (count(a, 'open') + folds('open') !== 12) wrong.push(count(a, 'open') + ' open and +' + folds('open') + ' are NOT 12');
             if (count(a, 'built') + folds('built') !== 8) wrong.push(count(a, 'built') + ' built-on and +' + folds('built') + ' are NOT 8');
             if (!a.more.some((m) => /^((Still )?open )?\+\d+ (more )?open$/i.test(m.text))) wrong.push('no +N open');
@@ -897,21 +924,22 @@ async function main() {
             await evalPage(() => [...document.querySelectorAll('[data-more] > button')].forEach((e) => e.click()));
             await settle((L) => L.week().lines.length);
             const b = await evalPage((L) => L.week());
-            if (count(b, 'open') !== 12 || count(b, 'built') !== 8) wrong.push('opened, ONLY ' + count(b, 'open') + ' open and ' + count(b, 'built') + ' built-on');
+            if (count(b, 'open') !== 12 || count(b, 'built') !== 8 || count(b, 'finished') + b.ticks.length !== 12)
+              wrong.push('opened, ONLY ' + count(b, 'open') + ' open, ' + count(b, 'built') + ' built-on and ' + (count(b, 'finished') + b.ticks.length) + ' finished');
             t.still_open.forEach((x, i) => {
               const over = b.lines.slice(0, b.lines.findIndex((l) => l.id === 'open-' + i)).map((l) => l.id).filter((l) => /^(thread|built)-/.test(l)).pop();
               const want = x.thread === null || x.thread === undefined ? 'built-7' : 'thread-' + x.thread;
               if (over !== want) wrong.push('open ' + (i + 1) + ' opened under ' + over + ', not ' + want);
             });
-            read.push({ wrong, media: a.media, text: (fields ? 'with' : 'without') + ' the fields ' + a.doc + ' px of ' + a.h + ', ' + count(a, 'open') + ' open shown and +' + folds('open') + ', ' + count(a, 'built') + ' built-on and +' + folds('built') + ', ' + a.words + ' words' });
+            read.push({ wrong, media: a.media, text: NAMES[way] + ' ' + a.doc + ' px of ' + a.h + ', ' + count(a, 'open') + ' open shown and +' + folds('open') + ', ' + count(a, 'built') + ' built-on and +' + folds('built') + ', ' + count(a, 'finished') + ' finished and +' + folds('finished') + ', ' + a.words + ' words' });
           }
         } finally {
           writeFileSync(info.trend.file, kept);
         }
         const wrong = read.flatMap((r) => r.wrong);
         return {
-          ok: read.length === 2 && wrong.length === 0, media: read[0].media,
-          text: 'the largest week: ' + read.map((r) => r.text).join('; ') + '; ' + (wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the oldest show, and each +N opens the rest in place'),
+          ok: read.length === 3 && wrong.length === 0, media: read[0].media,
+          text: 'the largest week under ' + WHOLE.overview + ' and ' + WHOLE.heading + ' words: ' + read.map((r) => r.text).join('; ') + '; ' + (wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the words are whole, none is folded before a younger one, and each +N opens the rest in place'),
         };
       });
 
@@ -939,7 +967,7 @@ async function main() {
             }, NEEDS);
             await shot(theme + '-no-key-' + (told_ ? 'told' : 'untold'));
             read.push({
-              ...r, ok: r.says === 1 && r.shown && r.link && r.off && r.lanes > 0 === told_ && r.doc <= r.h && r.words <= TREND_WORDS,
+              ...r, ok: r.says === 1 && r.shown && r.link && r.off && r.lanes > 0 === told_ && r.doc <= r.h && r.words <= (told_ ? TREND_WORDS : UNTOLD_WORDS),
               text: (told_ ? 'a week told: ' : 'none told: ') + (r.off ? 'the press is off' : 'THE PRESS IS NOT OFF') + ', ' +
                 (r.says === 1 && r.shown && r.link ? 'the line says why' : 'THE LINE SAYING WHY SHOWS ' + (r.shown ? r.says : 0) + ' TIMES') + ', the document is ' + r.doc + ' px' +
                 (r.doc <= r.h ? '' : ', TALLER than the window') + ', ' + r.words + ' words',
@@ -974,6 +1002,52 @@ async function main() {
           text: r.n + ' of his decisions under the first row, ' + (r.off === 0 ? 'each edge his colour ' + r.accent : r.off + ' WITH AN EDGE OF ' + r.first + ', not his colour ' + r.accent) +
             ' (the plain border is ' + r.plain + ')',
         };
+      });
+
+      await check('u', theme, async () => {
+        const kept = readFileSync(info.trend.file);
+        const wrong = [];
+        const NAMES = { overview: 'the week in words', heading: 'where it is heading' };
+        const say = (o) => evalPage((L, a) => ({ overview: L.read(a.overview), heading: L.read(a.heading), days: Math.min(...L.week().cols.map((c) => c.box.top)), doc: document.documentElement.scrollHeight, h: innerHeight, media: L.media() }), o);
+        try {
+          await trend();
+          const r = await say(told.trend);
+          for (const k of Object.keys(NAMES))
+            if (!r[k]) wrong.push(NAMES[k] + ' is NOT on the page before a press');
+            else if (r[k].hidden || r[k].bottom > r.days) wrong.push(NAMES[k] + ' has ' + r[k].hidden + ' parts NOT shown and ends at ' + px(r[k].bottom) + ' px, the week begins at ' + px(r.days));
+          if (r.overview && r.heading && !(r.heading.top >= r.overview.bottom && r.heading.size < r.overview.size)) wrong.push('where it is heading is NOT under the week in words, smaller');
+          // Longer than a week shows whole: cut at the word, and the rest opens in place.
+          const o = JSON.parse(kept);
+          for (const [k, n] of Object.entries(WHOLE)) o.trend[k] = Array.from({ length: n + 60 }, (_, i) => told.trend[k].split(' ')[i % told.trend[k].split(' ').length]).join(' ');
+          writeFileSync(info.trend.file, JSON.stringify(o));
+          await trend('a week of more words');
+          const cut = await say(Object.fromEntries(Object.entries(WHOLE).map(([k, n]) => [k, o.trend[k].split(' ').slice(0, n).join(' ').replace(/[,;:.]+$/, '') + '…'])));
+          for (const k of Object.keys(NAMES)) if (!cut[k] || cut[k].hidden) wrong.push(NAMES[k] + ' of ' + (WHOLE[k] + 60) + ' words does NOT show its first ' + WHOLE[k]);
+          if (cut.doc > cut.h) wrong.push('cut, the document is ' + cut.doc + ' px, TALLER than the window');
+          await shot(theme + '-words-cut');
+          for (const [i, k] of Object.keys(NAMES).entries()) {
+            await click((L, a) => L.buttons(/^Read the rest$/)[a], i, 'a press that reads the rest of ' + NAMES[k]);
+            await waitFor((L) => L.buttons(/^Show less$/).length === 1, null, NAMES[k] + ' to open');
+            await settle();
+            const whole = await say(o.trend);
+            if (!whole[k] || whole[k].hidden) wrong.push(NAMES[k] + ' opened is NOT whole');
+            if (i === 0) await shot(theme + '-words-opened');
+            await click((L) => L.buttons(/^Show less$/)[0], null, 'Show less');
+            await waitFor((L) => L.buttons(/^Read the rest$/).length === 2, null, NAMES[k] + ' to close');
+            await settle();
+          }
+          const n = (k) => told.trend[k].split(' ').length + ' words in ' + r[k].lines + ' lines of ' + r[k].size + ' px';
+          return {
+            ok: wrong.length === 0, media: r.media,
+            text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'read without a press, whole: the week in words (' + n('overview') + ') over where it is heading (' + n('heading') + '), over the week; of ' +
+              (WHOLE.overview + 60) + ' and ' + (WHOLE.heading + 60) + ' words the first ' + WHOLE.overview + ' and ' + WHOLE.heading + ' show and the rest opens in place',
+          };
+        } catch (e) {
+          if (wrong.length) throw new Error(wrong.join('; ') + '; ' + e.message);
+          throw e;
+        } finally {
+          writeFileSync(info.trend.file, kept);
+        }
       });
 
       await check('h', theme, async () => {

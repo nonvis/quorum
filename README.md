@@ -328,13 +328,15 @@ project from the stories kept each day (`scripts/trend.py`):
   window moving on) makes it stale until told again. Under the cap. A told week that cannot be
   read, and how many of the days' stories cannot, is said above the week; telling it again moves the
   broken file to `<project>.json.unreadable`.
-- **The page is a picture of the week**: seven day columns with each day's sessions, whose decisions and what came
+- **The page is the week in words over its picture.** What the week was and, smaller, where it is heading are read
+  first, without a press; one longer than 130 or 50 words is cut there and `Read the rest` opens it in place. The
+  picture under them is the evidence: seven day columns with each day's sessions, whose decisions and what came
   out (told or not, $0; a day opens on Story), and under them, once told, each thread as a lane over its days, what
   was built on an earlier decision as a dashed link, each open item from its day to today with its age, and what
   finished. A finished item that names its thread and its day is a tick on that lane, and an open one sits under its
-  thread; in a trend told before they did, both keep their own lists. A week with more than one screen or 250 words
-  keeps the oldest open items of its longest lists and folds the rest into a `+N more open` that opens them in place.
-  The words open in place on a click.
+  thread; in a trend told before they did, both keep their own lists. A week with more than one screen or 420 words
+  keeps its words whole and the oldest open items of its longest lists, and folds the rest into a `+N more open` that
+  opens them in place; one still too tall folds what was built on and what finished the same way.
 
 ## Terms
 
@@ -437,15 +439,16 @@ model. It is never a login item and never restarts itself.
   (a border takes the colour its own class asks for). One of Story's eleven checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, all inside the
-  window, with no sideways scroll; only the document may be taller than the window there. Nine more hold Trend's
+  window, with no sideways scroll; only the document may be taller than the window there. Ten more hold Trend's
   page, on the week around that day (`story_sample.py` keeps three more days, leaves two gaps and has the week told by
   the scripted model: four threads, two built-on, three finished, seven still open): one screen with every title whole
-  and every mark on its day, at most 250 words before a click, each thread opened inside the window, the week with no
-  trend told and nothing asked of a model, the 1152 px window with no sideways scroll, and a day's column opening Story
-  on that day; a seventh, that a finished item's tick and an open item land on the day and the thread they name, and
+  and every mark on its day, at most 420 words before a click, each thread opened inside the window, the week with no
+  trend told and nothing asked of a model, the 1152 px window with no sideways scroll and the week's words whole, and a
+  day's column opening Story on that day; a seventh, that a finished item's tick and an open item land on the day and the thread they name, and
   that the week kept without them still draws; an eighth, that the most a told week can hold is one screen too, with the
-  oldest open items shown and each `+N` opening the rest; a ninth, that with no key the press is off and one line says
-  why, a week told or not. Each check
+  week's words whole, no open item folded before a younger one and each `+N` opening the rest; a ninth, that with no key
+  the press is off and one line says why, a week told or not; a tenth, that the week in words and where it is heading are
+  read over the week without a press. Each check
   prints its own `OK` or `RED` line with its reading, and the media state where it read the page; the
   verdict line is `WALK GREEN` or `WALK RED`, and the exit code says the same. It reads no real store,
   no key and not `radio-web/dist`, and calls no model; the scratch goes when it ends, however it ends

@@ -24,8 +24,8 @@ interface Telling {
 }
 
 /**
- * Trend (#140), read by looking: a project's week on one screen. The strip counts the seven days from the kept stories
- * ($0), a told trend is lanes under those days, and its words open in place on a click.
+ * Trend (#140), what happened: a project's week on one screen. A told week is read first, in its own words; under them the
+ * strip counts the seven days from the kept stories ($0), and the told week is lanes under those days.
  */
 export function TrendView() {
   const qc = useQueryClient();
@@ -98,7 +98,14 @@ export function TrendView() {
       <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Trend</h1>
-          <p className="text-sm text-muted-fg">The last 7 days</p>
+          <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted-fg">
+            <span>
+              The last 7 days
+              {t && ` · ${toldText(t)}`}
+              {mine?.result && ` · this press: ${tellCost(mine.result)}`}
+            </span>
+            {t && data?.stale && <Badge variant="accent">a story changed since</Badge>}
+          </p>
         </div>
         {t && (
           <div className="flex flex-wrap items-center gap-3">
@@ -154,15 +161,7 @@ export function TrendView() {
       ) : (
         <Card className="relative overflow-hidden">
           <WeekColumns week={week} />
-          {t && (
-            <WeekWords t={t} opened={opened} marks={marks}>
-              {data.stale && <Badge variant="accent">a story changed since</Badge>}
-              <span>
-                {toldText(t)}
-                {mine?.result && ` · this press: ${tellCost(mine.result)}`}
-              </span>
-            </WeekWords>
-          )}
+          {t && <WeekWords t={t} opened={opened} marks={marks} />}
           {t && mine?.error && <p className="relative border-b bg-card px-4 py-2 text-sm text-danger">{mine.error}</p>}
           <WeekStrip week={week} />
           {t ? (

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  LANES_PX, anyStory, dayCounts, dayLabel, daysText, finishedLine, firstSentence, folded, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText, tilesShown, unreadableText, weekShown,
+  anyStory, dayCounts, dayLabel, daysText, finishedLine, firstSentence, folded, lanesPx, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText, tilesShown, unreadableText, weekShown, weekWords,
 } from './trend';
 import { markTerms } from './terms';
 import type { Trend, TrendDay } from './types';
@@ -176,6 +176,43 @@ describe('a finished and an open item on its thread', () => {
   });
 });
 
+/** `n` made-up words, about as long as a told week's. */
+const say = (n: number) => Array.from({ length: n }, (_, i) => ['SAMPLE', 'the', 'ledgers', 'moved', 'onto', 'one', 'page', 'again'][i % 8]).join(' ');
+
+describe('the week’s words, read in place over the week', () => {
+  const t = (overview: string, heading: string): Trend => ({ ...TREND, overview, heading });
+
+  it('gives the overview, then the heading, each whole with nothing left to press', () => {
+    expect(weekWords(t(say(100), say(35)))).toEqual([
+      { key: 'overview', label: 'The week in words', text: say(100), shown: say(100), cut: false },
+      { key: 'heading', label: 'Where it’s heading', text: say(35), shown: say(35), cut: false },
+    ]);
+  });
+
+  it('never cuts an overview of 130 words or a heading of 50', () => {
+    expect(weekWords(t(say(130), say(50))).map((w) => [w.shown === w.text, w.cut])).toEqual([[true, false], [true, false]]);
+  });
+
+  it('cuts a longer one at its last whole word, and keeps all of it to open', () => {
+    const [o, h] = weekWords(t(say(131), say(90)));
+    expect([o.shown, o.cut, o.text]).toEqual([`${say(130)}…`, true, say(131)]);
+    expect([h.shown, h.cut, h.text]).toEqual([`${say(50)}…`, true, say(90)]);
+    expect(weekWords(t(`${say(129)} done. Then more.`, ''))[0].shown).toBe(`${say(129)} done…`); // no full stop before the dots
+  });
+
+  it('leaves out one that was not told', () => {
+    expect(weekWords(t('SAMPLE overview.', '  ')).map((w) => w.key)).toEqual(['overview']);
+    expect(weekWords(t('', ''))).toEqual([]);
+  });
+
+  it('takes its room from the lanes, and a cut one no more than the longest whole one', () => {
+    expect(lanesPx(t(say(130), say(50)))).toBeLessThan(lanesPx(t(say(60), say(20))));
+    expect(lanesPx(t(say(60), say(20)))).toBeLessThan(lanesPx(t('', '')));
+    expect(lanesPx(t(say(60), say(2)))).toBe(lanesPx(t(say(60), say(20)))); // a line of words is as tall as its two-line label
+    expect(lanesPx(t(say(250), say(130)))).toBe(lanesPx(t(say(140), say(60))));
+  });
+});
+
 describe('a week with more than its page holds', () => {
   const days = strip(WEEK.map((d) => told(d, { big_pictures: [] })));
   const quiet = strip(WEEK.map((d) => gap(d)));
@@ -187,24 +224,27 @@ describe('a week with more than its page holds', () => {
   const t = (over: Partial<Trend>): Trend => ({ ...TREND, threads: many(4, th), built_on: [], finished: [], still_open: [], ...over });
   const built = (n: number) => many(n, (i) => ({ text: line(i), days: ['2026-10-12', '2026-10-15'] }));
   const bare = (n: number) => many(n, line);
+  /** The longest words a week shows whole. */
+  const LONGEST = { overview: say(130), heading: say(50) };
   const rows = (n: number, shown: number) => (shown < n ? shown + 1 : n); // the +N line is a line too
 
   /** What the lanes come to in px, added up from what is shown: the page's own heights. */
   const px = (x: Trend, f: ReturnType<typeof folded>) => {
-    const open_ = f.threads.reduce((n, g) => n + rows(g.open.length, g.shown), 0);
+    const open_ = f.gathered ? 1 : f.threads.reduce((n, g) => n + rows(g.open.length, g.shown), 0);
+    const done = Math.ceil(rows(f.finished.length, f.done) / 3); // three on a line, the +N one of them
     const loose = rows(f.open.length, f.shown);
     const sections = [x.threads.length, x.built_on.length, loose, f.finished.length].filter(Boolean).length;
-    return sections * 7 + x.threads.length * (f.row + 4) + (open_ + rows(x.built_on.length, f.built) + loose + Math.ceil(f.finished.length / 3)) * f.row;
+    return sections * 7 + x.threads.length * (f.row + 4) + (open_ + rows(x.built_on.length, f.built) + loose + done) * f.row;
   };
 
   it('shows a week that fits whole, and says no +N', () => {
     const f = folded(t({ built_on: built(2), finished: bare(3), still_open: open([null, 1, 1, 0, null, null, null]) }), quiet, false);
     expect(f.threads.map((g) => [g.open.length, g.shown])).toEqual([[1, 1], [2, 2], [0, 0], [0, 0]]);
-    expect([f.open.length, f.shown, f.built, f.row]).toEqual([4, 4, 2, 23]);
+    expect([f.open.length, f.shown, f.built, f.done, f.gathered, f.row]).toEqual([4, 4, 2, 3, false, 23]);
   });
 
   it('keeps the oldest of a long list and folds the rest', () => {
-    const f = folded(t({ threads: many(6, th), built_on: built(3), finished: bare(7), still_open: open(Array(12).fill(null)).reverse() }), quiet, true);
+    const f = folded(t({ ...LONGEST, threads: many(6, th), built_on: built(3), finished: bare(7), still_open: open(Array(12).fill(null)).reverse() }), quiet, true);
     expect(f.shown).toBeGreaterThanOrEqual(2);
     expect(f.shown).toBeLessThanOrEqual(10);
     expect(f.open.slice(0, f.shown).map((o) => o.since)).toEqual([...f.open].map((o) => o.since).sort().slice(0, f.shown));
@@ -212,16 +252,16 @@ describe('a week with more than its page holds', () => {
   });
 
   it('folds under the thread that holds many first, and leaves the short ones', () => {
-    const f = folded(t({ built_on: built(3), finished: bare(4), still_open: open([1, 1, 1, 1, 1, 1, 1, 1, 0, 2, null, null]) }), days, true);
+    const f = folded(t({ ...LONGEST, built_on: built(3), finished: bare(4), still_open: open([1, 1, 1, 1, 1, 1, 1, 1, 0, 2, null, null]) }), days, true);
     expect(f.threads[1].shown).toBeLessThan(8);
     expect([f.threads[0].shown, f.threads[2].shown, f.shown]).toEqual([1, 1, 2]);
   });
 
   it('never folds one item alone: +1 would take the line it saves', () => {
     for (let n = 0; n <= 12; n++) {
-      const x = t({ threads: many(8, th), built_on: built(8), finished: bare(12), still_open: open(many(n, (i) => (i % 3 ? null : 0))) });
+      const x = t({ ...LONGEST, threads: many(8, th), built_on: built(8), finished: bare(n), still_open: open(many(n, (i) => (i % 3 ? null : 0))) });
       const f = folded(x, days, true);
-      for (const [all, shown] of [...f.threads.map((g) => [g.open.length, g.shown]), [f.open.length, f.shown], [x.built_on.length, f.built]])
+      for (const [all, shown] of [...f.threads.map((g) => [g.open.length, g.shown]), [f.open.length, f.shown], [x.built_on.length, f.built], [f.finished.length, f.done]])
         expect(all - shown, `${n}: ${shown} of ${all}`).not.toBe(1);
     }
   });
@@ -231,6 +271,30 @@ describe('a week with more than its page holds', () => {
     const f = folded(t({ threads, built_on: built(8), finished: bare(12), still_open: open(Array(12).fill(null)) }), quiet, false);
     expect(f.shown).toBe(2);
     expect(f.built).toBeLessThan(8);
+  });
+
+  it('folds the lists sooner for the week’s words, never the words', () => {
+    const x = (over: Partial<Trend>) => t({ threads: many(6, th), built_on: built(3), finished: bare(9), still_open: open(Array(12).fill(null)), ...over });
+    const [short, long] = [folded(x({}), quiet, false), folded(x(LONGEST), quiet, false)];
+    expect(long.shown).toBeLessThan(short.shown);
+    expect(px(x(LONGEST), long)).toBeLessThanOrEqual(lanesPx(x(LONGEST)));
+  });
+
+  it('folds what finished by whole lines, its +N the last of the three on a line, before the two oldest open', () => {
+    const threads = many(8, (i) => th(i, i < 2 ? 'SAMPLE night gate: the flaky walk found, fixed and logged' : undefined));
+    const f = folded(t({ ...LONGEST, threads, built_on: built(8), finished: bare(12), still_open: open(Array(12).fill(null)) }), quiet, false);
+    expect(f.done).toBeLessThan(12);
+    expect(f.done % 3).toBe(2);
+    expect(f.finished).toHaveLength(12);
+    expect(f.shown).toBe(2);
+  });
+
+  it('gathers the threads’ open items under one +N when a line for each thread is still too much', () => {
+    const x = (over: Partial<Trend>) => t({ threads: many(8, th), built_on: built(8), finished: bare(12), still_open: open(many(12, (i) => i % 8)), ...over });
+    expect(folded(x({}), quiet, false).gathered).toBe(false);
+    const f = folded(x(LONGEST), quiet, false);
+    expect([f.gathered, f.threads.map((g) => g.shown)]).toEqual([true, Array(8).fill(0)]);
+    expect(f.threads.reduce((n, g) => n + g.open.length, 0)).toBe(12); // each still under its own thread once opened
   });
 
   it('is one screen at the most a trend can hold, wherever its items stand', () => {
@@ -246,19 +310,20 @@ describe('a week with more than its page holds', () => {
       'spread': many(12, (i) => i % 8),
     };
     for (const [a, finished] of Object.entries(fin))
-      for (const [b, places] of Object.entries(on)) {
-        const x = t({ threads: many(8, th), built_on: built(8), finished, still_open: open(places) });
-        const f = folded(x, days, true);
-        expect(px(x, f), `finished ${a}, open ${b}`).toBeLessThanOrEqual(LANES_PX);
-      }
+      for (const [b, places] of Object.entries(on))
+        for (const [c, words] of Object.entries({ 'few words': {}, 'the longest words': LONGEST })) {
+          const x = t({ ...words, threads: many(8, th), built_on: built(8), finished, still_open: open(places) });
+          const f = folded(x, days, true);
+          expect(px(x, f), `finished ${a}, open ${b}, ${c}`).toBeLessThanOrEqual(lanesPx(x));
+        }
   });
 
   it('leaves room for the line that asks for a key', () => {
-    // A week that says just under 250 words folds once the page also says that telling it needs a key.
-    const x = (n: number) => t({ built_on: built(3), finished: bare(5), still_open: open(Array(n).fill(null)) });
-    const n = Array.from({ length: 12 }, (_, i) => i + 1).filter((k) => folded(x(k), quiet, true).shown === k).pop()!;
+    // A week that says just under its page's words folds once the page also says that telling it needs a key.
+    const x = (n: number) => t({ ...LONGEST, built_on: built(3), finished: bare(5), still_open: open(Array(n).fill(null)) });
+    const n = Array.from({ length: 12 }, (_, i) => i + 1).filter((k) => folded(x(k), days, true).shown === k).pop()!;
     expect(n).toBeLessThan(12);
-    expect(folded(x(n), quiet, true, true).shown).toBeLessThan(n);
+    expect(folded(x(n), days, true, true).shown).toBeLessThan(n);
   });
 
   it('gives a title of two lines its room', () => {

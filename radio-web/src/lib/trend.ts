@@ -169,11 +169,11 @@ export const lineOf = (text: string) => cut(text, 42);
 
 // ── a week with more than its page holds ──────────────────────────────────────────────────────────────
 
-/** The room under the strip on a 1440×900 page, in px, and the words such a page may say before a click. */
-export const LANES_PX = 534;
-const PAGE_WORDS = 250;
-/** What the page says beside its days and lanes: the tabs, four projects, the press, the told line, the strip's labels; and the badge that a story changed, with the press's "again". */
-const FRAME_WORDS = 56;
+/** The room of the week's words and the lanes on a 1440×900 page (the strip stands between them), in px, and the words such a page may say before a click. */
+const PAGE_PX = 566;
+const PAGE_WORDS = 420;
+/** What the page says beside its words, days and lanes: the tabs, four projects, the press, the told line, the words' and the strip's labels; and the badge that a story changed, with the press's "again". */
+const FRAME_WORDS = 57;
 const STALE_WORDS = 5;
 /** The line that says telling the week needs a key. */
 const KEY_WORDS = 10;
@@ -182,7 +182,49 @@ const KEEP = 2;
 /** About how much of a thread's title one line holds. */
 const TITLE_CHARS = 46;
 
+/** How the week's words stand over the strip: how many show before the rest is a press away; at least how much one line holds, how tall it is, and in how many columns they run. */
+const WORDS = {
+  overview: { label: 'The week in words', max: 130, chars: 68, line: 22, cols: 2 },
+  heading: { label: 'Where it’s heading', max: 50, chars: 160, line: 20, cols: 1 },
+} as const;
+/** Their labels are two lines each, the least a row of them can be. */
+const LABEL_PX = 33;
+/** The space around them, and between the two. */
+const WORDS_PAD = 19;
+const WORDS_GAP = 6;
+/** What the press that opens the rest takes of a line. */
+const REST_CHARS = 16;
+
 const wordsOf = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+export interface WeekWord {
+  key: keyof typeof WORDS;
+  label: string;
+  text: string;
+  /** What is read before a press: the text whole, or its first words when it is longer than a told week's are. */
+  shown: string;
+  cut: boolean;
+}
+
+/** The week in words, then where it is heading: what a told week is read by, over its picture. */
+export function weekWords(t: Pick<Trend, 'overview' | 'heading'>): WeekWord[] {
+  return (['overview', 'heading'] as const).flatMap((key) => {
+    const text = t[key].trim();
+    if (!text) return [];
+    const { label, max } = WORDS[key];
+    const isCut = wordsOf(text) > max;
+    const shown = isCut ? `${text.split(/\s+/).slice(0, max).join(' ').replace(/[,;:.]+$/, '')}…` : text;
+    return [{ key, label, text, shown, cut: isCut }];
+  });
+}
+
+/** The room the week's words leave its lanes, in px. */
+export const lanesPx = (t: Pick<Trend, 'overview' | 'heading'>): number =>
+  weekWords(t).reduce((px, w, i) => {
+    const { chars, line, cols } = WORDS[w.key];
+    const lines = Math.ceil((w.shown.length + (w.cut ? REST_CHARS : 0)) / chars);
+    return px - (i === 0 ? WORDS_PAD : WORDS_GAP) - Math.max(LABEL_PX, Math.ceil(lines / cols) * line);
+  }, PAGE_PX);
 /** The lines a list takes with `shown` of its `all`: what is folded is one line more, its +N. */
 const linesOf = (all: number, shown: number) => (shown < all ? shown + 1 : all);
 
@@ -194,25 +236,33 @@ export interface Folded {
   open: OpenItem[];
   shown: number;
   finished: Item[];
+  /** How many of what finished show, three on a line; the rest are its +N, the last of a line. */
+  done: number;
   /** How many of the built-on items are lines of their own. */
   built: number;
+  /** The open items under the threads share one +N, since even one for each thread is too much. */
+  gathered: boolean;
 }
 
 /**
- * The told week as its page holds it: one screen, and few enough words. When it has more, the longest list of open
- * items gives first, its youngest folding into one "+N more open" (as a long route folds into +N on Story), then the next
- * longest, down to the two oldest of each. A page still too tall folds what was built on, and those two last of all.
+ * The told week as its page holds it: one screen, and few enough words. The week's own words never give way: the longest
+ * list of open items gives first, its youngest folding into one "+N more open" (as a long route folds into +N on Story),
+ * then the next longest, down to the two oldest of each. A page still too tall folds what was built on, then what
+ * finished, a line at a time, then those two, and last the threads' own +N into one.
  */
 export function folded(t: Trend, week: readonly StripDay[], stale: boolean, noKey = false): Folded {
   const p = placed(t, week.map((d) => d.day));
   const lists = [...p.threads.map((x) => x.open), p.open];
   const shown = lists.map((l) => l.length);
   let built = t.built_on.length;
+  let done = p.finished.length;
+  let gathered = false;
   const loose = lists.length - 1;
-  const finishedLines = Math.ceil(p.finished.length / 3);
+  const room = lanesPx(t);
+  const doneLines = () => Math.ceil(linesOf(p.finished.length, done) / 3);
   const titles = t.threads.reduce((n, x) => n + Math.max(1, Math.ceil(x.title.length / TITLE_CHARS)), 0);
 
-  const lines = () => linesOf(t.built_on.length, built) + lists.reduce((n, l, k) => n + linesOf(l.length, shown[k]), 0) + finishedLines;
+  const lines = () => linesOf(t.built_on.length, built) + lists.reduce((n, l, k) => n + (gathered && k !== loose ? 0 : linesOf(l.length, shown[k])), gathered ? 1 : 0) + doneLines();
   const px = (row: number) => {
     const sections = [t.threads, t.built_on, p.open, p.finished].filter((l) => l.length > 0).length;
     return sections * 7 + t.threads.length * (row + 4) + (titles - t.threads.length) * 18 + lines() * row;
@@ -224,12 +274,13 @@ export function folded(t: Trend, week: readonly StripDay[], stale: boolean, noKe
     t.threads.reduce((w, x) => w + wordsOf(x.title), 1) +
     (t.built_on.length ? 2 : 0) + said(t.built_on, built, 0) +
     lists.reduce((w, l, k) => w + (l.length ? (k === loose ? 2 : 1) : 0) + said(l, shown[k], 1), 0) +
-    (p.finished.length ? 1 : 0) + said(p.finished, p.finished.length, 0);
+    (p.finished.length ? 1 : 0) + said(p.finished, done, 0) +
+    weekWords(t).reduce((w, x) => w + wordsOf(x.shown) + (x.cut ? 3 : 0), 0);
 
   /** One line less: the first fold takes two items, since +1 would take the line it saves. */
   const less = (all: number, n: number) => (n === all ? all - 2 : n - 1);
   for (;;) {
-    const tall = px(20) > LANES_PX;
+    const tall = px(20) > room;
     if (!tall && words() <= PAGE_WORDS) break;
     /** The longest list that can give one line and still show `least`. */
     const longest = (least: number) =>
@@ -240,14 +291,23 @@ export function folded(t: Trend, week: readonly StripDay[], stale: boolean, noKe
         built = less(t.built_on.length, built);
         continue;
       }
+      if (doneLines() > 1) {
+        done = 3 * (doneLines() - 1) - 1;
+        continue;
+      }
       k = longest(0);
+      if (k < 0 && !gathered && p.threads.filter((x) => x.open.length > 0).length > 1) {
+        gathered = true;
+        p.threads.forEach((_, i) => (shown[i] = 0));
+        continue;
+      }
     }
     if (k < 0) break;
     shown[k] = less(lists[k].length, shown[k]);
   }
   // A full week's lines draw closer together, so that it is one screen too.
-  const row = t.threads.length + lines() > 18 || px(23) > LANES_PX ? 20 : 23;
-  return { row, threads: p.threads.map((x, k) => ({ ...x, shown: shown[k] })), open: p.open, shown: shown[loose], finished: p.finished, built };
+  const row = t.threads.length + lines() > 18 || px(23) > room ? 20 : 23;
+  return { row, threads: p.threads.map((x, k) => ({ ...x, shown: shown[k] })), open: p.open, shown: shown[loose], finished: p.finished, done, built, gathered };
 }
 
 // ── when something cannot be read ─────────────────────────────────────────────────────────────────────

@@ -123,7 +123,7 @@ function Inline({ text }: { text: string }) {
 }
 
 /** An explanation to read: a lamp-coloured rule on the left, roomy text, two sentences a paragraph (the
- *  project's listed terms marked, when `marks` is given: Trend's overview). */
+ *  project's listed terms marked, when `marks` is given). */
 export function Reading({ text, marks }: { text: string | null | undefined; marks?: TermMarks | null }) {
   const ps = paragraphs(text);
   if (ps.length === 0) return null;

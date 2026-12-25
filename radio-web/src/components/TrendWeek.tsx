@@ -1,13 +1,12 @@
 import { Fragment, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import { href } from '@/lib/route';
 import { OUTPUT_LABEL, OUTPUT_ORDER } from '@/lib/story';
-import { dayLabel, daysText, folded, lineOf, openLane, threadLane, type OpenItem, type StripDay, type Tick } from '@/lib/trend';
+import { dayLabel, daysText, folded, lineOf, openLane, threadLane, weekWords, type OpenItem, type StripDay, type Tick } from '@/lib/trend';
 import type { Trend } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Mark, StopGlyph } from '@/components/StoryMarks';
-import { Marked, Reading, type TermMarks } from '@/components/Terms';
+import { Marked, type TermMarks } from '@/components/Terms';
 
 /** One grid for the strip and every lane: a day is one column from the top of the card to its foot. */
 const GRID = 'grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 px-4 lg:grid-cols-[76px_minmax(0,300px)_minmax(0,1fr)] xl:grid-cols-[76px_minmax(0,344px)_minmax(0,1fr)]';
@@ -146,6 +145,7 @@ export function TrendLanes({
   const p = folded(t, week, stale, noKey);
   const row = p.row;
   const [whole, setWhole] = useState<string[]>([]); // the lists a +N has opened
+  const flip = (key: string) => setWhole((w) => (w.includes(key) ? w.filter((x) => x !== key) : [...w, key]));
   /** A list's lines as shown, then its +N when some are folded. */
   const list = <T,>(key: string, all: readonly T[], shown: number, what: string, line: (x: T, k: number) => React.ReactNode, name: (first: boolean) => React.ReactNode, under = false) => {
     const open = whole.includes(key);
@@ -158,7 +158,7 @@ export function TrendLanes({
             text={shown > 0 ? `more ${what}` : what}
             count={all.length - shown}
             open={open}
-            onToggle={() => setWhole((w) => (w.includes(key) ? w.filter((x) => x !== key) : [...w, key]))}
+            onToggle={() => flip(key)}
             under={under}
             height={under ? row : undefined}
           >
@@ -187,6 +187,8 @@ export function TrendLanes({
       </Row>
     );
   };
+  const threadsOpen = whole.includes('more-threads');
+  const doneOpen = whole.includes('more-finished');
   return (
     <>
       {t.threads.length > 0 && (
@@ -224,10 +226,17 @@ export function TrendLanes({
                     </div>
                   </div>
                 )}
-                {list(`more-${i}`, p.threads[i].open, p.threads[i].shown, 'open', (o, k) => openRow(o, 'Open', k === 0, true), openName('Open'), true)}
+                {p.gathered
+                  ? threadsOpen && p.threads[i].open.map((o, k) => openRow(o, 'Open', k === 0, true))
+                  : list(`more-${i}`, p.threads[i].open, p.threads[i].shown, 'open', (o, k) => openRow(o, 'Open', k === 0, true), openName('Open'), true)}
               </Fragment>
             );
           })}
+          {p.gathered && (
+            <More id="more-threads" text="open" count={p.threads.reduce((k, x) => k + x.open.length, 0)} open={threadsOpen} onToggle={() => flip('more-threads')} under height={row}>
+              {openName('Open')(!threadsOpen)}
+            </More>
+          )}
         </Section>
       )}
       {t.built_on.length > 0 && (
@@ -255,7 +264,7 @@ export function TrendLanes({
           <div className={cn(GRID, 'relative')}>
             <Name first>Finished</Name>
             <div className="grid gap-x-3 sm:grid-cols-2 lg:col-span-2 lg:grid-cols-3">
-              {p.finished.map((x) => {
+              {(doneOpen ? p.finished : p.finished.slice(0, p.done)).map((x) => {
                 const key = `finished-${x.i}`;
                 const open = opened.key === key;
                 return (
@@ -269,6 +278,9 @@ export function TrendLanes({
                   </Row>
                 );
               })}
+              {p.done < p.finished.length && (
+                <More id="more-finished" text="more finished" count={p.finished.length - p.done} open={doneOpen} onToggle={() => flip('more-finished')} bare />
+              )}
             </div>
           </div>
         </Section>
@@ -325,25 +337,27 @@ function Row({
 
 /** What a list folds: "+4 more open", drawn as Story draws a route's folded stops; a click opens the rest in place, a second folds them again. */
 function More({
-  id, text, count, open, onToggle, under, height, children,
+  id, text, count, open, onToggle, under, bare, height, children,
 }: {
   id: string;
   text: string;
   count: number;
   open: boolean;
   onToggle: () => void;
-  under: boolean;
+  under?: boolean;
+  /** Among the finished items: one of the three on a line, no lane. */
+  bare?: boolean;
   height?: number;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }) {
   return (
-    <div data-more={id} className={cn('relative items-start', GRID)} style={height ? ({ '--row': `${height}px` } as React.CSSProperties) : undefined}>
+    <div data-more={id} className={cn('relative items-start', bare ? 'flex' : GRID)} style={height ? ({ '--row': `${height}px` } as React.CSSProperties) : undefined}>
       <button
         type="button"
         aria-expanded={open}
         aria-label={open ? 'Show less' : `+${count} ${text}`}
         onClick={onToggle}
-        className="absolute inset-x-2 inset-y-0 rounded-md transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn('absolute inset-y-0 rounded-md transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', bare ? '-inset-x-1.5' : 'inset-x-2')}
       />
       {children}
       <span className={cn('pointer-events-none relative text-[11.5px] leading-[var(--row)] text-muted-fg', under && 'pl-3')}>
@@ -485,37 +499,36 @@ function OpenMarks({ l, n }: { l: ReturnType<typeof openLane>; n: number }) {
   );
 }
 
-// ── the week in words, on a click ─────────────────────────────────────────────────────────────────────
+// ── the week in words, over the strip ─────────────────────────────────────────────────────────────────
 
-/** The overview and the heading: a word each until pressed, then read in place above the strip. */
-export function WeekWords({ t, opened, marks, children }: { t: Trend; opened: Opened; marks: TermMarks; children?: React.ReactNode }) {
-  const words = [
-    { key: 'overview', label: 'The week in words', text: t.overview },
-    { key: 'heading', label: 'Where it’s heading', text: t.heading },
-  ].filter((w) => w.text.trim());
-  const shown = words.find((w) => w.key === opened.key);
+/** The week in words, read without a press, and where it is heading under it, smaller; one longer than a told week's is opened in place. */
+export function WeekWords({ t, opened, marks }: { t: Trend; opened: Opened; marks: TermMarks }) {
+  const words = weekWords(t);
+  if (words.length === 0) return null;
   return (
-    <div className="relative border-b bg-card px-4 py-1.5">
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-        {words.map((w) => (
-          <button
-            key={w.key}
-            type="button"
-            aria-expanded={opened.key === w.key}
-            onClick={() => opened.toggle(w.key)}
-            className="inline-flex items-center gap-1 rounded-md text-[13px] font-medium hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {opened.key === w.key ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-            {w.label}
-          </button>
-        ))}
-        <span className="ml-auto flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted-fg">{children}</span>
-      </div>
-      {shown && (
-        <div className="mb-1.5 mt-2" data-opened={shown.key}>
-          <Reading text={shown.text} marks={marks} />
-        </div>
-      )}
+    <div className="relative space-y-1.5 border-b bg-card px-4 pb-2.5 pt-2">
+      {words.map((w) => {
+        const open = opened.key === w.key;
+        const big = w.key === 'overview';
+        return (
+          <div key={w.key} className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-3" data-opened={open ? w.key : undefined}>
+            <span className={cn(LABEL, 'leading-[14px]', big ? 'pt-[5px]' : 'pt-[4px]')}>{w.label}</span>
+            <p className={big ? 'text-[15px] leading-[22px] lg:columns-2 lg:gap-x-8' : 'text-[13px] leading-5'}>
+              <Marked text={open ? w.text : w.shown} marks={marks} />
+              {w.cut && (
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => opened.toggle(w.key)}
+                  className="ml-2 whitespace-nowrap rounded-md text-[13px] font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {open ? 'Show less' : 'Read the rest'}
+                </button>
+              )}
+            </p>
+          </div>
+        );
+      })}
     </div>
   );
 }
