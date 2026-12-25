@@ -32,7 +32,7 @@ quorum hook                      # Claude Code UserPromptSubmit hook (stdin JSON
 quorum hook on|off|status
 quorum hook --report [--since <ISO8601>] [--json]
 quorum hook --replay [--sessions N] [--show N] [--json]
-quorum story                     # no project: days with a story per project, the month's spend ($0)
+quorum story                     # no project: what stops a call, days with a story per project, the month's spend ($0)
 quorum story <project> [--refresh] [--session <id>] [--fake] [--json]
 quorum terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>
 quorum trend <project> [--tell] [--fake] [--json]
@@ -257,9 +257,13 @@ sessions, for an owner who wants the high-level view, not the code.
   midnight. After that a past day is never written again. Stories are kept **14 days by the day in their
   path** (`radio_store.STORY_KEEP_DAYS`). A flat
   `stories/<id>.json` kept before this layout moves into its day's folder on first
-  load, its projects worked out once by the rule above for that day.
+  load, its projects worked out once by the rule above for that day. A kept file that cannot be read
+  (cut short, not JSON) is said on the page and never written over: the next check that tells the
+  session moves it to `<id>.json.unreadable` beside the new one; a finished day's stays where it is.
   `--refresh` checks first; without it `quorum story <project>` is a $0 read.
-- **The numbers.** `quorum story` with no project prints, for each active project, the days with
+- **The numbers.** `quorum story` with no project prints first, when something stops every call, one
+  line that says what and what to do (no key, a refused key and since when, the cap, a spend ledger
+  that cannot be read); then, for each active project, the days with
   a story among the 14 kept and the last one; the same over any project, with the days since the
   last story; and this month's spend against the cap. $0: it writes nothing and sweeps nothing. A
   story kept without its projects counts for any project only.
@@ -298,7 +302,8 @@ project from the stories kept each day (`scripts/trend.py`):
   About a cent or two.
 - **Kept** in `.quorum/radio/trends/<project>.json` under the sha256 of what was
   sent: a press with nothing new returns it at $0; a new or changed story (or the
-  window moving on) makes it stale until told again. Under the cap.
+  window moving on) makes it stale until told again. Under the cap. One that cannot be read is moved to
+  `<project>.json.unreadable` when the week is told again.
 
 ## Terms
 
@@ -322,7 +327,8 @@ lookup <project> <term>`):
 - **The list** is state the owner made: `.quorum/radio/terms/<project>.json`
   (add re-runs the lookup; remove drops the term and its explanation; no sweep).
   Story marks each listed term wherever the project's stories use it; a click
-  opens its card.
+  opens its card. A list that cannot be read is said in the dialog, and the next add moves it to
+  `<project>.json.unreadable` beside the new one.
 - **Simple / More detail** is ONE call (effort `low`, schema `{simple, detailed,
   related}`) over the passage and the three newest uses, kept in the term's entry
   under the sha256 of what it read: remade only when that changes. Under the cap.
@@ -341,7 +347,12 @@ final refusal is an error. Retries: 429 / 5xx / 529, twice, honouring
 request leaves: the month's spend plus the request's worst case (its bytes counted as
 input tokens, `max_tokens` as output, at list rates) must fit, or nothing is
 sent. Actual costs from each reply's `usage` go to
-`~/.config/quorum/anthropic-spend.json`. Rates come from `spend_readout`'s table
+`~/.config/quorum/anthropic-spend.json`; one that cannot be read whole is never taken for $0 nor
+written over: no paid call leaves until it is repaired, and every tab and `quorum story` say so with
+the least it still shows. **A call that fails** says what happened and the one thing to do. An answer cut
+off, or of another shape than its schema, is an error: paid for, not kept, asked for again. A refused
+key and a reached cap are remembered in `agent.json` until a call works, the key changes or the month
+ends, so a page opened later says it; a refresh stops at the first of them. Rates come from `spend_readout`'s table
 (one rate table in the repo). `quorum overnight` is different: an agent session
 with tools, it keeps the `claude` CLI.
 
@@ -376,6 +387,9 @@ model. It is never a login item and never restarts itself.
   `node_modules/` and `dist/` not): **Story**, **Trend**, **Projects** and
   **Agent**. It opens on Story, and so does an old link to a tab that was removed.
   `npm test` runs its unit tests.
+- **When something fails**, one line over every tab says what stops the whole app and what to do: a refused
+  key, the cap, a spend ledger that cannot be read (`stopped` in `GET /api/health`), or the studio's own
+  server gone; the page comes back by itself when the server does.
 - **The page walk** (`make web-walk`, after a change under `radio-web/src`; `make test` does not run it):
   `radio-web/walk.mjs` builds a SAMPLE day (`scripts/story_sample.py`: one project, seven told sessions
   and one not, one live, an earlier kept day) and the app into a scratch directory of its own, serves
@@ -396,6 +410,16 @@ model. It is never a login item and never restarts itself.
   caches). A host that cannot walk gets one line and exit 0: no Chrome (`CHROME=<path>` names one; a path
   that does not exist is an error), node before 22, or `radio-web` not installed. A headline's width is
   the host's font's (the app bundles none), so the headline check names the font it measured.
+- **The failing states** are the second half of `make web-walk` (`radio-web/walk-faults.mjs`, about a
+  minute; it does not run when the first half is red): the same SAMPLE day with something broken, and one
+  check for each state: no key, a refused key, the cap, a spend ledger cut short, a busy API, no answer in
+  time, an answer that is not JSON, cut off or of another shape, no network, the server stopped during a
+  check, a terms list and kept stories cut short, and a healthy control. Each holds what every tab says and
+  that it says what to do, no endless spinner, no error of the page's own (Chrome's own lines for requests
+  the check made fail are printed with their count), and that nothing told is lost or paid for twice. The
+  fake is the real door there: `QUORUM_MODEL_FAKE_API=http://127.0.0.1:<port>`, read only under `--fake`
+  and only with a `QUORUM_CONFIG_DIR` of its own, points the key, the cap, the ledger and the retries at an
+  API the walk scripts. The verdict line is `FAULTS GREEN` or `FAULTS RED`.
 
 The vault defaults to `~/nonvis/second-brain` (`QUORUM_VAULT` overrides); its
 memory directory is Claude Code's for that path (`QUORUM_MEMORY` overrides). The
@@ -468,7 +492,7 @@ day spent on it (`scripts/overnight.py`; `quorum overnight <project>`).
 make install   # ~/.local/bin/quorum -> scripts/quorum_cli.py, plus three skills into ~/.claude/skills
 make doctor    # read-only check
 make test      # every scripts/*_test.py, then the app's unit tests
-make web-walk  # Story's page in headless Chrome on a SAMPLE day: run it after a change under radio-web/src
+make web-walk  # Story's page, then the failing states, in headless Chrome on a SAMPLE day: run it after a change under radio-web/src
 ```
 
 The three skills linked into `~/.claude/skills` (`sui-dev-skills`,
@@ -488,11 +512,11 @@ scripts/terms.py           quorum terms: a project's ids looked up in its own no
 scripts/trend.py           quorum trend: a project's last 7 days from the kept stories, the one cached call (and its tests)
 scripts/model_api.py       the Anthropic Messages API on Quorum's own key: the cap, the ledger, the fake (and its tests)
 scripts/radio_common.py    what Story, Trend and Radio Studio's API share: the day in KST, the clock, the vault, the projects (and its tests)
-scripts/radio_store.py     the per-host store: where it is, how long a day's stories stay (and its tests)
+scripts/radio_store.py     the per-host store: where it is, how long a day's stories stay, a file that cannot be read kept aside (and its tests)
 scripts/radio_projects.py  the vault's projects file: load, check, add, edit, (de)activate (and its tests)
 scripts/radio_web.py       Radio Studio's API (and its tests); scripts/web_ctl.py = quorum web
 scripts/story_sample.py    the SAMPLE day the page walk renders: made-up sessions told by a scripted model (and its tests)
-radio-web/                 Radio Studio, the React app; radio-web/walk.mjs = make web-walk
+radio-web/                 Radio Studio, the React app; radio-web/walk.mjs, then walk-faults.mjs = make web-walk
 scripts/install.sh, doctor.sh
 templates/skills/          the three linked skills
 ```

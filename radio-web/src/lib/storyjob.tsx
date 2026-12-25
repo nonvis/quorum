@@ -1,8 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { StopLine } from '@/components/bits';
-import { api, ApiError, failures, onAnswer, type Failure } from './api';
+import { api, ApiError, failures, type Failure } from './api';
 import { IDLE_RUN, reduceRun, runBusy, type StoryRun } from './story';
 import type { StoryEvent } from './types';
 
@@ -23,42 +22,12 @@ function busyToast() {
 
 const LOST = 'the server stopped during this check; once it runs again, press Refresh';
 
-/** Each tab's code. Loaded once the first one shows: a tab first opened after the server stopped took the whole app with it. */
-const TABS = [
-  () => import('@/views/StoryView'),
-  () => import('@/views/TrendView'),
-  () => import('@/views/ProjectsView'),
-  () => import('@/views/AgentView'),
-];
-
-/**
- * A story refresh (#134), kept while you browse; a page reload re-attaches to one still running. Over the app, one line
- * for what stops all of it (StopLine).
- */
+/** A story refresh (#134), kept while you browse; a page reload re-attaches to one still running. */
 export function StoryJobProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [run, set] = useState<StoryRun>(IDLE_RUN);
   const [errors, setErrors] = useState<string[]>([]);
   const es = useRef<EventSource | null>(null);
-
-  const [down, setDown] = useState(false);
-  const health = useQuery({ queryKey: ['health'], queryFn: api.health, staleTime: 30_000, retry: down ? false : 1, refetchInterval: down ? 5_000 : false });
-  useEffect(
-    () =>
-      onAnswer((method, e) => {
-        setDown(e?.status === 0);
-        if (method !== 'GET' && e?.status !== 0) void qc.invalidateQueries({ queryKey: ['health'] }); // a call may have ended or met a stop
-      }),
-    [qc],
-  );
-  const wasDown = useRef(false);
-  useEffect(() => {
-    if (wasDown.current && !down) void qc.invalidateQueries(); // it is back: every tab reads again
-    wasDown.current = down;
-  }, [down, qc]);
-  useEffect(() => {
-    for (const tab of TABS) tab().catch(() => undefined);
-  }, []);
 
   const reread = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ['stories'] });
@@ -130,12 +99,7 @@ export function StoryJobProvider({ children }: { children: ReactNode }) {
 
   const dismiss = useCallback(() => set(IDLE_RUN), []);
 
-  return (
-    <Ctx.Provider value={{ ...run, failures: failures(errors), refresh, dismiss }}>
-      <StopLine down={down} stopped={health.data?.stopped} />
-      {children}
-    </Ctx.Provider>
-  );
+  return <Ctx.Provider value={{ ...run, failures: failures(errors), refresh, dismiss }}>{children}</Ctx.Provider>;
 }
 
 export function useStoryJob(): Ctl {
