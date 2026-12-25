@@ -524,7 +524,7 @@ class ApiCase(Base):
         (self.config / "anthropic-spend.json").write_text(json.dumps({"months": {m: {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
         self.j("POST", "/api/terms", {"project": "sample", "term": "P3"})
         s, o = self.j("POST", "/api/terms/explain", {"project": "sample", "term": "P3"})
-        self.assertEqual((s, o["status"]), (200, 402))          # the studio answered; the body says what the call met
+        self.assertEqual(s, 402)
         self.assertIn("cap", o["error"])
         self.assertIn("nothing was sent", o["error"])
 

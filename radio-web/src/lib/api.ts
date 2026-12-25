@@ -99,8 +99,6 @@ async function ask<T>(method: string, path: string, body?: unknown): Promise<T> 
     if (res.ok) throw new ApiError(res.status, 'the server sent something that is not JSON');
   }
   if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.errors ?? []);
-  // A model call that failed: the studio answered, and says so in the body with the status it stands for.
-  if (typeof data?.error === 'string' && typeof data.status === 'number') throw new ApiError(data.status, data.error);
   return data as T;
 }
 

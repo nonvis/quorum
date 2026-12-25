@@ -58,14 +58,6 @@ class HttpError(Exception):
         self.code, self.extra = code, extra
 
 
-class CallFailed(HttpError):
-    """The studio answered and the model did not: sent as a 200 with the error and its status (402 at the cap, else 502)
-    in the body, so the browser writes no failed request into the console for a state the page tells in words."""
-
-    def __init__(self, e, key=None):
-        super().__init__(402 if isinstance(e, model_api.CapReached) else 502, model_api._scrub(e, key))
-
-
 class Job:
     def __init__(self, kind, project, argv, env):
         self.id = uuid.uuid4().hex[:12]
@@ -214,8 +206,10 @@ class App:
             raise HttpError(404, "%s is not on %s's terms: add it first" % (term.strip(), projects[pid]["name"]))
         except ValueError as e:
             raise HttpError(400, str(e))
+        except model_api.CapReached as e:
+            raise HttpError(402, str(e))
         except model_api.ModelError as e:
-            raise CallFailed(e)
+            raise HttpError(502, model_api._scrub(e))
 
     def term_remove(self, pid, term):
         self._active(pid)
@@ -242,8 +236,10 @@ class App:
                                     fake=True if self.fake else None)
         except trend.NothingToTell as e:
             raise HttpError(400, str(e))
+        except model_api.CapReached as e:
+            raise HttpError(402, str(e))
         except model_api.ModelError as e:
-            raise CallFailed(e)
+            raise HttpError(502, model_api._scrub(e))
 
     # ── the agent (#135): key, model, spend; the key never leaves ─────────────
     def _transport(self):
@@ -269,7 +265,7 @@ class App:
         try:
             models = model_api.list_models(str(key).strip() if key else None, transport=self._transport())
         except model_api.ModelError as e:
-            raise CallFailed(e, key)
+            raise HttpError(400, model_api._scrub(e, key))
         return {"ok": True, "models": models}
 
     def agent_put(self, body):
@@ -379,8 +375,6 @@ class Handler(BaseHTTPRequestHandler):
             if self.command not in ("GET", "HEAD"):
                 raise HttpError(405, "method not allowed")
             return self._static(unquote(u.path))
-        except CallFailed as e:
-            self._send(200, {"error": str(e), "status": e.code})
         except HttpError as e:
             self._send(e.code, dict({"error": str(e)}, **e.extra))
         except (BrokenPipeError, ConnectionResetError):

@@ -216,8 +216,8 @@ describe('terms', () => {
 });
 
 describe('a model call that failed', () => {
-  it('is told in the answer’s body, on a 200: the same error as a failed request', async () => {
-    serve(() => ({ body: { error: 'the key was refused (401): paste a new one on the Agent tab', status: 502 } }));
+  it('brings the server’s words and its status', async () => {
+    serve(() => ({ status: 502, body: { error: 'the key was refused (401): paste a new one on the Agent tab' } }));
     for (const ask of [() => api.tellTrend('sample'), () => api.explainTerm('sample', 'P3'), () => api.checkKey()]) {
       const e = await ask().catch((x) => x);
       expect(e).toBeInstanceOf(ApiError);

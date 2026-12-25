@@ -456,7 +456,7 @@ class WebCase(unittest.TestCase):
         try:
             spend.write_text(json.dumps({"months": {model_api.month_of(NOW): {"usd": model_api.MONTHLY_CAP_USD - 0.001, "calls": 1}}}))
             s, o = self.j("POST", "/api/trend", {"project": "sampleapp"})
-            self.assertEqual((s, set(o), o["status"]), (200, {"error", "status"}, 402))
+            self.assertEqual((s, set(o)), (402, {"error"}))
             self.assertIn("nothing was sent", o["error"])
             self.assertEqual(self.j("GET", "/api/health")[1]["stopped"],
                              {"why": "cap", "at": "2026-10-17T05:00:00Z", "until": "2026-11-01"})
@@ -507,8 +507,6 @@ class WebCase(unittest.TestCase):
         self.assertEqual(self.j("GET", "/api/agent")[1]["key"]["tail"], KEY_TAIL)
 
     def test_a_refused_key_is_told_by_every_door_and_stands_until_there_is_a_new_one(self):
-        """The model's failure is the answer's own words with its status in the body, on a 200: the studio did answer, and
-        a browser's console then holds only the page's own faults."""
         api = model_api_test.LocalApi(model_api_test.answers(401, b"{}"))
         key = (self.fx.config / "anthropic.key").read_text().strip()
         self.app.env["QUORUM_MODEL_FAKE_API"] = os.environ["QUORUM_MODEL_FAKE_API"] = api.url
@@ -522,10 +520,10 @@ class WebCase(unittest.TestCase):
             self.assertFalse(h["fake"])                     # the page as the real door makes it
             self.assertEqual((h["agent"]["present"], h["stopped"]["why"]), (True, "key"))
             self.assertEqual(self.j("GET", "/api/agent")[1]["stopped"], h["stopped"])
-            self.assertEqual(self.j("POST", "/api/agent/check", {}), (200, {"error": words, "status": 502}))
+            self.assertEqual(self.j("POST", "/api/agent/check", {}), (400, {"error": words}))
             self.j("POST", "/api/terms", {"project": "sampleapp", "term": "SampleApp/57"})
             self.assertEqual(self.j("POST", "/api/terms/explain", {"project": "sampleapp", "term": "SampleApp/57"}),
-                             (200, {"error": words, "status": 502}))
+                             (502, {"error": words}))
             self.assertFalse((self.fx.config / "anthropic-spend.json").exists())         # refused: nothing was paid
             o = self.j("PUT", "/api/agent", {"key": "sk-ant-SAMPLE-a-second-one"})[1]
             self.assertIsNone(o["stopped"])

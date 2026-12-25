@@ -2,7 +2,7 @@
 // Radio Studio's failing states, walked in headless Chrome (make web-walk, after walk.mjs; node 22 or later, no dependency).
 //
 // walk.mjs holds the healthy page. This one breaks something and holds what every tab says then: what happened and
-// the one thing to do, no spinner that never ends, nothing in the console; and that nothing told is lost or paid twice.
+// the one thing to do, no spinner that never ends, no error of the page's own; and that nothing told is lost or paid twice.
 // It serves the SAMPLE day (scripts/story_sample.py, three sessions with something new) with scripts/radio_web.py --fake,
 // where QUORUM_MODEL_FAKE_API points the real door (the key on file, the cap, the ledger, the retries, urllib) at a
 // scripted API of its own on 127.0.0.1. Each state starts from the same store and config, and is one check:
@@ -20,7 +20,8 @@
 //   (broken)     a kept story, an earlier day's and the told week cut short on disk: said, and never written over
 // Each check prints its own OK or RED line with its reading. The verdict line is FAULTS GREEN or FAULTS RED and the exit
 // code says the same. A host that cannot walk: one line saying so, exit 0. No real store, no real key, no model.
-// Chrome itself writes a line for each request to a server that is gone: (stopped) counts those apart from the page's own.
+// A console error is one the page makes: an exception or a console.error. Chrome's own "Failed to load resource" line for
+// a request the check made fail, or for a server that is gone, is printed with its count and never part of a verdict.
 //
 //   node radio-web/walk-faults.mjs [--shots <dir>] [--keep]
 //     --shots <dir>   save a picture of each state there (the window only)
@@ -253,7 +254,8 @@ async function main() {
   const scratch = mkdtempSync(join(tmpdir(), 'quorum-web-faults-'));
   const pristine = join(scratch, 'pristine');
   const results = {};
-  const errors = [];
+  const errors = []; // the page's own
+  const chromes = []; // Chrome's lines for requests that failed
   const api = new Api();
   let server = null;
   let browser = null;
@@ -342,7 +344,8 @@ async function main() {
       if (o.method === 'Runtime.exceptionThrown') errors.push('exception: ' + ((p.exceptionDetails.exception || {}).description || p.exceptionDetails.text));
       if (o.method === 'Runtime.consoleAPICalled' && (p.type === 'error' || p.type === 'assert'))
         errors.push('console.' + p.type + ': ' + p.args.map((a) => (a.value !== undefined ? a.value : a.description || a.type)).join(' '));
-      if (o.method === 'Log.entryAdded' && p.entry.level === 'error') errors.push(p.entry.source + ': ' + p.entry.text + (p.entry.url ? ' (' + p.entry.url + ')' : ''));
+      if (o.method === 'Log.entryAdded' && p.entry.level === 'error')
+        chromes.push(((/status of (\d+)|net::(\w+)/.exec(p.entry.text) || []).slice(1).find(Boolean) || p.entry.text) + ' ' + (p.entry.url || '').replace(base, '').split('?')[0]);
     });
     for (const d of ['Page', 'Runtime', 'Log']) await send(d + '.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
@@ -452,7 +455,9 @@ async function main() {
           return this.ok(!!m, on + (again ? ' says that too' : ' says "' + words + '"'), on + ' DOES NOT SAY ' + re.source.replace(/\\/g, '').slice(0, 90));
         },
         quiet() {
-          return this.ok(errors.length === 0, 'no console error', errors.length + ' CONSOLE ERRORS: ' + [...new Set(errors)].slice(0, 3).join(' ; '));
+          const lines = [...new Set(chromes)].map((l) => l + (chromes.filter((x) => x === l).length > 1 ? ' ×' + chromes.filter((x) => x === l).length : ''));
+          this.ok(errors.length === 0, "no error of the page's own", errors.length + " ERRORS OF THE PAGE'S OWN: " + [...new Set(errors)].slice(0, 3).join(' ; '));
+          return this.ok(true, "Chrome's own lines: " + (chromes.length ? chromes.length + ' (' + lines.join(', ') + ')' : 'none'));
         },
         result: () => ({ ok: bad.length === 0, text: (bad.length ? bad.join('; ') + (good.length ? '; it holds: ' + good.length + ' others' : '') : good.join('; ')) }),
       };
@@ -474,6 +479,7 @@ async function main() {
       }
       api.asked.length = 0;
       errors.length = 0;
+      chromes.length = 0;
     };
     const check = async (name, fn) => {
       where = '(' + name + ')';
@@ -613,8 +619,6 @@ async function main() {
         await h.says(t, LINE.stopped);
         if (t === 'Trend') await shot('stopped-trend');
       }
-      const own = errors.filter((e) => !/^network: .*net::ERR_/.test(e));
-      h.ok(own.length === 0, "none of the page's own console errors (Chrome wrote " + errors.length + ' for requests to a server that was gone)', own.length + ' CONSOLE ERRORS: ' + own.slice(0, 2).join(' ; '));
       h.ok([6, 7, 8].every((n, i) => read(story(n)) === kept[i]) && paid() === before, 'the stop changed no story and paid nothing');
 
       api.fault = null;
@@ -622,7 +626,6 @@ async function main() {
       await waitFor((src) => !new RegExp(src).test(document.body.innerText), ANY_LINE.source, 'the line to go once the server is back');
       h.ok(true, 'the server back, the line went by itself');
       await load('');
-      errors.length = 0;
       api.asked.length = 0;
       await refresh();
       h.ok(api.asked.join() === '7,8' && paid() === before + 2, 'the next Refresh told 7 and 8, not 6 again', 'THE NEXT REFRESH ASKED FOR ' + api.asked.join());
