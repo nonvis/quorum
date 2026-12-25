@@ -263,8 +263,8 @@ sessions, for an owner who wants the high-level view, not the code.
   the vault (their paths only). No repo history, no source. The Agent tab names every one of
   these kinds to the owner (`SENT_LINE` in `scripts/radio_web.py`: with the transcript's
   kinds, the story so far, a note's title and summary, another session's message that starts
-  a turn, where an earlier day's story stood and the gone notes' names), and a test holds a session's lines
-  and each kind to that sentence. Nothing new → no call, $0. A long
+  a turn, where an earlier day's story stood, the gone notes' names and what the day's telling reads), and a test holds a
+  session's lines, the day's lines and each kind to that sentence. Nothing new → no call, $0. A long
   first part is cut into chunks of about 68K tokens, one call each, in order. A
   file shorter than where the last check stopped, or another record there,
   rebuilds from today's start. One structured-output call per chunk (effort
@@ -292,12 +292,28 @@ sessions, for an owner who wants the high-level view, not the code.
   a story among the 14 kept and the last one; the same over any project, with the days since the
   last story; and this month's spend against the cap. $0: it writes nothing and sweeps nothing. A
   story kept without its projects counts for any project only.
-- **The page.** Radio Studio's Story draws a project's day on one screen from what the stories
+- **The project's day in words.** After its sessions' checks, a project's Refresh (the page's top one, or
+  `quorum story <project> --refresh`) tells the day once: what is going on (at most 60 words), what waits on the
+  owner (at most 5 items) and where the work can head next (at most 4), so he can decide where to go; Trend looks
+  back, this looks forward. ONE call (the Agent's model, effort `low`, schema-constrained, up to 4,000 tokens) over the
+  stories alone, about 3,000 tokens: for each of today's sessions with words its headline, live or not, big picture, what
+  it is doing, route, decisions and who took them, open items and the counts of what came out (one that has only its line
+  from an earlier day is given as that), and yesterday's telling when one is kept. A long day drops Claude's earlier
+  decisions first, whole lines at a time. No transcript, no quote, no note text; the Agent tab's sentence names it.
+  Every item names the lines it rests on (`S1.open.3`, `S2.now`): code drops one that names a line the input does not
+  hold, as it drops a quote no prompt holds. Kept under the sha256 of what was sent, in
+  `.quorum/radio/stories/<YYYY-MM-DD>/day/<project>.json`, so it goes with its day: nothing new → no call, $0; no session with
+  words → no call. One session's Refresh does not tell the day; the telling then says that a story changed since. A
+  refused key or the cap stops it in a check's words, and a telling that fails leaves the kept one as it was; a session that
+  could not be checked does not hold it back. A file that cannot be read is said, and set beside as `.unreadable` when the
+  day is told again.
+- **The page.** Radio Studio's Story draws a project's day at a glance from what the stories
   already store ($0, no call): a tile per active project with its 14 kept days and today's sessions,
-  a band of counts, and one row per session with its lane on the day's time axis (above the line who
+  the day in words (each item names its session, and a click opens that row; until today is told, yesterday's with its
+  day), a band of counts, and one row per session with its lane on the day's time axis (above the line who
   decided, below it what came out). A click opens the session: right now and what is still open
   first, then every decision and output in the order it happened, commits folded into runs. A step
-  back reads an earlier kept day from the store alone: read only, no transcript needed, no Refresh.
+  back reads an earlier kept day, its telling with it, from the store alone: read only, no transcript needed, no Refresh.
 - **A session that began before today keeps its line.** While today's story of it has no words (not checked yet, or
   tools alone since midnight), its row and the readout carry where it stood on the latest kept day that has them: the
   headline, the big picture and the open items, marked with that day, and the band counts what it left open. Read from
@@ -383,7 +399,7 @@ key is never returned, logged or printed; Radio Studio shows its last 4. Calls
 send no sampling knobs, ask for JSON by schema where the code parses it, and on
 Sonnet 5.6 and 5.5, Opus 5.6 and 5.5 and Fable models enable the server-side refusal fallback; a
 final refusal is an error. A host with no model chosen on the Agent tab asks `claude-sonnet-5-6`.
-A story check may answer in up to 6,000 tokens (a model's thinking counts toward the limit); an
+A story check may answer in up to 6,000 tokens, the day's telling in up to 4,000 (a model's thinking counts toward the limit); an
 answer cut at its limit, or one the API stops because it never fit the schema
 (`schema_enforcement_failed`), is an error that says what it cost and is never read. Retries: 429 / 5xx / 529, twice, honouring
 `retry-after`. **The cap** is a fixed $40 a month (#141), a hard stop before a
@@ -435,17 +451,20 @@ model. It is never a login item and never restarts itself.
   server gone; the page comes back by itself when the server does.
 - **The page walk** (`make web-walk`, after a change under `radio-web/src`; `make test` does not run it):
   `radio-web/walk.mjs` builds a SAMPLE day (`scripts/story_sample.py`: one project, seven told sessions,
-  one begun the day before with no words today and one not told, one live, an earlier kept day) and the app into a scratch directory of its own, serves
+  one begun the day before with no words today and one not told, one live, an earlier kept day, both days told in words) and the app into a scratch directory of its own, serves
   them with `radio_web.py --fake --dist <scratch>/dist` on a free port with the clock pinned, and drives
   headless Chrome at 1440×900 over its DevTools port (node 22 or later, no dependency), in light and
-  in dark. It holds the bars the page was built to: the day at a glance (the band and at least the first six
-  rows inside the window, nothing scrolled), at most 400 words before a click, the opened session's first boxes
+  in dark. It holds the bars the page was built to: the day at a glance (its telling, the band and at least the first six
+  rows inside the window, nothing scrolled), at most 600 words before a click, the opened session's first boxes
   inside the window, the longest headline whole on the live row beside its news mark with no row taller
-  than its lane makes it, one step back to an earlier day with no Refresh, the four tabs and a removed
+  than its lane makes it, one step back to an earlier day, with its own telling and no Refresh, the four tabs and a removed
   tab's link landing on Story, the Terms dialog, no console error, and his decisions' edge in his colour
   (a border takes the colour its own class asks for); and that the session begun the day before is titled by the
-  headline it had, with its day, its open items in the band's count and, opened, all of it as it stood then. One of
-  Story's twelve checks takes a narrower
+  headline it had, with its day, its open items in the band's count and, opened, all of it as it stood then. Two more hold
+  the telling: every item whole and naming its session, each name's click opening that row in the window, yesterday's
+  with its day when today is not told (and a click on a session that is not on today's page opening it on its own day), one
+  line when neither is, nothing asked of a model; and the fullest telling that can be kept (60 words, nine items of 20) under the same
+  two bars, its last items folded into a `+N more` that opens in place. One of Story's fourteen checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, with no sideways
   scroll. Ten more hold Trend's
@@ -469,9 +488,10 @@ model. It is never a login item and never restarts itself.
   minute; it does not run when the first half is red): the same SAMPLE week with something broken, and one
   check for each state: no key, a refused key, the cap, a spend ledger cut short, a busy API, no answer in
   time, an answer that is not JSON, cut off or of another shape, no network, the server stopped during a
-  check, a terms list, kept stories and the told week cut short, and a healthy control. Each holds what every
+  check, a terms list, kept stories, the day's telling and the told week cut short, the day's telling alone meeting a refused key,
+  the cap and a busy API, and a healthy control. Each holds what every
   tab says and that it says what to do, no endless spinner, no error of the page's own (Chrome's own lines
-  for requests the check made fail are printed with their count), and that nothing told, a week told before
+  for requests the check made fail are printed with their count), and that nothing told, a day and a week told before
   included, is lost or paid for twice. The
   fake is the real door there: `QUORUM_MODEL_FAKE_API=http://127.0.0.1:<port>`, read only under `--fake`
   and only with a `QUORUM_CONFIG_DIR` of its own, points the key, the cap, the ledger and the retries at an

@@ -5,11 +5,11 @@
 // one. It builds a SAMPLE day in its week (scripts/story_sample.py) and the app into its own scratch, serves both with
 // scripts/radio_web.py --fake on a free port with the clock pinned, and drives Chrome at 1440x900 over its
 // DevTools port, once in light and once in dark ((j) and (o) have a narrower window, 1152x900):
-//   (a) the day at a glance: the band and at least the first six rows end inside the window, nothing scrolled
-//   (b) at most 400 words before a click
+//   (a) the day at a glance: its telling, the band and at least the first six rows end inside the window, nothing scrolled
+//   (b) at most 600 words before a click
 //   (c) the first row opened: right now and still open end inside the window, the page not scrolled
 //   (d) the longest headline shows whole on the live row beside its news mark, and no row is taller than its lane makes it
-//   (e) one step back shows the earlier day, and no Refresh
+//   (e) one step back shows the earlier day with its own telling, and no Refresh
 //   (f) the tabs are Story, Trend, Projects, Agent, and a link to a removed tab lands on Story
 //   (g) the Terms dialog opens
 //   (h) no console error and no exception anywhere in the walk
@@ -21,6 +21,10 @@
 //   (v) a session that began the day before and has no words today: its row is titled by the headline it had, marked with
 //       that day, the band counts its open items, and opened it shows its big picture and each open item as they stood then,
 //       with today's own commits; no row is titled by an id, and nothing is asked of a model
+//   (w) the day in words: its standing sentences above the band, each thing that waits on him and each next one whole, with
+//       the name of the session it rests on, and a click opens that session's row in the window; with none told today, yesterday's
+//       with its day, and a click on a session that is not on today's page opens it on its own; with neither, one line
+//   (x) the most a telling can hold (60 words, five waiting and four next of 20 words each, a story changed since) keeps (a) and (b)
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
@@ -38,7 +42,7 @@
 //       at most 420 words told, 250 not
 //   (u) the week in words and where it is heading are read over the week without a press, whole, the heading under the other
 //       and smaller; longer than 130 and 50 words each is cut there, and "Read the rest" opens it in place
-// (j) to (v) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+// (j) to (x) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -60,15 +64,15 @@ const REPO = dirname(WEB);
 const W = 1440;
 const H = 900;
 const BAND_W = 1152; // between Tailwind's lg and xl, where a row is two lines
-const MAX_WORDS = 400;
+const MAX_WORDS = 600;
 const TREND_WORDS = 420;
 const UNTOLD_WORDS = 250;
 const WHOLE = { overview: 130, heading: 50 }; // the words the week in words and its heading each show whole
 const WAIT_MS = 8000;
-const WALK_MS = 180000;
+const WALK_MS = 240000;
 const BUILD_MS = 120000;
 const FIRST_ROWS = 6; // the rows a day shows with nothing scrolled, at least
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -430,6 +434,22 @@ async function main() {
       await load(base + '/', (L) => L.rows().length > 0, "today's rows");
       await settle();
     };
+    /** The day at a glance: its telling, the band and the first rows, each where it ends; read by (a) and by (x). */
+    const glance = (L, first) => {
+      const rs = L.rows();
+      const end = (e) => (e ? L.px(e.getBoundingClientRect().bottom) : 0);
+      const at = (s) => { const e = document.querySelector(s); return L.shown(e) && end(e) <= innerHeight ? end(e) : null; };
+      return {
+        n: rs.length, hidden: rs.slice(0, first).filter((x) => !L.shown(x)).length, last: end(rs[first - 1]), whole: rs.filter((x) => end(x) <= innerHeight).length,
+        telling: at('[data-telling]'), band: at('[data-band]'), words: L.words(), doc: document.documentElement.scrollHeight, y: Math.round(scrollY), h: innerHeight, media: L.media(),
+      };
+    };
+    const glanced = (r) => ({
+      ok: r.n === info.rows && r.hidden === 0 && r.last > 0 && r.last <= r.h && r.telling !== null && r.band !== null && r.y === 0,
+      text: (r.telling === null ? 'THE TELLING DOES NOT SHOW' : 'the telling ends at ' + r.telling + ' px') + ', ' + (r.band === null ? 'THE BAND DOES NOT SHOW' : 'the band at ' + r.band) +
+        ' and the first ' + FIRST_ROWS + ' rows at ' + r.last + ' px of ' + r.h + ' (margin ' + px(r.h - r.last) + ', ' + r.hidden + ' not shown); ' + r.whole + ' of ' + info.rows +
+        ' rows are inside the window' + (r.n === info.rows ? '' : ', THE PAGE HAS ' + r.n) + ', the document is ' + r.doc + ' px',
+    });
     const told = JSON.parse(readFileSync(info.trend.file, 'utf8'));
     const onLane = told.trend.finished.map((x, i) => ({ ...x, i })).filter((x) => x.day && x.thread !== null);
     const lines = info.trend.threads + info.trend.built_on + info.trend.still_open + info.trend.finished - onLane.length;
@@ -491,20 +511,8 @@ async function main() {
 
       await check('a', theme, async () => {
         await today();
-        const r = await evalPage((L, first) => {
-          const rs = L.rows();
-          const band = document.querySelector('[data-band]');
-          const end = (e) => (e ? L.px(e.getBoundingClientRect().bottom) : 0);
-          return {
-            n: rs.length, hidden: rs.slice(0, first).filter((x) => !L.shown(x)).length, last: end(rs[first - 1]), whole: rs.filter((x) => end(x) <= innerHeight).length,
-            band: L.shown(band) ? end(band) : null, doc: document.documentElement.scrollHeight, y: Math.round(scrollY), h: innerHeight, media: L.media(),
-          };
-        }, FIRST_ROWS);
-        return {
-          ok: r.n === info.rows && r.hidden === 0 && r.last > 0 && r.last <= r.h && r.band !== null && r.band <= r.h && r.y === 0, media: r.media,
-          text: (r.band === null ? 'THE BAND DOES NOT SHOW' : 'the band ends at ' + r.band + ' px') + ' and the first ' + FIRST_ROWS + ' rows at ' + r.last + ' px of ' + r.h + ' (margin ' + px(r.h - r.last) + ', ' +
-            r.hidden + ' not shown); ' + r.whole + ' of ' + info.rows + ' rows are inside the window' + (r.n === info.rows ? '' : ', THE PAGE HAS ' + r.n) + ', the document is ' + r.doc + ' px',
-        };
+        const r = await evalPage(glance, FIRST_ROWS);
+        return { ...glanced(r), media: r.media };
       });
 
       await check('b', theme, async () => {
@@ -561,11 +569,13 @@ async function main() {
           const box = title.getBoundingClientRect();
           const cell = rs[0].children[1].getBoundingClientRect();
           const news = L.leaves('news', rs[0])[0] || null;
-          const quiet = rs[rs.length - 1];
+          const quiet = rs[rs.length - 1]; // its time is read where a click would reach it: at the foot of the window
+          const shown = { shown: L.shown(title), news: L.shown(news) };
+          quiet.scrollIntoView({ block: 'end' });
           return {
             ...out, found: true, text: L.px(range.getBoundingClientRect().width), box: L.px(box.width),
             room: L.px(cell.width - (news ? news.getBoundingClientRect().width + 8 : 0)), scroll: title.scrollWidth - title.clientWidth,
-            shown: L.shown(title), inside: box.right <= cell.right + 0.5, news: L.shown(news),
+            ...shown, inside: box.right <= cell.right + 0.5,
             time: [...quiet.querySelectorAll('*')].some((e) => e.childElementCount === 0 && /^\d\d:\d\d–\d\d:\d\d$/.test((e.textContent || '').trim()) && L.shown(e)),
           };
         }, info.long_headline);
@@ -598,12 +608,14 @@ async function main() {
         await waitFor((L) => !!L.byHead(/^(Big picture|Right now)$/), null, "the earlier day's first row opened");
         const r = await evalPage((L, a) => ({
           rows: L.rows().length, refresh: L.buttons(/Refresh/).length, label: L.leaves(a).length > 0,
-          kept: document.body.innerText.includes('as its stories were kept'), media: L.media(),
+          kept: document.body.innerText.includes('as its stories were kept'), telling: ((document.querySelector('[data-telling]') || {}).innerText || '').replace(/\s+/g, ' '),
+          media: L.media(),
         }), label);
+        const its = r.telling.includes(JSON.parse(readFileSync(info.telling.earlier, 'utf8')).telling.standing);
         await shot(theme + '-earlier');
         return {
-          ok: control >= 1 && r.label && r.kept && r.rows === info.earlier_rows && r.refresh === 0, media: r.media,
-          text: 'one step back is ' + (r.label ? label : 'NOT ' + label) + ': ' + r.rows + ' rows of ' + info.earlier_rows + ', ' + r.refresh +
+          ok: control >= 1 && r.label && r.kept && its && r.rows === info.earlier_rows && r.refresh === 0, media: r.media,
+          text: 'one step back is ' + (r.label ? label : 'NOT ' + label) + (its ? ' with its own telling' : ', WITHOUT its telling') + ': ' + r.rows + ' rows of ' + info.earlier_rows + ', ' + r.refresh +
             ' Refresh with a row opened (today shows ' + control + ')' + (r.kept ? '' : ', the line under Story does not say the day is a kept one'),
         };
       });
@@ -1103,6 +1115,126 @@ async function main() {
           text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the session begun the day before is titled "' + a.title + '", from ' + day + ', with its ' + a.open + ' open among the band\'s ' + a.band +
             '; opened, its big picture and each open item as they stood then, and today\'s 2 commits; no row is titled by an id; nothing was asked of a model',
         };
+      });
+
+      await check('w', theme, async () => {
+        const files = [info.telling.file, info.telling.earlier].map((f) => [f, readFileSync(f)]);
+        const [t, before] = files.map(([, b]) => JSON.parse(b).telling);
+        const n = asked.length;
+        const wrong = [];
+        const read = () => evalPage((L) => {
+          const flat = (e) => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
+          const card = document.querySelector('[data-telling]');
+          return {
+            card: flat(card), day: card && card.dataset.telling, above: !!card && card.getBoundingClientRect().bottom <= document.querySelector('[data-band]').getBoundingClientRect().top,
+            items: [...document.querySelectorAll('[data-item]')].map((e) => ({ id: e.dataset.item, text: flat(e), on: [...e.querySelectorAll('button[data-rests]')].map((b) => ({ id: b.dataset.rests, name: flat(b) })), shown: L.shown(e) })),
+            lines: (document.body.innerText.match(/The day is not told yet: Refresh tells it\./g) || []).length, media: L.media(),
+          };
+        });
+        /** Each item is whole and names the sessions it rests on, each by the start of its headline. */
+        const holds = (r, tell, whose) => {
+          if (!r.card.includes(tell.standing)) wrong.push(whose + ' standing sentences are not whole');
+          const want = ['waiting', 'next'].flatMap((k) => tell[k].map((x, i) => ({ ...x, id: k + '-' + i })));
+          if (r.items.length !== want.length) wrong.push(whose + ' telling shows ' + r.items.length + ' items of ' + want.length);
+          for (const x of want) {
+            const e = r.items.find((y) => y.id === x.id);
+            if (!e || !e.shown || !e.text.includes(x.text)) wrong.push(x.id + ' does not show whole');
+            else if (e.on.map((y) => y.id).join() !== x.sessions.join()) wrong.push(x.id + ' rests on ' + (e.on.map((y) => y.id).join() || 'nothing'));
+            else if (!e.on.every((y) => y.name.length > 8 && tell.sessions.find((s) => s.id === y.id).title.startsWith(y.name.replace(/…$/, '')))) wrong.push(x.id + ' does not name its session: ' + e.on.map((y) => y.name).join(', '));
+          }
+          return want;
+        };
+        /** Press what is given, and the session's row is the one open, its head in the window. */
+        const opens = async (find, arg, id, what) => {
+          await evalPage(() => scrollTo(0, 0));
+          await click(find, arg, what);
+          await waitFor((L, s) => { const e = document.querySelector('[data-session="' + s + '"] button[aria-expanded="true"]'); return !!e && L.shown(e); }, id, what + ' to open its session');
+          await settle((L) => Math.round(scrollY) + ':' + document.body.innerText.length);
+          const r = await evalPage((L, s) => {
+            const open = [...document.querySelectorAll('[data-session] button[aria-expanded="true"]')];
+            const b = open[0].getBoundingClientRect();
+            return { one: open.length === 1 && open[0].parentElement.dataset.session === s, top: b.top, bottom: b.bottom };
+          }, id);
+          if (!r.one || r.top < 56 || r.bottom > H) wrong.push(what + ' opens ' + (r.one ? 'its session OUTSIDE the window' : 'ANOTHER session'));
+        };
+        let media = '';
+        let pressed = 0;
+        try {
+          await today();
+          const a = await read();
+          media = a.media;
+          if (!a.above) wrong.push('the telling is NOT above the band');
+          if (a.day !== info.day || /a story changed since/.test(a.card)) wrong.push('it does not read as today\'s, as told');
+          for (const x of holds(a, t, "today's")) {
+            for (const s of x.sessions) {
+              await opens((L, q) => document.querySelector('[data-item="' + q[0] + '"] button[data-rests="' + q[1] + '"]'), [x.id, s], s, x.id);
+              pressed += 1;
+            }
+          }
+          await today();
+          await opens(() => document.querySelector('[data-item="waiting-0"] [data-words]'), null, t.waiting[0].sessions[0], 'the words of waiting-0');
+          await shot(theme + '-telling-opened');
+
+          rmSync(info.telling.file);
+          await today();
+          const y = await read();
+          await shot(theme + '-telling-yesterday');
+          if (y.day !== info.earlier || !y.card.toLowerCase().includes(dayLabel(info.earlier).toLowerCase())) wrong.push("yesterday's does not say its day");
+          const old = holds(y, before, "yesterday's");
+          for (const x of old)
+            for (const s of x.sessions) {
+              await today();
+              await opens((L, q) => document.querySelector('[data-item="' + q[0] + '"] button[data-rests="' + q[1] + '"]'), [x.id, s], s, "yesterday's " + x.id);
+              const on = await evalPage((L, day) => L.leaves(day).length > 0, dayLabel(info.earlier));
+              if (on !== (s !== info.carried.id)) wrong.push("yesterday's " + x.id + ' opened on ' + (on ? 'its day' : 'today'));   // one that goes on today opens on today's page
+              pressed += 1;
+            }
+
+          rmSync(info.telling.earlier);
+          await today();
+          const none = await read();
+          await shot(theme + '-telling-none');
+          if (none.day !== null || none.lines !== 1) wrong.push('with none told, the line that says so shows ' + none.lines + ' times');
+          if (asked.length !== n) wrong.push('SOMETHING WAS ASKED: ' + asked.slice(n).join(', '));
+        } finally {
+          for (const [f, b] of files) writeFileSync(f, b);
+        }
+        return {
+          ok: wrong.length === 0, media,
+          text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the standing sentences and ' + t.waiting.length + ' waiting and ' + t.next.length + ' next show whole above the band, each names its session; ' + pressed +
+            " presses each opened the session named, in the window; with none today, yesterday's with its day; with neither, one line; nothing was asked of a model",
+        };
+      });
+
+      await check('x', theme, async () => {
+        const kept = readFileSync(info.telling.file);
+        const more = 'before the next stage of the ledgers move begins and the announcement goes out to everyone on the sample list tomorrow morning at nine'.split(' ');
+        const words = (s, n) => { const w = s.split(' '); while (w.length < n) w.push(more[w.length % more.length]); return w.slice(0, n).join(' '); };
+        const fill = (l, n) => Array.from({ length: n }, (_, i) => ({ ...l[i % l.length], text: words(l[i % l.length].text, 20) }));
+        try {
+          const o = JSON.parse(kept);
+          Object.assign(o.telling, { standing: words(o.telling.standing, 60), waiting: fill(o.telling.waiting, 5), next: fill(o.telling.next, 4) }); // story.py's clean_day() keeps no more
+          o.stories = 'SAMPLE: another';
+          writeFileSync(info.telling.file, JSON.stringify(o));
+          await today();
+          const r = await evalPage(glance, FIRST_ROWS);
+          await shot(theme + '-telling-fullest');
+          const g = glanced(r);
+          const read = () => evalPage(() => ({ items: document.querySelectorAll('[data-item]').length, folded: [...document.querySelectorAll('[data-telling-more]')].reduce((n, e) => n + Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), 0),
+            stale: /a story changed since/.test((document.querySelector('[data-telling]') || {}).innerText || '') }));
+          const a = await read();
+          await evalPage(() => [...document.querySelectorAll('[data-telling-more]')].forEach((e) => e.click()));
+          await settle();
+          const b = await read();
+          const whole = a.items + a.folded === 9 && b.items === 9;
+          return {
+            ok: g.ok && whole && a.stale && r.words <= MAX_WORDS, media: r.media,
+            text: 'the fullest telling: ' + g.text + ', ' + r.words + ' words; ' + a.items + ' of its 9 items show' + (a.folded ? ' and +' + a.folded + (whole ? ' open in place' : ' DO NOT ALL OPEN') : whole ? '' : ', NOT ALL') + '; ' +
+              (a.stale ? 'it says that a story changed since' : 'IT DOES NOT SAY that a story changed since'),
+          };
+        } finally {
+          writeFileSync(info.telling.file, kept);
+        }
       });
 
       await check('h', theme, async () => {

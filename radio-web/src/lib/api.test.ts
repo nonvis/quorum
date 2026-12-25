@@ -54,6 +54,11 @@ const STORIES: Stories = {
       },
     },
   ],
+  telling: {
+    day: '2026-11-28', standing: 'SAMPLE: the radio is moving onto the API.', next: [], told_at: '2026-11-28T10:31:00Z', cost_usd: 0.01, stale: false,
+    waiting: [{ text: 'SAMPLE: a look at the Python lane', refs: ['S1.open.1'], sessions: ['5e551000-0000-4000-8000-000000000001'] }],
+    sessions: [{ id: '5e551000-0000-4000-8000-000000000001', title: 'SAMPLE: radio onto the API', day: '2026-11-28' }],
+  },
   spend: { month: '2026-11', usd: 0.42, cap_usd: 20 },
   agent: { present: true },
 };

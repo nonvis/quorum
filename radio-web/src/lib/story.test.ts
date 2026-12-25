@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, groupOutputs, kstHours,
   lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, openItems, orderSessions, priceText, readPick, reduceRun,
-  rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
+  restsOn, rowHover, rowTitle, runBusy, shownItems, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
-import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession } from './types';
+import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession, Telling, TellingItem } from './types';
 
 describe('money', () => {
   it('reads costs so that a cent never vanishes', () => {
@@ -357,6 +357,45 @@ describe('a session that began before today and has no words today', () => {
     expect(openItems(session({}))).toEqual([]);
     const t = dayTotals([session({ carried }), session({ story: { ...none, open: ['SAMPLE c'] } })]);
     expect([t.sessions, t.told, t.open]).toEqual([2, 1, 3]);
+  });
+});
+
+describe('the day in words', () => {
+  const t: Telling = {
+    day: '2026-10-17', standing: 'SAMPLE.', waiting: [], next: [], told_at: '2026-10-17T05:00:00Z', cost_usd: 0.01, stale: false,
+    sessions: [{ id: 'a', title: 'SAMPLE export planned in three options', day: '2026-10-17' }, { id: 'b', title: 'SAMPLE index in four parts', day: '2026-10-16' }],
+  };
+  const item = (...sessions: string[]): TellingItem => ({ text: 'SAMPLE', refs: ['S1.open.1'], sessions });
+  const days = ['2026-10-16', '2026-10-17'];
+
+  it('names each session an item rests on, by its row when it is on the page, and says where a click goes', () => {
+    const rows = [session({ id: 'a', story: told({ headline: 'SAMPLE export, option two' }) })];
+    expect(restsOn(item('a'), t, rows, days)).toEqual([{ id: 'a', name: 'SAMPLE export, option two', to: 'here' }]);
+    expect(restsOn(item('b', 'a'), t, rows, days)).toEqual([
+      { id: 'b', name: 'SAMPLE index in four parts', to: '2026-10-16' },
+      { id: 'a', name: 'SAMPLE export, option two', to: 'here' },
+    ]);
+  });
+
+  it('goes nowhere for a session whose day is no longer kept, and names one it does not know by its id', () => {
+    expect(restsOn(item('b'), t, [], ['2026-10-17'])[0].to).toBeNull();
+    expect(restsOn(item('5a3b1e09-x'), t, [], days)[0]).toEqual({ id: '5a3b1e09-x', name: 'Session 5a3b1e09', to: null });
+    expect(restsOn(item('a'), t, [], days)[0].name).toBe('SAMPLE export planned in…');
+  });
+
+  it('shows the first items of a long telling and folds the rest, never fewer than three', () => {
+    const line = (n: number) => ({ ...item('a'), text: 'x'.repeat(n) });
+    expect(shownItems([line(40), line(40), line(40), line(40), line(40)])).toBe(5);
+    expect(shownItems([line(120), line(120), line(120), line(120), line(120)])).toBeLessThan(5);
+    expect(shownItems([line(240), line(240), line(240), line(240), line(240)])).toBe(3);
+    expect(shownItems([line(240)])).toBe(1);
+    expect(shownItems([])).toBe(0);
+  });
+
+  it('hears that the day was told', () => {
+    const r = [{ event: 'started', kind: 'story', project: 'x' }, { event: 'day', told: true, cost_usd: 0.01 }].reduce((s, e) => reduceRun(s, e as StoryEvent), IDLE_RUN);
+    expect(r.told).toBe(true);
+    expect(reduceRun(r, { event: 'started', kind: 'story', project: 'x' }).told).toBe(false);
   });
 });
 

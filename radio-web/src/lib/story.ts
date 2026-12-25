@@ -10,6 +10,8 @@ import type {
   StoryEvent,
   StoryOutput,
   StorySession,
+  Telling,
+  TellingItem,
 } from './types';
 import { span } from './format';
 
@@ -148,13 +150,15 @@ export interface StoryRun {
   logs: string[];
   /** Each checked session's result, by session id. */
   results: Record<string, SessionChecked>;
+  /** The project's day was told after them. */
+  told: boolean;
   error: string | null;
   cost: number | null;
   startedAt: number | null;
 }
 
 export const IDLE_RUN: StoryRun = {
-  phase: 'idle', job: null, project: null, session: null, logs: [], results: {}, error: null, cost: null, startedAt: null,
+  phase: 'idle', job: null, project: null, session: null, logs: [], results: {}, told: false, error: null, cost: null, startedAt: null,
 };
 
 export const runBusy = (p: RunPhase) => p === 'starting' || p === 'running';
@@ -163,13 +167,15 @@ export const runBusy = (p: RunPhase) => p === 'starting' || p === 'running';
 export function reduceRun(r: StoryRun, ev: StoryEvent): StoryRun {
   switch (ev.event) {
     case 'started':
-      return { ...r, phase: 'running', project: ev.project ?? r.project, logs: [], results: {}, error: null, cost: null };
+      return { ...r, phase: 'running', project: ev.project ?? r.project, logs: [], results: {}, told: false, error: null, cost: null };
     case 'log':
       return { ...r, logs: [...r.logs, ev.text].slice(-200) };
     case 'session': {
       const { id, changed, cost_usd, added } = ev;
       return { ...r, results: { ...r.results, [id]: { id, changed, cost_usd, added: added ?? { decisions: 0, outputs: 0 } } } };
     }
+    case 'day':
+      return { ...r, told: ev.told };
     case 'error':
       return { ...r, error: ev.message };
     case 'done':
@@ -354,6 +360,30 @@ export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story
 /** What a row's title says on hover: its whole headline when it has one, when the session ran (KST), then its first prompt. */
 export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_prompt' | 'story' | 'carried'>): string {
   return [(s.story?.headline ?? s.carried?.headline ?? '').trim(), span(s.started, s.last), cleanPrompt(s.first_prompt)].filter(Boolean).join(' · ');
+}
+
+// ── the day in words ──────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The sessions an item rests on: each by its row's name when it is on the page and else as the telling named it, and where a
+ * click goes: `here` (its row), the kept day its story is on, or nowhere once that day has gone.
+ */
+export function restsOn(
+  item: Pick<TellingItem, 'sessions'>, t: Pick<Telling, 'sessions'>, rows: StorySession[], days: string[],
+): { id: string; name: string; to: 'here' | string | null }[] {
+  return item.sessions.map((id) => {
+    const row = rows.find((s) => s.id === id);
+    const was = t.sessions.find((s) => s.id === id);
+    const name = row ? rowTitle(row, 26) : cut(was?.title || `Session ${id.slice(0, 8)}`, 26);
+    return { id, name, to: row ? 'here' : was && days.includes(was.day) ? was.day : null };
+  });
+}
+
+/** How many of a list's items show before a click: all while they stay within about ten lines, never fewer than three. */
+export function shownItems(items: Pick<TellingItem, 'text'>[]): number {
+  let lines = 0;
+  const past = items.findIndex((x) => (lines += Math.ceil((x.text.length + 30) / 62)) > 10);
+  return past < 0 ? items.length : Math.min(items.length, Math.max(3, past));
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */

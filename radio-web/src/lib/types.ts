@@ -149,11 +149,38 @@ export interface Spend {
   broken?: boolean;
 }
 
+/** Something the day's telling says waits on him, or comes next: what it rests on (S1.open.3) and whose lines those are. */
+export interface TellingItem {
+  text: string;
+  refs: string[];
+  /** Session ids, in the order of its refs; each is in the telling's `sessions`. */
+  sessions: string[];
+}
+
+/** The project's day in words, told once after a Refresh's checks. */
+export interface Telling {
+  /** The day it tells: today's page shows yesterday's until today is told. */
+  day: string;
+  standing: string;
+  waiting: TellingItem[];
+  next: TellingItem[];
+  /** The sessions its items rest on: what each was about, and the day its story is on. */
+  sessions: { id: string; title: string; day: string }[];
+  told_at: string;
+  model?: string | null;
+  cost_usd: number;
+  /** A story of the day changed since. */
+  stale: boolean;
+}
+
 export interface Stories {
   project: string;
   name: string;
   day: string;
   sessions: StorySession[];
+  telling: Telling | null;
+  /** The day's telling, by its path, when its file is there and cannot be read. */
+  telling_unreadable?: string;
   spend: Spend;
   agent: { present: boolean };
   /** An earlier day's files that cannot be read, whosever they are. */
@@ -186,6 +213,7 @@ export type StoryEvent =
   | { event: 'started'; kind: 'story'; project: string }
   | { event: 'log'; text: string }
   | ({ event: 'session' } & SessionChecked)
+  | { event: 'day'; told: boolean; cost_usd: number }
   | { event: 'error'; message: string }
   | { event: 'done'; cost_usd: number }
   | { event: 'exit'; code: number };

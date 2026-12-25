@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { BookOpen, BookText, ChevronDown, ChevronLeft, ChevronRight, FolderKanban, KeyRound, RefreshCw, X } from 'lucide-react';
@@ -20,6 +20,7 @@ import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Tip } from '@/components/ui/tooltip';
 import { Elapsed, Empty, OnAir, ProjectTile, spentText, type TileSignal } from '@/components/bits';
+import { DayTelling } from '@/components/DayTelling';
 import { LaneAxis, LaneSvg } from '@/components/StoryLane';
 import { MARK_LABEL, Mark, StopGlyph } from '@/components/StoryMarks';
 import { Marked, TermCard, TermsPanel, useTermExplain, type TermMarks } from '@/components/Terms';
@@ -47,8 +48,8 @@ const BOX_HEAD = 'mb-1 text-[10.5px] font-semibold uppercase tracking-wider';
 const NO_SIGNAL: TileSignal = { cells: Array(14).fill(0), today: { sessions: 0, live: 0 } };
 
 /**
- * Story (#133), read by looking (#149): a project's day on one screen. The tiles say which projects moved, the
- * band counts the day, each session is one row with its lane on the day's time axis, and a click opens the
+ * Story (#133), read by looking (#149): a project's day at a glance. The tiles say which projects moved, the
+ * telling says what is going on, what waits on him and what can come next, the band counts the day, each session is one row with its lane on the day's time axis, and a click opens the
  * session's whole story in the order it happened. Earlier days are one step back (#151).
  */
 export function StoryView({ linked = null }: { linked?: string | null }) {
@@ -68,6 +69,23 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
     writePick(id);
     setOpenId(null);
   };
+  // An item of the day's telling opens the session it rests on: its row here, or on the kept day its story is on. The row is
+  // brought into the window once it is there.
+  const goTo = useRef<string | null>(null);
+  const openSession = (id: string, to: string) => {
+    goTo.current = id;
+    if (to !== 'here') setDayPick(to === today ? null : to);
+    setOpenId(id);
+  };
+  useEffect(() => {
+    const row = goTo.current && openId === goTo.current ? document.querySelector(`[data-session="${goTo.current}"]`) : null;
+    if (!row) return;
+    goTo.current = null;
+    const b = row.getBoundingClientRect();
+    const past = b.bottom + 16 - window.innerHeight;
+    if (past > 0) window.scrollBy({ top: Math.min(past, b.top - 72) }); // under the bar at the top, however much is open
+    else if (b.top < 72) window.scrollBy({ top: b.top - 72 });
+  });
   const q = useQuery({
     queryKey: ['stories', pid, day],
     queryFn: () => api.stories(pid!, day),
@@ -98,7 +116,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
   const marks: TermMarks = { terms: projectTerms(termList, pid), open: (term) => pid && setCard({ project: pid, term }) };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 px-4 py-6">
+    <div className="mx-auto max-w-7xl space-y-3 px-4 pb-6 pt-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Story</h1>
@@ -224,6 +242,23 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
         </Card>
       )}
 
+      {data?.telling_unreadable && (
+        <Card className="space-y-1 px-5 py-3 text-sm">
+          <div className="font-medium text-danger">{day ? 'The telling of this day' : 'Today’s telling'} cannot be read: its file is broken.</div>
+          <div className="text-muted-fg">
+            {day ? 'A finished day is not told again. Nothing was deleted:' : 'Refresh tells it again (one call); the broken file is kept beside it:'}{' '}
+            <span className="break-all font-mono text-xs">{data.telling_unreadable}</span>
+          </div>
+        </Card>
+      )}
+      {data?.telling && shown && today ? (
+        <DayTelling key={`${pid} ${data.telling.told_at}`} t={data.telling} day={shown} today={today} rows={sessions} days={days} marks={marks} onOpen={openSession} />
+      ) : (
+        data && !day && !data.telling_unreadable && sessions.length > 0 && (
+          <p className="px-1 text-sm text-muted-fg">The day is not told yet{noKey ? '.' : ': Refresh tells it.'}</p>
+        )
+      )}
+
       {!pid ? null : !data && q.isError ? (
         <Card className="p-6 text-sm text-danger">Could not read the stories: {errText(q.error)}</Card>
       ) : !data || !shown ? (
@@ -318,7 +353,7 @@ function SplitBar({ you, total, className }: { you: number; total: number; class
 function DayBand({ t }: { t: DayTotals }) {
   const kinds = OUTPUT_ORDER.filter((k) => t.kinds[k] > 0);
   return (
-    <Card data-band className="flex flex-wrap items-center gap-x-8 gap-y-3 px-5 py-3">
+    <Card data-band className="flex flex-wrap items-center gap-x-8 gap-y-3 px-5 py-2">
       <div>
         <div className="text-2xl font-semibold leading-none tabular-nums">{t.sessions}</div>
         <div className={LABEL}>
@@ -435,7 +470,7 @@ function SessionRow({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className={cn(COLS, 'w-full px-4 py-2 text-left transition-colors hover:bg-muted/40', BAND.row)}
+        className={cn(COLS, 'w-full px-4 py-1.5 text-left transition-colors hover:bg-muted/40', BAND.row)}
       >
         <span className={cn('flex justify-center lg:max-xl:col-start-1', BAND.both)}>
           {s.live ? (
@@ -729,6 +764,7 @@ function titleOf(sessions: StorySession[], short: string): string {
 function RunPanel({ run, sessions, onDismiss }: { run: StoryRun & { failures: Failure[] }; sessions: StorySession[]; onDismiss: () => void }) {
   const live = runBusy(run.phase);
   const failed = run.failures.reduce((n, f) => n + f.sessions.length, 0);
+  const dayFailed = run.failures.some((f) => f.text.startsWith('the day: ')); // its own trouble: nothing stopped the calls
   const one = run.session ? sessions.find((s) => s.id === run.session) : null;
   const checked = Object.keys(run.results).length;
   return (
@@ -747,9 +783,11 @@ function RunPanel({ run, sessions, onDismiss }: { run: StoryRun & { failures: Fa
                 <Elapsed since={run.startedAt} />
               </>
             )}
-            {run.phase === 'done' && `Done · ${checked} checked · ${usd(run.cost)}`}
+            {run.phase === 'done' && `Done · ${checked} checked${run.told ? ', the day told' : ''} · ${usd(run.cost)}`}
             {run.phase === 'failed' && (
-              <span className="text-danger">{failed ? `${checked} checked, ${failed} not` : `Stopped${checked ? ` · ${checked} checked` : ''}`}</span>
+              <span className="text-danger">
+                {failed ? `${checked} checked, ${failed} not` : dayFailed ? `${checked} checked, the day not told` : `Stopped${checked ? ` · ${checked} checked` : ''}`}
+              </span>
             )}
           </div>
         </div>

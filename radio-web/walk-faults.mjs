@@ -6,13 +6,14 @@
 // It serves the SAMPLE week (scripts/story_sample.py; three sessions with something new) with scripts/radio_web.py --fake,
 // where QUORUM_MODEL_FAKE_API points the real door (the key on file, the cap, the ledger, the retries, urllib) at a
 // scripted API of its own on 127.0.0.1. Each state starts from the same store and config, and is one check:
-//   (healthy)    the control: three sessions told by three calls, and no line over the tabs
+//   (healthy)    the control: three sessions told by three calls, the project's day by a fourth, and no line over the tabs
 //   (no-key)     no key file: nothing is sent, and each tab says to add one on Agent
 //   (refused)    the API answers 401: asked once, not once a session; said by every press, and on every tab until there is a new
 //                key, a reload and a day opened from Trend's week included
 //   (cap)        the month's cap is reached: refused before a request leaves, with the day it starts over
 //   (ledger)     the month's spend cut short on disk: no $0, so nothing leaves; said on every tab before any press, and kept
-//   (overloaded) 529 on the second of the three sessions: the other two are told, and the next Refresh asks for that one alone;
+//   (overloaded) 529 on the second of the three sessions: the other two are told, and the day from them; the next Refresh asks for
+//                that one alone, then for the day;
 //                a week told before stays as it was, in the store and on the page (so in the four below)
 //   (timeout)    the same with no answer in time
 //   (not-json)   the second's answer is not JSON      } paid once, not kept, and asked for again:
@@ -22,7 +23,12 @@
 //   (stopped)    the studio's own server stops while the second is told: the open page, the other tabs, its return, the next Refresh
 //   (terms)      the list of terms cut short on disk: the dialog says so, and the next add keeps it beside the new one
 //   (broken)     a kept story, an earlier day's and the told week cut short on disk: said on Story and on Trend until each is told
-//                again, and never written over
+//                again, and never written over; the day's telling cut short too
+//   (day-refused) three sessions told by their own Refresh, so the day told before says that a story changed since; then the project's
+//                Refresh has the day alone to ask for, and the API answers 401: asked once, said in a check's words, the telling
+//                before it byte for byte and still on the page; with a key that works it is told once, and then not again
+//   (day-cap)    the same with the month's cap reached: refused before the request leaves
+//   (day-busy)   the same with a busy API: the sessions are checked, the day is not told, and the panel says which
 // Each check prints its own OK or RED line with its reading. The verdict line is FAULTS GREEN or FAULTS RED and the exit
 // code says the same. A host that cannot walk: one line saying so, exit 0. No real store, no real key, no model.
 // A console error is one the page makes: an exception or a console.error. Chrome's own "Failed to load resource" line for
@@ -169,7 +175,7 @@ function shaped(s, name) {
 
 /**
  * Answers as `fault` says: every request (all), or only the second of the three sessions with Terms, Trend and the key check
- * (one). `asked` is what arrived, each named 6, 7, 8 (a session), term, week or key.
+ * (one). `asked` is what arrived, each named 6, 7, 8 (a session), day, term, week or key.
  */
 class Api {
   constructor() {
@@ -194,21 +200,27 @@ class Api {
     return new Promise((res) => (this.srv.listening ? this.srv.close(() => res()) : res()));
   }
 
+  /** The project's day, with one item resting on the first open line of what was sent. */
+  day(text) {
+    const ref = (/\[(S\d+\.open\.\d+)\]/.exec(text) || [])[1];
+    return { standing: 'SAMPLE: the day as it was told again.', waiting: [{ text: 'SAMPLE: the first thing left open', refs: [ref] }], next: [] };
+  }
+
   answer(q, r, body) {
     const text = body ? body.messages[0].content : '';
     const sid = Object.keys(NEWS).find((k) => text.includes(NEWS[k]));
-    const who = !body ? 'key' : /^Project: .*\nTerm: /.test(text) ? 'term' : /^Project: /.test(text) ? 'week' : sid || 'other';
+    const who = !body ? 'key' : /^The project's day: /.test(text) ? 'day' : /^Project: .*\nTerm: /.test(text) ? 'term' : /^Project: /.test(text) ? 'week' : sid || 'other';
     this.asked.push(who);
     const send = (code, o, h) => {
       r.writeHead(code, { 'content-type': 'application/json', ...h });
       r.end(JSON.stringify(o));
     };
-    const fault = this.all || !['6', '8', 'other'].includes(who) ? this.fault : null;
+    const fault = this.all || !['6', '8', 'other', 'day'].includes(who) ? this.fault : null;
     if (fault === 'hang') return void this.held.push(r);
     if (fault === 401) return send(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
     if (fault === 529) return send(529, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, { 'retry-after': '0' });
     if (!body) return send(200, { data: [{ id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' }], has_more: false });
-    const good = JSON.stringify(shaped(body.output_config.format.schema));
+    const good = JSON.stringify(who === 'day' ? this.day(text) : shaped(body.output_config.format.schema));
     const said = fault === 'not-json' ? 'SAMPLE: here is what you asked for.' : fault === 'shape' ? '{"answer": "SAMPLE"}' : fault === 'cut' ? good.slice(0, 40) : good;
     return send(200, {
       id: 'msg_SAMPLE', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: said }],
@@ -241,14 +253,14 @@ const CALLS = {
     words: /spend cannot be read \(at least \$39\.50\), so the \$40\.00 cap cannot be held; nothing was sent: have a Claude Code session repair \S+anthropic-spend\.json/,
     line: LINE.ledger, told: [], asks: [], paid: 0, spent: 39.5, cut: true,
   },
-  overloaded: { fault: 529, words: /Anthropic is overloaded \(529\): try again in a few minutes/, told: [6, 8], asks: ['6', '7', '7', '7', '8'], paid: 0, key: true },
-  timeout: { fault: 'hang', words: /Anthropic did not answer in 3 s: try again in a few minutes/, told: [6, 8], asks: ['6', '7', '8'], paid: 0, key: true },
-  'not-json': { fault: 'not-json', words: /answer was not in the form asked for \(not JSON\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8'], paid: 1 },
-  cut: { fault: 'cut', words: /answer was cut off at its limit \(\d+ tokens\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8'], paid: 1 },
-  shape: { fault: 'shape', words: /answer was not in the form asked for \(no \w+\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8'], paid: 1 },
+  overloaded: { fault: 529, words: /Anthropic is overloaded \(529\): try again in a few minutes/, told: [6, 8], asks: ['6', '7', '7', '7', '8', 'day'], paid: 0, key: true },
+  timeout: { fault: 'hang', words: /Anthropic did not answer in 3 s: try again in a few minutes/, told: [6, 8], asks: ['6', '7', '8', 'day'], paid: 0, key: true },
+  'not-json': { fault: 'not-json', words: /answer was not in the form asked for \(not JSON\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8', 'day'], paid: 1 },
+  cut: { fault: 'cut', words: /answer was cut off at its limit \(\d+ tokens\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8', 'day'], paid: 1 },
+  shape: { fault: 'shape', words: /answer was not in the form asked for \(no \w+\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8', 'day'], paid: 1 },
   offline: { offline: true, words: /could not reach Anthropic \(Connection refused\): check this Mac's network, then try again/, who: '3 sessions: ', told: [], asks: [], paid: 0, key: true },
 };
-const CHECKS = ['healthy', 'no-key', ...Object.keys(CALLS), 'stopped', 'terms', 'broken'];
+const CHECKS = ['healthy', 'no-key', ...Object.keys(CALLS), 'stopped', 'terms', 'broken', 'day-refused', 'day-cap', 'day-busy'];
 
 async function main() {
   if (typeof WebSocket === 'undefined') skip('node ' + process.version + ' has no WebSocket (22 or later drives Chrome)');
@@ -449,6 +461,9 @@ async function main() {
     const story = (n, day) => join(info.store, 'stories', day || info.day, sid(n) + '.json');
     const trend = join(info.store, 'trends', info.project + '.json');
     const terms = join(info.store, 'terms', info.project + '.json');
+    const theDay = info.telling.file;
+    const standing = (t) => JSON.parse(t).telling.standing;
+    const again = 'SAMPLE: the day as it was told again.';
     const spend = join(info.config, 'anthropic-spend.json');
     const spent = (usd) => writeFileSync(spend, JSON.stringify({ months: { [info.day.slice(0, 7)]: { usd, calls: had } } }));
     const paid = () => Object.values(JSON.parse(read(join(info.config, 'anthropic-spend.json')) || '{"months":{}}').months).reduce((n, m) => n + m.calls, 0);
@@ -516,9 +531,10 @@ async function main() {
     await check('healthy', async (h) => {
       await load('');
       await refresh();
-      h.ok(api.asked.join() === '6,7,8', 'three sessions had something new and three calls told them', 'the calls were ' + api.asked.join());
-      h.ok(paid() === had + 3, 'three rows in the ledger', 'the ledger has ' + (paid() - had) + ' new rows');
-      await h.says('Story', new RegExp('Done · ' + info.rows + ' checked'));
+      h.ok(api.asked.join() === '6,7,8,day', 'three sessions had something new and three calls told them, then one the day', 'the calls were ' + api.asked.join());
+      h.ok(paid() === had + 4, 'four rows in the ledger', 'the ledger has ' + (paid() - had) + ' new rows');
+      await h.says('Story', new RegExp('Done · ' + info.rows + ' checked, the day told'));
+      await h.says('its telling', new RegExp(again.replace(/\./g, '\\.') + ' WAITING ON YOU SAMPLE: the first thing left open SAMPLE \\S+', 'i'));
       await explain();
       await load('#/trend');
       await tell();
@@ -557,6 +573,8 @@ async function main() {
         api.fault = s.fault || null;
         api.all = !!s.all;
         const kept = Object.fromEntries([6, 7, 8].map((n) => [n, read(story(n))]));
+        const toldDay = read(theDay);
+        const day = s.told.length ? 1 : 0; // the day is told from what the check did tell
         const untold = [6, 7, 8].filter((n) => !s.told.includes(n));
 
         await load('');
@@ -569,8 +587,11 @@ async function main() {
         h.ok(untold.every((n) => read(story(n)) === kept[n]), 'what it did not tell (' + untold.join(', ') + ') is byte for byte as it was', 'A STORY THAT WAS NOT TOLD CHANGED');
         h.ok(s.told.every((n) => read(story(n)) !== kept[n]), s.told.length ? 'the others (' + s.told.join(', ') + ') are told' : 'none was told', 'A SESSION AFTER IT WAS NOT TOLD');
         h.ok(api.asked.join() === s.asks.join(), 'the API was asked ' + (api.asked.length || 'nothing') + (api.asked.length ? ' (' + api.asked.join(' ') + ')' : ''), 'the API was asked ' + api.asked.join());
+        if (day) h.ok(standing(read(theDay)) === again && (await text()).includes(again), 'the day is told from them', 'THE DAY WAS NOT TOLD FROM THEM');
+        else h.ok(read(theDay) === toldDay && (await text()).includes(standing(toldDay)), 'the day told before is byte for byte as it was, and on the page', 'THE DAY TOLD BEFORE CHANGED');
+        const rows = s.told.length + s.paid + day;
         if (s.cut) h.ok(read(spend) === ledger, 'the ledger is byte for byte as it was cut', 'THE LEDGER WAS WRITTEN OVER');
-        else h.ok(paid() === had + s.told.length + s.paid, 'the ledger has ' + (s.told.length + s.paid || 'no') + ' new rows for as many answers', 'THE LEDGER HAS ' + (paid() - had) + ' new rows for ' + (s.told.length + s.paid) + ' answers');
+        else h.ok(paid() === had + rows, 'the ledger has ' + (rows || 'no') + ' new rows for as many answers', 'THE LEDGER HAS ' + (paid() - had) + ' new rows for ' + rows + ' answers');
 
         let before = s.cut ? 0 : paid();
         const listed = read(terms);
@@ -627,7 +648,8 @@ async function main() {
         before = paid();
         await load('');
         await refresh();
-        h.ok(api.asked.join() === untold.join() && paid() === before + untold.length, 'the next Refresh told ' + untold.join(', ') + ' and paid for nothing else', 'THE NEXT REFRESH ASKED FOR ' + (api.asked.join() || 'nothing') + ', not ' + untold.join());
+        h.ok(api.asked.join() === [...untold, 'day'].join() && paid() === before + untold.length + 1 && standing(read(theDay)) === again,
+          'the next Refresh told ' + untold.join(', ') + ' and the day, and paid for nothing else', 'THE NEXT REFRESH ASKED FOR ' + (api.asked.join() || 'nothing') + ', not ' + untold.join() + ',day');
         h.ok(!ANY_LINE.test(await text()), s.line ? 'and the line is gone' : 'no line over the tabs', 'THE LINE IS STILL THERE');
       });
 
@@ -664,7 +686,7 @@ async function main() {
       await load('');
       api.asked.length = 0;
       await refresh();
-      h.ok(api.asked.join() === '7,8' && paid() === before + 2, 'the next Refresh told 7 and 8, not 6 again', 'THE NEXT REFRESH ASKED FOR ' + api.asked.join());
+      h.ok(api.asked.join() === '7,8,day' && paid() === before + 3, 'the next Refresh told 7 and 8, not 6 again, and the day', 'THE NEXT REFRESH ASKED FOR ' + api.asked.join());
       h.quiet();
     });
 
@@ -704,8 +726,11 @@ async function main() {
       const five = half(story(5));
       const eleven = half(story(11, info.earlier));
       const week = half(trend);
+      const day = half(theDay);
       const told = paid();
       await load('');
+      await h.says('Story', /Today’s telling cannot be read: its file is broken\. Refresh tells it again \(one call\); the broken file is kept beside it: \S+sampleapp\.json/);
+      h.ok((await text()).includes(standing(read(info.telling.earlier))), "yesterday's telling stands in for it");
       await h.says('its row', /Its kept story cannot be read/);
       await evalPage(() => [...document.querySelectorAll('button[aria-expanded]')].find((b) => /cannot be read/.test(b.innerText))?.click());
       await sleep(200);
@@ -728,9 +753,57 @@ async function main() {
       await refresh();
       h.ok(read(story(5) + '.unreadable') === five && JSON.parse(read(story(5))).story.big_picture.startsWith('SAMPLE'), 'the session is told again and its broken file kept beside it', 'THE BROKEN STORY WAS WRITTEN OVER');
       h.ok(read(story(11, info.earlier)) === eleven, 'the earlier one is left as it is');
-      h.ok(paid() === told + 5, 'five calls, five rows', 'the ledger has ' + (paid() - told) + ' new rows');
+      h.ok(read(theDay + '.unreadable') === day && standing(read(theDay)) === again && !/telling cannot be read/.test(await text()), 'the day is told again and its broken file kept beside it', 'THE BROKEN TELLING WAS WRITTEN OVER');
+      h.ok(paid() === told + 6, 'six calls, six rows', 'the ledger has ' + (paid() - told) + ' new rows');
       h.quiet();
     });
+
+    // The day alone: every session's news is told by its own Refresh, so what the project's Refresh has left to ask for is its telling.
+    const DAY = {
+      'day-refused': { ...CALLS.refused, asks: ['day'], panel: 'Stopped · ' + info.rows + ' checked ' },
+      'day-cap': { ...CALLS.cap, asks: [], panel: 'Stopped · ' + info.rows + ' checked this month.s ' },
+      'day-busy': { ...CALLS.overloaded, all: true, asks: ['day', 'day', 'day'], panel: info.rows + ' checked, the day not told the day: ' },
+    };
+    for (const [name, s] of Object.entries(DAY))
+      await check(name, async (h) => {
+        const kept = read(theDay);
+        for (const n of [6, 7, 8]) {
+          await load('');
+          await evalPage((id) => document.querySelector('[data-session="' + id + '"] button[aria-expanded]').click(), sid(n));
+          await press(/^Refresh$/, '[data-session="' + sid(n) + '"]');
+          await waitFor(() => !!document.querySelector('[aria-label="Dismiss"]'), null, 'the check of session ' + n + ' to end');
+        }
+        h.ok(api.asked.join() === '6,7,8' && read(theDay) === kept, "three sessions' own Refresh asked for each and not for the day", 'THEIR OWN REFRESH ASKED FOR ' + api.asked.join());
+        await load('');
+        await h.says('the telling', /a story changed since/i);
+        api.fault = s.fault || null;
+        api.all = !!s.all;
+        if (s.spent) spent(s.spent);
+        api.asked.length = 0;
+        let before = paid();
+        await refresh();
+        await h.says('Story', new RegExp(s.panel + s.words.source, 'i'));
+        await h.says('it', KEPT);
+        await shot(name);
+        h.ok(api.asked.join() === s.asks.join(), s.asks.length ? 'the API was asked for the day alone (' + s.asks.length + ')' : 'nothing was sent', 'THE API WAS ASKED ' + (api.asked.join() || 'nothing'));
+        h.ok(read(theDay) === kept && (await text()).includes(standing(kept)) && paid() === before, 'the day told before is byte for byte as it was and on the page, and nothing was paid', 'THE DAY TOLD BEFORE CHANGED, OR SOMETHING WAS PAID');
+        await load('');
+        if (s.line) await h.says('Story reloaded', s.line);
+
+        api.fault = null;
+        if (s.spent) spent(0.01);
+        api.asked.length = 0;
+        before = paid();
+        await refresh();
+        h.ok(api.asked.join() === 'day' && paid() === before + 1 && standing(read(theDay)) === again, 'the next Refresh told the day and paid for nothing else', 'THE NEXT REFRESH ASKED FOR ' + (api.asked.join() || 'nothing'));
+        const shown = await text();
+        h.ok(shown.includes(again) && !/a story changed since/i.test(shown) && !ANY_LINE.test(shown), 'it is on the page, as told now, with no line over the tabs', 'THE PAGE DOES NOT SHOW THE NEW TELLING AS TOLD');
+        api.asked.length = 0;
+        await load('');
+        await refresh();
+        h.ok(api.asked.length === 0 && paid() === before + 1, 'and one more Refresh asks for nothing', 'ONE MORE REFRESH ASKED FOR ' + api.asked.join());
+        h.quiet();
+      });
 
     const reds = CHECKS.filter((c) => results[c] !== true).map((c) => '(' + c + ')' + (results[c] === undefined ? ' has no reading' : ''));
     say(reds.length ? 'FAULTS RED (' + reds.length + '): ' + reds.join(', ') : 'FAULTS GREEN: ' + CHECKS.length + ' checks (' + CHECKS.join(' ') + ')');
