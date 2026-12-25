@@ -33,6 +33,7 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA_VERSION = "4"  # 3: no links inside code · 4: a link keeps its folder hint
+TABLES = ("docs", "fts", "links", "mentions", "repos")
 ALLOWLIST = "06_Metadata/quorum-repos.txt"
 M_PATH = re.compile(r"(?:~|/Users/[^/\s`]+)/((?:nonvis|projects)/[A-Za-z0-9._-]+)"
                     r"((?:/[A-Za-z0-9._@+-]+)*)")
@@ -244,6 +245,34 @@ def fts_query(terms):
     return " OR ".join('"%s"*' % t for t in terms)
 
 
+def make_tables(db, version, tables, ddl):
+    """What opening an index does. An index another version of the code built, or one that
+    lacks a table, is emptied and made again for refresh() to fill; a current one costs two
+    reads and no write lock. The change is one transaction, and the look is taken again in
+    it: of two processes opening at once, the second must not drop what the first refilled."""
+    needs = {"meta"} | set(re.findall(r"IF NOT EXISTS (\w+)", ddl))
+
+    def current():
+        if not needs <= {r[0] for r in db.execute("SELECT name FROM sqlite_master")}:
+            return False
+        r = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+        return r is not None and r[0] == version
+
+    if current():
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if current():
+            return
+        for t in tables:
+            db.execute("DROP TABLE IF EXISTS %s" % t)
+        for statement in ddl.split(";"):  # not executescript(): it commits first
+            db.execute(statement)
+        db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+        db.execute("DELETE FROM meta")  # a repo's indexed head goes with its rows
+        db.execute("INSERT INTO meta VALUES('schema', ?)", (version,))
+
+
 class Index:
     def __init__(self, db_path, vault, memory=None):
         self.vault = Path(vault)
@@ -257,13 +286,7 @@ class Index:
         self.db.close()
 
     def _schema(self):
-        c = self.db
-        c.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
-        row = c.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
-        if row is None or row[0] != SCHEMA_VERSION:
-            for t in ("docs", "fts", "links", "mentions", "repos"):
-                c.execute("DROP TABLE IF EXISTS %s" % t)
-        c.executescript("""
+        make_tables(self.db, SCHEMA_VERSION, TABLES, """
             CREATE TABLE IF NOT EXISTS docs(
                 id INTEGER PRIMARY KEY, path TEXT UNIQUE, source TEXT, stem TEXT,
                 title TEXT, summary TEXT, tags TEXT, type TEXT, updated TEXT,
@@ -280,8 +303,6 @@ class Index:
             CREATE TABLE IF NOT EXISTS repos(root TEXT PRIMARY KEY, status TEXT,
                 canonical TEXT, remote TEXT);
         """)
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (SCHEMA_VERSION,))
-        c.commit()
 
     def _walk(self):
         roots = [("vault", self.vault)]
@@ -319,7 +340,7 @@ class Index:
         with c:  # commits; an error rolls the half-done change back
             if rebuild:
                 c.execute("BEGIN IMMEDIATE")
-                for t in ("docs", "fts", "links", "mentions", "repos"):
+                for t in TABLES:
                     c.execute("DELETE FROM %s" % t)
             stale, gone, total = self._scan()
             if (stale or gone) and not rebuild:

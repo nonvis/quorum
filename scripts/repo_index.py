@@ -37,7 +37,7 @@ from pathlib import Path
 
 import repo_deps
 from repo_deps import is_test_path  # noqa: F401  (re-exported)
-from vault_index import LOCK_WAIT, fts_query, query_terms
+from vault_index import LOCK_WAIT, fts_query, make_tables, query_terms
 
 SCHEMA_VERSION = "4"
 # What the rows contain depends on the extraction code, not only the schema: a lexer or
@@ -387,14 +387,7 @@ class RepoIndex:
         self.db.close()
 
     def _schema(self):
-        c = self.db
-        c.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
-        row = c.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
-        if row is None or row[0] != "%s:%s" % (SCHEMA_VERSION, INDEXER_KEY):
-            for t in TABLES:
-                c.execute("DROP TABLE IF EXISTS %s" % t)
-            c.execute("DELETE FROM meta")
-        c.executescript("""
+        make_tables(self.db, "%s:%s" % (SCHEMA_VERSION, INDEXER_KEY), TABLES, """
             CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT UNIQUE,
                 blob TEXT, kind TEXT);
             CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(path, title, body,
@@ -413,9 +406,6 @@ class RepoIndex:
             CREATE VIRTUAL TABLE IF NOT EXISTS commits_fts USING fts5(sha UNINDEXED, subject,
                 body, tokenize='unicode61 remove_diacritics 2');
         """)
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)",
-                  ("%s:%s" % (SCHEMA_VERSION, INDEXER_KEY),))
-        c.commit()
 
     def _meta(self, key):
         r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

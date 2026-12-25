@@ -25,6 +25,19 @@ def note(path, body, **front):
 
 
 
+class Stepped(sqlite3.Connection):
+    """Calls before() ahead of each statement: where a test puts another process."""
+    before = staticmethod(lambda: None)
+
+    def execute(self, *args):
+        self.before()
+        return super().execute(*args)
+
+    def executescript(self, *args):
+        self.before()
+        return super().executescript(*args)
+
+
 class LinkTargetsCase(unittest.TestCase):
     def test_links_inside_code_are_not_links(self):
         body = ("See [[Real]].\n```sh\nif [[ ! -f \"$X\" ]]; then\n```\n"
@@ -266,7 +279,8 @@ class IndexCase(unittest.TestCase):
                 "SELECT path, source, stem, title, summary, mtime, size FROM docs",
                 "SELECT path, f.title, f.body FROM fts f LEFT JOIN docs d ON d.id = f.rowid",
                 "SELECT path, target, hint FROM links LEFT JOIN docs d ON d.id = src",
-                "SELECT path, kind, root, value FROM mentions LEFT JOIN docs d ON d.id = src")]
+                "SELECT path, kind, root, value FROM mentions LEFT JOIN docs d ON d.id = src",
+                "SELECT * FROM repos")]
         fresh = vi.Index(Path(self.tmp.name) / "fresh.db", self.vault, self.mem)
         self.addCleanup(fresh.close)
         fresh.refresh()
@@ -330,6 +344,59 @@ class IndexCase(unittest.TestCase):
             self.idx.refresh()
         writer.rollback()
         self.assertEqual(self.idx.refresh()["changed"], 1)
+        self.assert_index_is_whole()
+
+    # -- two opens at once -------------------------------------------------------
+    def open_beside(self, step):
+        """An index another version built is opened by two processes. The other one opens
+        and refreshes it just before the first one's statement number `step`, or once the
+        first is done if it is locked out there. -> how many statements the first ran."""
+        first, other, ran, waits = self.other(), self.other(), [], [True]
+        with self.idx.db as db:
+            db.execute("UPDATE meta SET value = 'another' WHERE key = 'schema'")
+        first.db.close()
+        first.db = sqlite3.connect(str(self.db), factory=Stepped)
+        other.db.execute("PRAGMA busy_timeout = 0")
+
+        def open_other():
+            other._schema()
+            other.refresh()
+            waits.clear()
+
+        def before():
+            ran.append(1)
+            if len(ran) == step + 1:
+                try:
+                    open_other()
+                except sqlite3.OperationalError as e:
+                    self.assertEqual(str(e), "database is locked")
+        first.db.before = before
+        first._schema()
+        if waits:
+            open_other()
+        return len(ran)
+
+    def test_two_opens_of_another_versions_index_leave_it_whole(self):
+        """One went on dropping tables the other had refilled: docs full and fts empty,
+        which no later refresh sees as something to do."""
+        note(self.vault / "Ref.md", "ran ~/nonvis/SAMPLE-gone/run.py")  # a mention, a repo
+        self.idx.refresh()
+        for step in range(self.open_beside(-1)):
+            with self.subTest(step=step):
+                self.open_beside(step)
+                self.assert_index_is_whole()
+
+    def test_opening_a_current_index_waits_for_no_writer(self):
+        self.addCleanup(setattr, vi, "LOCK_WAIT", vi.LOCK_WAIT)
+        vi.LOCK_WAIT = 0
+        self.other().db.execute("BEGIN IMMEDIATE")
+        reader = self.other()
+        self.assertEqual(reader.refresh()["changed"], 0)
+        self.assertTrue(reader.search("Hermes"))
+
+    def test_an_index_that_lost_a_table_is_built_again(self):
+        self.idx.db.execute("DROP TABLE links")
+        self.other().refresh()
         self.assert_index_is_whole()
 
 
