@@ -706,6 +706,34 @@ class ReplCase(Base):
         self.assertEqual((len(got["lines"]), got["text"], got["prompt"]), (1, True, None))
         self.assertLessEqual(len(got["lines"][0]), len("[10:09] AGENT REPORT: ") + story.AGENT_CHARS)
 
+    def test_a_subagent_s_message_taken_mid_turn_is_a_report_and_never_his_words(self):
+        """The other way a report lands while Claude works: a message whose origin is a peer, in a frame of the program's own."""
+        t, _o = self.scripted()
+        report = "SAMPLE-HANDBACK the gate holds. " + "x" * 3000
+        frame = '<agent-message from="SAMPLE">\n[Subagent hand-back] SAMPLE-FRAME The report follows:\n  %s\n</agent-message>' % report
+        t.enqueue(frame, ts(1, 3))
+        t.absorb(frame, ts(1, 3), ts(1, 4), isMeta=True, origin="peer")
+        t.path.write_text(t.path.read_text().replace('"origin": {"kind": "peer"}', json.dumps(
+            {"origin": {"kind": "peer", "from": "SAMPLE", "handback": True, "handbackReportText": report}})[1:-1]))
+        got = self.items(t)[-1]
+        self.assertEqual((len(got["lines"]), got["text"], got["prompt"]), (1, True, None))
+        self.assertTrue(got["lines"][0].startswith("[10:03] AGENT REPORT: SAMPLE-HANDBACK the gate holds. xxx"), got["lines"][0][:90])
+        self.assertLessEqual(len(got["lines"][0]), len("[10:03] AGENT REPORT: ") + story.AGENT_CHARS)
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate holds", "by": "you", "quote": "the gate holds"}]}))
+        [d] = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        self.assertIsNone(d["quote"])
+
+    def test_a_subagent_s_message_with_no_report_beside_it_is_read_from_its_own_text(self):
+        t, _o = self.scripted()
+        t.absorb('<agent-message from="SAMPLE">SAMPLE-HALFWAY: one of two</agent-message>', ts(1, 3), ts(1, 4), isMeta=True, origin="peer")
+        self.assertEqual(self.items(t)[-1]["lines"], ["[10:03] AGENT REPORT: SAMPLE-HALFWAY: one of two"])
+
+    def test_another_session_s_message_taken_mid_turn_is_not_sent(self):
+        t, _o = self.scripted()                                            # no subagent's report: the owner is not told of these
+        t.absorb('<cross-session-message from="SAMPLE">SAMPLE-CROSS</cross-session-message>', ts(1, 3), ts(1, 4), isMeta=True, origin="peer")
+        self.assertEqual((self.items(t)[-1]["lines"], self.items(t)[-1]["prompt"]), ([], None))
+
     def test_a_notice_with_no_report_in_it_writes_no_line(self):
         t, _o = self.scripted()
         n = len(self.items(t))

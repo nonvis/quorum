@@ -527,6 +527,21 @@ def task_report(r):
     return None if t.startswith("This agent's report was delivered to you as a message") else t or None
 
 
+def peer_message(r):
+    """A subagent's report that lands while Claude works as a message (the same attachment, its origin a peer), without the
+    frame the program puts round it. None for a message of another session: that is no subagent's report."""
+    a = r.get("attachment")
+    o = a.get("origin") if r.get("type") == "attachment" and isinstance(a, dict) and a.get("type") == "queued_command" else None
+    if not isinstance(o, dict) or o.get("kind") != "peer":
+        return None
+    t = _result_text({"content": a.get("prompt")}).strip()
+    if not t.startswith("<agent-message"):
+        return None
+    own = o.get("handbackReportText")
+    t = own if isinstance(own, str) and own.strip() else re.sub(r"^<agent-message[^>]*>|</agent-message>$", "", t)
+    return SYSREM.sub("", t).strip() or None
+
+
 def _result_text(b):
     c = b.get("content")
     if isinstance(c, str):
@@ -772,7 +787,7 @@ def read_span(path, offset, size, tools, vault, home):
                 it["prompt"] = p
                 it["text"] = True
                 it["lines"].append("[%s] SANG (while Claude was working): %s" % (_kst_hm(ts), _clip(p, PROMPT_CHARS)))
-            rep = task_report(r)
+            rep = task_report(r) or peer_message(r)
             if rep:
                 it["text"] = True
                 it["lines"].append("[%s] AGENT REPORT: %s" % (_kst_hm(ts), _clip(rep, AGENT_CHARS)))
