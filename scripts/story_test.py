@@ -63,6 +63,23 @@ class Transcript:
         return self.add({"type": "user", "timestamp": at, "origin": {"kind": "human"}, "promptSource": "typed",
                          "message": {"role": "user", "content": text}})
 
+    def enqueue(self, text, at):
+        """A message that arrives while Claude works: the queue takes it (his typing and a system notice alike)."""
+        return self.add({"type": "queue-operation", "operation": "enqueue", "timestamp": at, "content": text})
+
+    def absorb(self, text, typed, at, origin="human", mode="prompt", **extra):
+        """The queue hands it to the turn at `at`; the record that carries it is stamped when it was typed."""
+        self.add({"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn", "timestamp": at,
+                  "content": text, "commandUuid": "cmd-%04d" % self.n, "deliveryId": "dlv-%04d" % self.n})
+        a = {"type": "queued_command", "prompt": text, "commandMode": mode, "source_uuid": "cmd-%04d" % (self.n - 1),
+             "delivery_id": "dlv-%04d" % (self.n - 1), "timestamp": typed}
+        if origin:
+            a["origin"] = {"kind": origin}
+        if origin == "human":
+            a["humanTurn"] = True
+        a.update(extra)
+        return self.add({"type": "attachment", "timestamp": typed, "attachment": a})
+
     def say(self, text, at):
         return self.add({"type": "assistant", "timestamp": at,
                          "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
@@ -306,6 +323,124 @@ class SpanCase(Base):
         self.assertIn(("note", "Updated: 13 - Briefing (rolling)", "01_Projects/SampleApp/13 - Briefing (rolling).md"), got)
         self.assertEqual(len(got), 5, got)
         self.assertEqual(set(out[0]), {"kind", "text", "ref", "at", "new"})
+
+
+class MidTurnCase(Base):
+    """What he types while Claude works is queued: an `enqueue`, then, when the running turn takes it, a `remove` and
+    the `attachment` that carries it (stamped when he typed it, so out of order in the file). When the turn ends first,
+    it is a `dequeue` and an ordinary `user` record instead."""
+    MID = "SAMPLE-MID: name the gate 'North' instead"
+
+    def items(self, t):
+        return story.read_span(t.path, 0, t.path.stat().st_size, {}, os.path.realpath(self.fx.vault), str(self.fx.home))
+
+    def prompts(self, t):
+        return [(it["ts"], it["prompt"]) for it in self.items(t) if it["prompt"]]
+
+    def working(self):
+        """A turn at work: his prompt, a reply, a tool still running."""
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        t.say("Building it.", ts(1, 1))
+        return t, t.tool("Bash", {"command": "sleep 60"}, ts(1, 2))
+
+    def test_a_prompt_typed_while_claude_works_is_his_once_when_he_typed_it(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.result(tid, "done", ts(1, 7))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7, 1))
+        t.say("North it is.", ts(1, 8))
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate"), (ts(1, 4), self.MID)])
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertEqual([x for x in lines if "SAMPLE-" in x],
+                         ["[10:00] SANG: SAMPLE-FIRST: build the gate", "[10:04] SANG (while Claude was working): " + self.MID])
+
+    def test_his_words_from_it_are_his_quote_at_the_time_he_typed_them(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.result(tid, "done", ts(1, 7))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7, 1))
+        t.say("North it is.", ts(1, 8))
+        rec = Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate is called North", "by": "you", "quote": "name the gate 'North' instead"}]})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(rec.prompts[0].count(self.MID), 1)
+        [d] = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        self.assertEqual((d["by"], d["quote"], d["at"]), ("you", "name the gate 'North' instead", ts(1, 4)))
+
+    def test_a_part_that_holds_only_that_is_told(self):
+        t, _tid = self.working()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        t.enqueue(self.MID, ts(1, 4))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7))
+        rec = Recording({"big_picture": "bp two"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(len(rec.prompts), 1)
+        self.assertIn("SANG (while Claude was working): " + self.MID, rec.prompts[0])
+        self.fx.refresh("sampleapp", never)                               # read once, never again
+
+    def test_what_he_pasted_mid_turn_is_his_and_a_long_one_is_cut_like_any_prompt(self):
+        t, _tid = self.working()
+        pasted = "<pasted_content>SAMPLE-PASTE " + "x" * 3000 + "</pasted_content>"
+        t.absorb(pasted, ts(1, 4), ts(1, 7))
+        t.absorb([{"type": "text", "text": "SAMPLE-PICTURE: like this"}, {"type": "image", "source": {}}], ts(1, 5), ts(1, 7))
+        self.assertEqual(self.prompts(t)[1:], [(ts(1, 4), pasted), (ts(1, 5), "SAMPLE-PICTURE: like this")])
+        [line] = [x for it in self.items(t) for x in it["lines"] if "SAMPLE-PASTE" in x]
+        self.assertLessEqual(len(line), len("[10:04] SANG (while Claude was working): ") + story.PROMPT_CHARS)
+
+    def test_one_taken_after_midnight_is_told_once_in_the_new_day(self):
+        t, _tid = self.working()
+        rec = Recording({"big_picture": "SAMPLE day one"}, {"big_picture": "SAMPLE day two"})
+        self.fx.refresh("sampleapp", rec)
+        t.enqueue(self.MID, ts(14, 59, 50))
+        t.absorb(self.MID, ts(14, 59, 50), "2026-10-17T15:00:05.000Z")
+        t.say("North it is.", "2026-10-17T15:00:09.000Z")
+        now2 = datetime(2026, 10, 17, 23, 0, tzinfo=timezone.utc)         # 08:00 KST on 10-18
+        os.utime(t.path, ((now2 - timedelta(minutes=2)).timestamp(),) * 2)
+        r = self.fx.refresh("sampleapp", rec, now=now2)
+        self.assertEqual((r["errors"], r["sessions"][0]["closed"], len(rec.prompts)), ([], None, 2))
+        self.assertIn("[23:59] SANG (while Claude was working): " + self.MID, rec.prompts[1])
+
+    def test_one_the_turn_ended_before_is_an_ordinary_prompt_counted_once(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.result(tid, "done", ts(1, 5))
+        t.add({"type": "queue-operation", "operation": "dequeue", "timestamp": ts(1, 6)})
+        t.add({"type": "user", "timestamp": ts(1, 6), "origin": {"kind": "human"}, "promptSource": "queued",
+               "message": {"role": "user", "content": self.MID}})
+        self.assertEqual(self.prompts(t)[1:], [(ts(1, 6), self.MID)])
+        self.assertIn("[10:06] SANG: " + self.MID, [x for it in self.items(t) for x in it["lines"]])
+
+    def test_one_claude_never_got_is_not_a_prompt(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))                                     # nothing takes it: withdrawn, or the session ended
+        t.result(tid, "done", ts(1, 5))
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        self.assertNotIn("SAMPLE-MID", "\n".join(x for it in self.items(t) for x in it["lines"]))
+
+    def test_a_system_notice_taken_mid_turn_is_never_his_prompt(self):
+        t, _tid = self.working()
+        n = "<task-notification>SAMPLE-NOTICE</task-notification>"
+        t.enqueue(n, ts(1, 3))
+        t.absorb(n, ts(1, 3), ts(1, 4), origin="task-notification", mode="task-notification")
+        t.absorb("SAMPLE-NOTICE from a peer", ts(1, 3), ts(1, 4), origin="peer", isMeta=True)
+        t.absorb("SAMPLE-NOTICE from nobody named", ts(1, 3), ts(1, 4), origin=None)
+        t.absorb("SAMPLE-NOTICE marked meta", ts(1, 3), ts(1, 4), isMeta=True)
+        t.absorb("SAMPLE-NOTICE of another mode", ts(1, 3), ts(1, 4), mode="task-notification")
+        t.absorb("<system-reminder>SAMPLE-NOTICE</system-reminder>", ts(1, 3), ts(1, 4))
+        t.absorb(n, ts(1, 3), ts(1, 4))                                   # command output's shape, whoever sent it
+        t.add({"type": "attachment", "timestamp": ts(1, 4), "attachment": {"type": "date", "prompt": "SAMPLE-NOTICE"}})
+        t.add({"type": "attachment", "timestamp": ts(1, 4), "attachment": "SAMPLE-NOTICE"})
+        t.add({"type": "attachment", "timestamp": ts(1, 4)})
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        self.assertNotIn("SAMPLE-NOTICE", "\n".join(x for it in self.items(t) for x in it["lines"]))
+
+    def test_the_scan_of_the_day_reads_as_it_did(self):
+        t, _tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7))
+        [s] = self.fx.sessions("sampleapp")
+        self.assertEqual((s["prompt"], s["started"], s["last"]), ("SAMPLE-FIRST: build the gate", ts(1), ts(1, 4)))
 
 
 class CheckCase(Base):

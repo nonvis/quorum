@@ -475,6 +475,19 @@ def prompt_text(r):
     return t
 
 
+def queued_prompt(r):
+    """Sang's own prompt typed while Claude was working, in the record that hands it to the running turn: an `attachment`
+    of type queued_command, stamped when he typed it, whose origin says a human did (a task notice or a subagent's
+    message comes the same way with another origin); cleaned as any prompt is. Its `queue-operation` records are not
+    read: one the turn ended before is an ordinary `user` record, one Claude never got has nothing after it."""
+    a = r.get("attachment")
+    if r.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command":
+        return None
+    if a.get("commandMode") != "prompt" or (a.get("origin") or {}).get("kind") != "human" or a.get("isMeta"):
+        return None
+    return prompt_text({"type": "user", "isMeta": r.get("isMeta"), "message": {"content": a.get("prompt")}})
+
+
 def peer_report(r):
     """A subagent's hand-back, delivered as a message from another session (this setup's Agent result)."""
     if r.get("type") != "user" or (r.get("origin") or {}).get("kind") != "peer":
@@ -683,6 +696,12 @@ def read_span(path, offset, size, tools, vault, home):
                 it["lines"].append("RESULT: %s" % _clip(text, RESULT_CHARS))
                 if info:
                     it["outputs"] += _outputs_from_result(info, text, bool(b.get("is_error")), ts)
+        elif t == "attachment":
+            p = queued_prompt(r)
+            if p:
+                it["prompt"] = p
+                it["text"] = True
+                it["lines"].append("[%s] SANG (while Claude was working): %s" % (_kst_hm(ts), _clip(p, PROMPT_CHARS)))
         elif t == "assistant":
             for b in (r.get("message") or {}).get("content") or []:
                 if not isinstance(b, dict):
