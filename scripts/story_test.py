@@ -964,6 +964,55 @@ class BrokenCase(Base):
         self.assertEqual(self.fx.refresh("sampleapp", rec)["errors"], [])
         self.assertIn("SAMPLE-NEW-PART", rec.prompts[0])
 
+    def three(self):
+        """Three of today's sessions with something new; answers what each request gets, and counts them."""
+        ids = ["5e55100%d-aaaa-bbbb-cccc-000000000001" % n for n in (1, 2, 3)]
+        for n, sid in enumerate(ids):
+            self.fx.session(self.fx.repo, sid).prompt("SAMPLE-PART-%d" % n, ts(1 + n))
+        asked = []
+
+        def answers(status):
+            def t(method, url, headers, body, timeout):
+                asked.append(url)
+                return status, {"retry-after": "0"}, b"{}"
+            return t
+        return answers, asked
+
+    def test_a_refresh_stops_at_the_first_refused_key(self):
+        # It asked once for every session with something new, and was refused every time.
+        answers, asked = self.three()
+        r = self.fx.refresh("sampleapp", answers(401))
+        self.assertEqual((len(asked), r["errors"], r["sessions"]), (1, ["the key was refused (401): paste a new one on the Agent tab"], []))
+        model_api.remove_key()
+        r = self.fx.refresh("sampleapp", never)
+        self.assertEqual((len(r["errors"]), r["errors"][0].startswith("no key on file")), (1, True))
+        model_api.save_key(KEY)
+        rec = Recording({"big_picture": "SAMPLE told"})
+        self.assertEqual((self.fx.refresh("sampleapp", rec)["errors"], len(rec.prompts)), ([], 3))       # and all three are still to tell
+
+    def test_a_refresh_stops_at_the_cap_and_goes_on_past_a_busy_api(self):
+        answers, asked = self.three()
+        spend = self.fx.config / "anthropic-spend.json"
+        spend.write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))
+        r = self.fx.refresh("sampleapp", never)
+        self.assertEqual((len(r["errors"]), r["errors"][0].startswith("this month's cap is $40.00")), (1, True))
+        spend.unlink()
+        self.assertEqual(len(self.fx.refresh("sampleapp", answers(400))["errors"]), 3)                   # one session's fault: the others are asked
+        self.assertEqual(len(asked), 3)
+
+    def test_a_refused_key_met_on_yesterdays_part_stops_the_refresh_too(self):
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        t.prompt("SAMPLE-EVENING", ts(13))
+        os.utime(t.path, ((NOW + timedelta(hours=8)).timestamp(),) * 2)
+        later = NOW + timedelta(days=1)
+        self.fx.session(self.fx.repo, "5e551002-aaaa-bbbb-cccc-000000000001").add(
+            {"type": "user", "timestamp": "2026-10-18T01:00:00.000Z", "origin": {"kind": "human"}, "promptSource": "typed",
+             "message": {"role": "user", "content": "SAMPLE-TODAY"}}, mtime=later - timedelta(minutes=2))
+        asked = []
+        r = self.fx.refresh("sampleapp", lambda *a: (asked.append(a[1]), (401, {}, b"{}"))[1], now=later)
+        self.assertEqual((len(asked), r["errors"], r["sessions"]), (1, ["the key was refused (401): paste a new one on the Agent tab"], []))
+
     def test_a_story_that_cannot_be_read_says_so_and_is_kept_when_it_is_told_again(self):
         t = self.fx.a_day()
         self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))

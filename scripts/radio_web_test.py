@@ -531,7 +531,7 @@ class WebCase(unittest.TestCase):
         try:
             self.fx.transcript.prompt("SAMPLE: one thing more", story_test.ts(1, 30))
             job, ev = self.refresh({"project": "sampleapp"})
-            self.assertEqual([e["message"] for e in ev if e["event"] == "error"], ["session 5e551000: " + words])
+            self.assertEqual([e["message"] for e in ev if e["event"] == "error"], [words])
             self.assertEqual(ev[-1], {"event": "exit", "code": 1})
             h = self.j("GET", "/api/health")[1]
             self.assertFalse(h["fake"])                     # the page as the real door makes it

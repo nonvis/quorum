@@ -54,7 +54,11 @@ class ModelError(Exception):
     """A call that did not give a usable reply: HTTP, refusal, max_tokens, no key."""
 
 
-class CapReached(ModelError):
+class CallsStopped(ModelError):
+    """No other call would do better until the owner acts: no key, a refused key, the cap. A refresh stops at it."""
+
+
+class CapReached(CallsStopped):
     """The month's cap would be passed, or what was spent of it cannot be read: refused before the request left."""
 
 
@@ -539,7 +543,7 @@ def list_models(key=None, transport=None):
         if status in (401, 403):
             if on_file:
                 _stop("key")
-            raise ModelError(REFUSED % status)
+            raise CallsStopped(REFUSED % status)
         if status != 200:
             raise ModelError(_scrub("the key was not checked: " + _failed(status, data), k))
         try:
@@ -599,7 +603,7 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
     if not fake:
         key = _key()
         if not key:
-            raise ModelError("no key on file: paste one on the Agent tab (%s)" % (config_dir() / KEY_FILE))
+            raise CallsStopped("no key on file: paste one on the Agent tab (%s)" % (config_dir() / KEY_FILE))
         headers["x-api-key"] = key
         worst = worst_case(model, system, user, schema, max_tokens)
         if worst is None:
@@ -618,7 +622,7 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
     if status in (401, 403):
         if not fake:
             _stop("key", now)
-        raise ModelError(REFUSED % status)
+        raise CallsStopped(REFUSED % status)
     if status != 200:
         raise ModelError(_scrub(_failed(status, raw), key))
     try:

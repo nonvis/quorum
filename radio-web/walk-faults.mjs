@@ -8,7 +8,8 @@
 // scripted API of its own on 127.0.0.1. Each state starts from the same store and config, and is one check:
 //   (healthy)    the control: three sessions told by three calls, and no line over the tabs
 //   (no-key)     no key file: nothing is sent, and each tab says to add one on Agent
-//   (refused)    the API answers 401: said by every press, and on every tab until there is a new key, a reload included
+//   (refused)    the API answers 401: asked once, not once a session; said by every press, and on every tab until there is a new
+//                key, a reload included
 //   (cap)        the month's cap is reached: refused before a request leaves, with the day it starts over
 //   (ledger)     the month's spend cut short on disk: no $0, so nothing leaves; said on every tab before any press, and kept
 //   (overloaded) 529 on the second of the three sessions: the other two are told, and the next Refresh asks for that one alone
@@ -228,7 +229,7 @@ const KEPT = /What is already told is kept; the next Refresh goes on from there\
 /** The states a model call meets, each walked the same way. told: the sessions the failing Refresh still tells. */
 const CALLS = {
   refused: {
-    fault: 401, all: true, words: /the key was refused \(401\): paste a new one on the Agent tab/, line: LINE.refused, who: '3 sessions: ', told: [], asks: ['6', '7', '8'],
+    fault: 401, all: true, words: /the key was refused \(401\): paste a new one on the Agent tab/, line: LINE.refused, told: [], asks: ['6'],
     paid: 0, key: true,
   },
   cap: {
@@ -555,7 +556,7 @@ async function main() {
         await load('');
         if (s.cut) await h.says('Story, before any press,', s.line);
         await refresh();
-        const who = s.who || (s.told.length ? info.long_headline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ": (Claude's )?" : 'this month.s '); // the session by its row's name, never its id
+        const who = s.who || (!s.told.length ? 'Stopped · ' + (info.rows - 3) + ' checked ' + (s.key ? '' : 'this month.s ') : info.long_headline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ": (Claude's )?"); // the session by its row's name, never its id
         await h.says('Story', new RegExp(who + s.words.source, 'i'));
         await h.says('it', KEPT);
         await shot(name + '-story');

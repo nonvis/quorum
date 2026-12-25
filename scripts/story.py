@@ -1572,8 +1572,8 @@ def finish_yesterday(pid, sdir, today_ids, vault, now, transport=None, log=None,
 def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None, session=None, transport=None,
                     log=None, on_session=None, home=None):
     """Check every session of the project today (or one), after finishing yesterday's sessions that stopped
-    before midnight (a full refresh only). Returns {"cost_usd", "sessions", "closed", "errors"}; a CapReached
-    stops the rest (every later call would be refused too)."""
+    before midnight (a full refresh only). Returns {"cost_usd", "sessions", "closed", "errors"}; a CallsStopped (no
+    key, a refused one, the cap) stops the rest: every later call would be refused too."""
     now = now or datetime.now(timezone.utc)
     sdir = stories_dir(store_root)
     prepare(sdir, now, projects, vault, roots, home)
@@ -1587,7 +1587,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
         try:
             out["closed"] = finish_yesterday(pid, sdir, {s["id"] for s in sess}, vault, now, transport, log, projects,
                                              roots, home)
-        except model_api.CapReached as e:
+        except model_api.CallsStopped as e:
             out["errors"].append(str(e))
             return out
         except model_api.ModelError as e:
@@ -1596,7 +1596,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
     for s in sorted(sess, key=lambda s: s.get("started") or ""):
         try:
             r = check_session(s, vault, sdir, now, transport, log, catalog=projects, roots=roots)
-        except model_api.CapReached as e:
+        except model_api.CallsStopped as e:
             out["errors"].append(str(e))
             break
         except model_api.ModelError as e:
