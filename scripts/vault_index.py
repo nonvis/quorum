@@ -61,6 +61,9 @@ NOTE_REF = re.compile(r"(?:([A-Za-z][\w&]*) )?([A-Za-z][\w&]*)/(\d{1,3})\b")
 HARNESS_PREFIXES = ("<task-notification", "<system-reminder", "<local-command", "<command-",
                     "<bash-")  # a `!` shell command and its output
 BM25 = "bm25(fts, 10.0, 5.0, 3.0, 1.0)"
+# How long to wait for another process's write. The longest is a whole build (some 5 s
+# for 4,000 notes, 12 s for the largest repo's index); sqlite3's own 5 s is too close.
+LOCK_WAIT = 30.0  # seconds
 
 
 def default_vault():
@@ -246,7 +249,7 @@ class Index:
         self.vault = Path(vault)
         self.memory = Path(memory) if memory else None
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(db_path))
+        self.db = sqlite3.connect(str(db_path), timeout=LOCK_WAIT)
         self.db.row_factory = sqlite3.Row
         self._schema()
 
@@ -294,37 +297,46 @@ class Index:
                         rel = os.path.relpath(full, root)
                         yield source, "%s:%s" % (source, rel), full
 
-    def refresh(self, rebuild=False):
-        c = self.db
-        if rebuild:
-            for t in ("docs", "fts", "links", "mentions", "repos"):
-                c.execute("DELETE FROM %s" % t)
+    def _scan(self):
+        """What the index is behind on: the notes to read (with the row id each has now, or
+        None), the row ids of the notes that are gone, and how many notes there are."""
         known = {r["path"]: (r["id"], r["mtime"], r["size"])
-                 for r in c.execute("SELECT id, path, mtime, size FROM docs")}
-        seen, changed = set(), 0
+                 for r in self.db.execute("SELECT id, path, mtime, size FROM docs")}
+        seen, stale = set(), []
         for source, path, full in self._walk():
             seen.add(path)
             try:
                 st = os.stat(full)
             except OSError:
                 continue
-            old = known.get(path)
-            if old and old[1] == st.st_mtime and old[2] == st.st_size:
-                continue
-            if old:
-                self._delete(old[0])
-            self._insert(source, path, full, st)
-            changed += 1
-        removed = 0
-        for path, (doc_id, _, _) in known.items():
-            if path not in seen:
+            doc_id, mtime, size = known.get(path, (None, None, None))
+            if (mtime, size) != (st.st_mtime, st.st_size):
+                stale.append((doc_id, source, path, full, st))
+        return stale, [r[0] for path, r in known.items() if path not in seen], len(seen)
+
+    def refresh(self, rebuild=False):
+        c = self.db
+        with c:  # commits; an error rolls the half-done change back
+            if rebuild:
+                c.execute("BEGIN IMMEDIATE")
+                for t in ("docs", "fts", "links", "mentions", "repos"):
+                    c.execute("DELETE FROM %s" % t)
+            stale, gone, total = self._scan()
+            if (stale or gone) and not rebuild:
+                # Another process may be indexing the same notes: wait for its write, then
+                # look again, because what it did is done and its rows have new ids.
+                c.execute("BEGIN IMMEDIATE")
+                stale, gone, total = self._scan()
+            for doc_id, source, path, full, st in stale:
+                if doc_id is not None:
+                    self._delete(doc_id)
+                self._insert(source, path, full, st)
+            for doc_id in gone:
                 self._delete(doc_id)
-                removed += 1
-        if changed or removed or rebuild:
-            self._resolve_new_roots()
-        self._recheck_roots()
-        c.commit()
-        return {"changed": changed, "removed": removed, "total": len(seen)}
+            if stale or gone or rebuild:
+                self._resolve_new_roots()
+            self._recheck_roots()
+        return {"changed": len(stale), "removed": len(gone), "total": total}
 
     def _delete(self, doc_id):
         self.db.execute("DELETE FROM docs WHERE id=?", (doc_id,))

@@ -3,6 +3,7 @@
 import json
 import re
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -237,6 +238,99 @@ class IndexCase(unittest.TestCase):
         out = self.idx.links("15 - Briefing")["outgoing"]
         self.assertIn(("Spend Readout", "vault:Spend Readout.md"),
                       [(o["target"], o["path"]) for o in out])
+
+    # -- two refreshes at once ---------------------------------------------
+    def other(self):
+        """A second Index on the same database: what another quorum process holds."""
+        idx = vi.Index(self.db, self.vault, self.mem)
+        self.addCleanup(idx.close)
+        return idx
+
+    def refresh_late(self, meanwhile):
+        """self.idx.refresh(), with meanwhile() run once it has read the known rows and
+        listed the files, and has written nothing yet."""
+        walk = self.idx._walk
+
+        def late():
+            files = list(walk())
+            self.idx._walk = walk
+            meanwhile()
+            return files
+        self.idx._walk = late
+        return self.idx.refresh()
+
+    def assert_index_is_whole(self):
+        """The rows a fresh build gives, a row with no note (None) included."""
+        def rows(idx):
+            return [sorted(map(repr, map(tuple, idx.db.execute(q)))) for q in (
+                "SELECT path, source, stem, title, summary, mtime, size FROM docs",
+                "SELECT path, f.title, f.body FROM fts f LEFT JOIN docs d ON d.id = f.rowid",
+                "SELECT path, target, hint FROM links LEFT JOIN docs d ON d.id = src",
+                "SELECT path, kind, root, value FROM mentions LEFT JOIN docs d ON d.id = src")]
+        fresh = vi.Index(Path(self.tmp.name) / "fresh.db", self.vault, self.mem)
+        self.addCleanup(fresh.close)
+        fresh.refresh()
+        self.assertEqual(rows(self.idx), rows(fresh))
+
+    def test_two_refreshes_that_find_the_same_new_note_both_finish(self):
+        """Seen on 12-18: the second died on UNIQUE constraint failed: docs.path."""
+        other = self.other()
+        note(self.vault / "New.md", "names [[Oracle Staleness]] and `scripts/new.py`")
+        r = self.refresh_late(other.refresh)
+        self.assertEqual(r["changed"], 0)  # the other one had done it
+        self.assert_index_is_whole()
+
+    def test_two_refreshes_that_find_the_same_changed_note_both_finish(self):
+        other = self.other()
+        note(self.vault / "03_Resources" / "Oracle Staleness.md",
+             "now names [[15 - Briefing]] and `scripts/feeds.py` instead")
+        self.refresh_late(other.refresh)
+        self.assert_index_is_whole()
+
+    def test_a_late_refresh_keeps_the_note_that_took_a_deleted_notes_row(self):
+        """SQLite gives a new note the freed row id, so a delete by an id read before the
+        other's write takes the wrong note out."""
+        last = self.vault / "Last.md"
+        note(last, "indexed last, so its row id is the one that is reused")
+        self.idx.refresh()
+        other = self.other()
+        last.unlink()
+
+        def meanwhile():
+            other.refresh()
+            note(self.vault / "Newer.md", "written after the late one listed the files")
+            other.refresh()
+        self.refresh_late(meanwhile)
+        self.assertIsNotNone(self.idx.doc("vault:Newer.md"))
+        self.assert_index_is_whole()
+
+    def test_a_refresh_that_fails_half_way_leaves_nothing_of_itself(self):
+        """A note's mentions are written last: a row without them would look indexed."""
+        note(self.vault / "New.md", "names `scripts/new.py` and [[Oracle Staleness]]")
+        real = vi.extract_mentions
+        try:
+            vi.extract_mentions = lambda body: 1 / 0
+            with self.assertRaises(ZeroDivisionError):
+                self.idx.refresh()
+        finally:
+            vi.extract_mentions = real
+        self.assertIsNone(self.idx.doc("vault:New.md"))
+        self.idx.refresh()
+        self.assert_index_is_whole()
+
+    def test_a_refresh_waits_out_a_whole_build_and_only_when_it_has_to_write(self):
+        wait = self.idx.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertGreaterEqual(wait, 30000)  # a whole build of 4,000 notes is some 5 s
+        self.idx.db.execute("PRAGMA busy_timeout = 0")
+        writer = self.other().db
+        writer.execute("BEGIN IMMEDIATE")
+        self.assertEqual(self.idx.refresh()["changed"], 0)  # nothing to write: no lock
+        note(self.vault / "New.md", "something to write")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.idx.refresh()
+        writer.rollback()
+        self.assertEqual(self.idx.refresh()["changed"], 1)
+        self.assert_index_is_whole()
 
 
 def git(cwd, *args):
