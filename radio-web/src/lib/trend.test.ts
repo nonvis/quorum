@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  LANES_PX, anyStory, dayCounts, dayLabel, daysText, firstSentence, folded, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText,
+  LANES_PX, anyStory, dayCounts, dayLabel, daysText, firstSentence, folded, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText, tilesShown, unreadableText, weekShown,
 } from './trend';
 import { markTerms } from './terms';
 import type { Trend, TrendDay } from './types';
@@ -257,6 +257,42 @@ describe('a week with more than its page holds', () => {
     const long = 'SAMPLE night gate: the flaky walk found, fixed and logged, then watched';
     const x = (title?: string) => t({ threads: many(8, (i) => th(i, title)), built_on: built(3), still_open: open(Array(12).fill(null)) });
     expect(folded(x(long), quiet, false).shown).toBeLessThan(folded(x(), quiet, false).shown);
+  });
+});
+
+describe('what the page shows when something cannot be read', () => {
+  const file = '/SAMPLE/trends/sampleapp.json';
+  const stories = (n: number) => Array.from({ length: n }, (_, i) => `/SAMPLE/stories/2026-10-1${i}/s.json`);
+  const BROKEN = 'The week told last cannot be read: its file is broken. Tell the week tells it again (one call); the broken file is kept beside it.';
+
+  it('says nothing when every kept file was read, or a server that never says', () => {
+    expect(unreadableText(undefined)).toEqual([]);
+    expect(unreadableText({ trend: null, stories: [] })).toEqual([]);
+  });
+
+  it('says a broken week and how it comes back', () => {
+    expect(unreadableText({ trend: file, stories: [] })).toEqual([BROKEN]);
+  });
+
+  it('counts the broken stories of the week', () => {
+    expect(unreadableText({ trend: null, stories: stories(3) })).toEqual(['3 kept stories of these days cannot be read, so a day may be missing work.']);
+    expect(unreadableText({ trend: null, stories: stories(1) })).toEqual(['1 kept story of these days cannot be read, so a day may be missing work.']);
+    expect(unreadableText({ trend: file, stories: stories(2) })).toEqual([BROKEN, '2 kept stories of these days cannot be read, so a day may be missing work.']);
+  });
+
+  it('keeps a week already on the page when the server is gone', () => {
+    expect(weekShown({ isLoading: false }, true)).toBe('week'); // a failed read behind it changes nothing
+    expect(weekShown({ isLoading: false }, false)).toBe('error');
+    expect(weekShown({ isLoading: true }, false)).toBe('loading');
+  });
+
+  it('never reads a server that is down as no active project', () => {
+    expect(tilesShown({ isLoading: true, isError: false, data: undefined }, 0)).toBe('loading');
+    expect(tilesShown({ isLoading: false, isError: true, data: undefined }, 0)).toBe('error');
+    expect(tilesShown({ isLoading: false, isError: false, data: [] }, 0)).toBe('none');
+    expect(tilesShown({ isLoading: false, isError: false, data: [{}] }, 1)).toBe('tiles');
+    expect(tilesShown({ isLoading: false, isError: true, data: [{}] }, 1)).toBe('tiles'); // read before the server went
+    expect(tilesShown({ isLoading: false, isError: true, data: [] }, 0)).toBe('none');
   });
 });
 

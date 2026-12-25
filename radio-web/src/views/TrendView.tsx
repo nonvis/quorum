@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { href } from '@/lib/route';
 import { choosePick, readPick, writePick } from '@/lib/story';
 import { projectTerms } from '@/lib/terms';
-import { anyStory, strip, tellCost, toldText } from '@/lib/trend';
+import { anyStory, strip, tellCost, tilesShown, toldText, unreadableText, weekShown } from '@/lib/trend';
 import type { TrendView as TrendData } from '@/lib/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -83,6 +83,9 @@ export function TrendView() {
     </Button>
   );
   const week = data ? strip(data.days) : [];
+  const tiles = tilesShown(projects, active.length);
+  const shown = weekShown(q, !!data);
+  const broken = unreadableText(data?.unreadable);
 
   return (
     <div className="mx-auto max-w-7xl space-y-3 px-4 pb-4 pt-5">
@@ -94,9 +97,11 @@ export function TrendView() {
         {t && press}
       </div>
 
-      {projects.isLoading ? (
+      {tiles === 'loading' ? (
         <div className="h-16 animate-pulse rounded-xl bg-muted" />
-      ) : active.length === 0 ? (
+      ) : tiles === 'error' ? (
+        <Card className="p-6 text-sm text-danger">Could not read the projects: {message(projects.error)}</Card>
+      ) : tiles === 'none' ? (
         <Card>
           <Empty icon={<FolderKanban />} title="No active project">
             Activate or add one on the <a className="text-accent hover:underline" href={href({ view: 'projects' })}>Projects</a> page.
@@ -121,9 +126,17 @@ export function TrendView() {
         />
       )}
 
-      {!pid ? null : q.isLoading ? (
+      {pid && broken.length > 0 && (
+        <div className="space-y-1 rounded-lg bg-warn/15 px-4 py-2.5 text-sm">
+          {broken.map((x) => (
+            <p key={x}>{x}</p>
+          ))}
+        </div>
+      )}
+
+      {!pid ? null : shown === 'loading' ? (
         <div className="h-96 animate-pulse rounded-xl bg-muted" />
-      ) : q.isError || !data ? (
+      ) : !data ? (
         <Card className="p-6 text-sm text-danger">
           Could not read the week: {q.error ? message(q.error) : 'no answer'}
         </Card>

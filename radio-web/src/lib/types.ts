@@ -312,4 +312,6 @@ export interface TrendView {
   cost_usd: number;
   /** A press only: the kept trend came back (no call). */
   cached?: boolean;
+  /** The kept files the server could not read (the told week's, or stories of these days), by path; not there when it read them all. */
+  unreadable?: { trend: string | null; stories: string[] };
 }

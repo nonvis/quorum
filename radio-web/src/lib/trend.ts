@@ -241,6 +241,28 @@ export function folded(t: Trend, week: readonly StripDay[], stale: boolean): Fol
   return { row, threads: p.threads.map((x, k) => ({ ...x, shown: shown[k] })), open: p.open, shown: shown[loose], finished: p.finished, built };
 }
 
+// ── when something cannot be read ─────────────────────────────────────────────────────────────────────
+
+/** What the page says of the kept files the server could not read, a line each; nothing when it read them all. */
+export function unreadableText(u: TrendView['unreadable']): string[] {
+  const out: string[] = [];
+  if (u?.trend) out.push('The week told last cannot be read: its file is broken. Tell the week tells it again (one call); the broken file is kept beside it.');
+  if (u?.stories.length) out.push(`${n(u.stories.length, 'kept story', 'kept stories')} of these days cannot be read, so a day may be missing work.`);
+  return out;
+}
+
+/** What stands where the week does: a week already read stays when a later read fails (the server gone). */
+export function weekShown(q: { isLoading: boolean }, read: boolean): 'week' | 'loading' | 'error' {
+  return read ? 'week' : q.isLoading ? 'loading' : 'error';
+}
+
+/** What stands where the project tiles do: a server that is down is an error, never "No active project". */
+export function tilesShown(q: { isLoading: boolean; isError: boolean; data: unknown }, active: number): 'tiles' | 'none' | 'loading' | 'error' {
+  if (q.isLoading) return 'loading';
+  if (q.isError && !q.data) return 'error';
+  return active > 0 ? 'tiles' : 'none';
+}
+
 /** What a press cost: "one call · $0.02", or "kept from before · $0.00" when no story had changed. */
 export function tellCost(r: Pick<TrendView, 'cost_usd' | 'cached'>): string {
   return r.cached ? 'kept from before · $0.00 — no story changed since' : `one call · ${usd(r.cost_usd)}`;
