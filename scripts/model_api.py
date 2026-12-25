@@ -4,7 +4,8 @@ Python stdlib only (#98): urllib, no SDK, no install.
 
   ~/.config/quorum/ (0700; QUORUM_CONFIG_DIR overrides, for tests)
     anthropic.key          the key (0600), never Sidebar's; shown only as its last 4
-    agent.json             {"model": ...} and the model list of the last key check
+    agent.json             {"model": ...}, the model list of the last key check, and what stopped the last
+                           call while it still stands (stopped(): a key refused, the month's cap)
     anthropic-spend.json   per KST month: {"usd", "calls"} (0600)
 
 The cap is a hard stop at the transport: before a request leaves, this month's
@@ -20,10 +21,10 @@ caller's own `fake_reply`), $0, no key read, no ledger written. The key never
 appears in a reply, an error or a log.
 """
 import fcntl
+import http.client
 import json
 import os
 import re
-import socket
 import time
 import urllib.error
 import urllib.request
@@ -162,6 +163,46 @@ def remove_key():
     return key_status()
 
 
+# ── what stops every call ───────────────────────────────────────────────────
+
+def _next_month(now=None):
+    """The first day of the next month, KST: when the cap starts over."""
+    d = (now or datetime.now(timezone.utc)).astimezone(KST).date().replace(day=1)
+    return (d + timedelta(days=32)).replace(day=1)
+
+
+def stopped(now=None):
+    """What stopped the last call and still stands, so a page opened later can say it: {"why": "key", "at", "until":
+    None} while the key on file is the one that was refused, {"why": "cap", "at", "until": the day the next month
+    starts} for the rest of that month; None when nothing does. A call or a key check that works ends either."""
+    s = _read_json(AGENT_FILE).get("stopped")
+    if not isinstance(s, dict):
+        return None
+    if s.get("why") == "key" and _key() and s.get("tail") == _tail(_key()):
+        return {"why": "key", "at": s.get("at"), "until": None}
+    if s.get("why") == "cap" and s.get("month") == month_of(now):
+        return {"why": "cap", "at": s.get("at"), "until": _next_month(now).isoformat()}
+    return None
+
+
+def _set_stopped(why, now=None):
+    """Remember (why: key | cap) or, with None, forget. The same one standing keeps the time it began."""
+    try:
+        o = _read_json(AGENT_FILE)
+        if why is None:
+            if o.pop("stopped", None) is None:
+                return
+        else:
+            cur = stopped(now)
+            if cur and cur["why"] == why:
+                return
+            at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            o["stopped"] = {"why": why, "at": at, "month": month_of(now), "tail": _tail(_key())}
+        _write_private(_ensure_dir() / AGENT_FILE, json.dumps(o, indent=1) + "\n")
+    except OSError:
+        pass                                  # not remembered: the error itself is still told
+
+
 # ── the model and its price ─────────────────────────────────────────────────
 
 def price(model):
@@ -277,8 +318,14 @@ def http_transport(method, url, headers, body, timeout):
     except urllib.error.HTTPError as e:
         with e:
             return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read()
-    except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
-        raise ModelError("could not reach the API: %s" % getattr(e, "reason", e))
+    except http.client.HTTPException:
+        raise ModelError("the connection to Anthropic broke off before the answer ended: try again")
+    except OSError as e:                      # URLError is one, and so is a time-out while the answer is read
+        why = getattr(e, "reason", e)
+        if isinstance(why, TimeoutError):
+            raise ModelError("Anthropic did not answer in %d s: try again in a few minutes" % timeout)
+        raise ModelError("could not reach Anthropic (%s): check this Mac's network, then try again" % (
+            getattr(why, "strerror", None) or why))
 
 
 FAKE_MODELS = [{"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
@@ -359,6 +406,41 @@ def _error_text(status, body):
         return "HTTP %d" % status
 
 
+REFUSED = "the key was refused (%d): paste a new one on the Agent tab"
+
+
+def _failed(status, body):
+    """A status that is not an answer, in plain words with the one thing to do; one with no words of its own keeps the API's."""
+    if status == 429:
+        return "Anthropic asks this key to slow down (429): wait a minute, then try again"
+    if status == 529:
+        return "Anthropic is overloaded (529): try again in a few minutes"
+    if status >= 500:
+        return "Anthropic had an error of its own (%d): try again in a few minutes" % status
+    return _error_text(status, body)
+
+
+_KINDS = {"string": (str, "a string"), "array": (list, "a list"), "object": (dict, "an object"), "boolean": (bool, "true or false"),
+          "integer": (int, "a number"), "number": ((int, float), "a number")}
+
+
+def _misfit(schema, js):
+    """Where a reply breaks its schema's shape ("now is not a string"), or None: an object with every required key,
+    each of its own kind. What is inside a list is the caller's to read (each drops an entry it cannot use)."""
+    if schema.get("type") != "object":
+        return None
+    if not isinstance(js, dict):
+        return "it is not an object"
+    for k in schema.get("required") or []:
+        if k not in js:
+            return "no %s" % k
+    for k, s in (schema.get("properties") or {}).items():
+        kind, words = _KINDS.get(s.get("type"), (object, ""))
+        if k in js and (not isinstance(js[k], kind) or (isinstance(js[k], bool) and s.get("type") != "boolean")):
+            return "%s is not %s" % (k, words)
+    return None
+
+
 def _send(transport, method, url, headers, body, key, timeout=TIMEOUT):
     """The request with up to RETRIES retries on 429/5xx/529, honouring retry-after."""
     for attempt in range(RETRIES + 1):
@@ -390,14 +472,19 @@ def list_models(key=None, transport=None):
     for _ in range(10):
         url = API + "/v1/models?limit=100" + ("&after_id=" + after if after else "")
         status, _h, data = _send(tr, "GET", url, {"x-api-key": k or "fake", "anthropic-version": VERSION}, None, k, timeout=30)
+        on_file = not fake and k == _key()          # a pasted key's check says nothing of the one on file
         if status in (401, 403):
-            raise ModelError("the key was refused (%d)" % status)
+            if on_file:
+                _set_stopped("key")
+            raise ModelError(REFUSED % status)
         if status != 200:
-            raise ModelError(_scrub("listing the models failed: " + _error_text(status, data), k))
+            raise ModelError(_scrub("the key was not checked: " + _failed(status, data), k))
         try:
             o = json.loads(data)
         except ValueError:
-            raise ModelError("listing the models failed: the reply was not JSON")
+            raise ModelError("the key was not checked: Anthropic's answer could not be read; try again")
+        if on_file:
+            _set_stopped(None)
         for m in o.get("data") or []:
             mid = str(m.get("id") or "")
             if not mid:
@@ -458,17 +545,21 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
         with _Ledger() as led:
             spent = float(led.month(m)["usd"])
         if spent + worst > MONTHLY_CAP_USD + 1e-12:
+            _set_stopped("cap", now)
+            d = _next_month(now)
             raise CapReached("this month's cap is $%.2f: $%.4f spent + this request's worst case $%.4f would pass it; "
-                             "nothing was sent" % (MONTHLY_CAP_USD, spent, worst))
+                             "nothing was sent; it starts over on %d %s (KST)" % (MONTHLY_CAP_USD, spent, worst, d.day, d.strftime("%B")))
     status, _h, raw = _send(tr, "POST", API + "/v1/messages", headers, data, key)
     if status in (401, 403):
-        raise ModelError("the key was refused (%d)" % status)
+        if not fake:
+            _set_stopped("key", now)
+        raise ModelError(REFUSED % status)
     if status != 200:
-        raise ModelError(_scrub(_error_text(status, raw), key))
+        raise ModelError(_scrub(_failed(status, raw), key))
     try:
         o = json.loads(raw)
     except ValueError:
-        raise ModelError("the reply was not JSON")
+        raise ModelError("Anthropic's answer could not be read: try again")
     used = o.get("model") or model
     usage = o.get("usage") or {}
     cost = 0.0 if fake else cost_of(used, usage)
@@ -478,17 +569,22 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
             row["usd"] = round(float(row["usd"]) + cost, 8)
             row["calls"] = int(row["calls"]) + 1
             led.save()
+        _set_stopped(None)
+    lost = "so it was not kept; it cost $%.4f: try again" % cost
     text = "".join(b.get("text") or "" for b in (o.get("content") or []) if b.get("type") == "text")
     stop = o.get("stop_reason")
     if stop == "refusal":
         cat = (o.get("stop_details") or {}).get("category") or "unspecified"
         raise ModelError("the model refused (%s)" % cat)
     if stop == "max_tokens":
-        raise ModelError("the reply was cut at max_tokens (%d)" % int(max_tokens))
+        raise ModelError("Claude's answer was cut off at its limit (%d tokens), %s" % (int(max_tokens), lost))
     js = None
     if schema:
         try:
             js = json.loads(text)
+            bad = _misfit(schema, js)
         except ValueError:
-            raise ModelError("the reply was not the JSON the schema asked for")
+            bad = "not JSON"
+        if bad:                               # an answer of another shape is not an empty one: nothing may read it as told
+            raise ModelError("Claude's answer was not in the form asked for (%s), %s" % (bad, lost))
     return {"text": text, "json": js, "usage": usage, "cost_usd": round(cost, 8), "model": used}

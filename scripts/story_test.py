@@ -101,7 +101,7 @@ class Recording:
         b = json.loads(body)
         self.prompts.append(b["messages"][0]["content"])
         r = self.replies.pop(0) if len(self.replies) > 1 else (self.replies[0] if self.replies else {})
-        full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": []}
+        full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": [], "headline": "", "route": []}
         full.update(r)
         return 200, {}, json.dumps({"model": b["model"], "content": [{"type": "text", "text": json.dumps(full)}],
                                     "stop_reason": "end_turn",
@@ -938,6 +938,31 @@ class DaysCase(Base):
         self.assertEqual(sorted(x.name for x in d.iterdir() if x.is_dir()), ["2026-10-04", "2026-10-09", "2026-10-17"])
         self.assertEqual(sorted(x.name for x in d.glob("*.json")), [stray_new.name])
         self.assertTrue((d / "2026-10-09").is_dir())                     # an 8-day-old day of stories stays
+
+
+class BrokenCase(Base):
+    """What a failed check and an answer of the wrong shape leave behind."""
+
+    def path(self, t):
+        return self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)
+
+    def test_an_answer_of_another_shape_leaves_the_part_to_be_told(self):
+        # It read as an empty answer: the check moved past the new part, said "done", and no later check sent it again.
+        t = self.fx.a_day()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told"}))
+        kept = self.path(t).read_bytes()
+        t.prompt("SAMPLE-NEW-PART: and now the second gate", ts(3))
+
+        def shaped(text):
+            return lambda m, u, h, body, w: (200, {}, json.dumps({"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}).encode())
+        for text in ('{"answer": "SAMPLE"}', '{"big_picture": {"text": "x"}, "now": "", "new_decisions": {}, "output_lines": [], "open": [], '
+                     '"headline": "", "route": []}', "SAMPLE: not JSON"):
+            r = self.fx.refresh("sampleapp", shaped(text))
+            self.assertEqual((len(r["errors"]), r["sessions"]), (1, []), text)
+            self.assertEqual(self.path(t).read_bytes(), kept, text)
+        rec = Recording({"big_picture": "SAMPLE told on"})
+        self.assertEqual(self.fx.refresh("sampleapp", rec)["errors"], [])
+        self.assertIn("SAMPLE-NEW-PART", rec.prompts[0])
 
 
 class TellCase(Base):
