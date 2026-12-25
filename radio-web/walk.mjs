@@ -24,9 +24,13 @@
 //   (w) the day in words: its standing sentences above the band, each thing that waits on him and each next one whole, with
 //       the name of the session it rests on, and a click opens that session's row in the window; one kept from an earlier telling
 //       says since which day; with none told today, yesterday's with its day; a click on a session that is not on today's page
-//       opens it on its own; with neither, one line
+//       opens it on its own; the same item pressed again brings its open row back; it is there when the tiles' read fails; with
+//       neither, one line
+//   (z) an earlier kept day on which a session only ran tools: its row there is titled by the line it had the day before it, with that
+//       day, opened it shows it, and the item of that day's telling that rests on it names it by it, never by an id
 //   (y) after days off: with none told today or yesterday, the latest one kept, with its day, and not the one before it
-//   (x) the most a telling can hold (60 words, five waiting and four next of 20 words each and an earlier day, a story changed since) keeps (a) and (b)
+//   (x) the most a telling can hold (60 words, five waiting and four next of 20 words each and an earlier day, a story changed since) keeps (a) and
+//       (b), and folds what is next before anything that waits on him
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
@@ -44,7 +48,7 @@
 //       at most 420 words told, 250 not
 //   (u) the week in words and where it is heading are read over the week without a press, whole, the heading under the other
 //       and smaller; longer than 130 and 50 words each is cut there, and "Read the rest" opens it in place
-// (j) to (y) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+// (j) to (z) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -74,7 +78,7 @@ const WAIT_MS = 8000;
 const WALK_MS = 240000;
 const BUILD_MS = 120000;
 const FIRST_ROWS = 6; // the rows a day shows with nothing scrolled, at least
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -1182,12 +1186,30 @@ async function main() {
           await today();
           await opens(() => document.querySelector('[data-item="waiting-0"] [data-words]'), null, t.waiting[0].sessions[0], 'the words of waiting-0');
           await shot(theme + '-telling-opened');
+          const brought = await evalPage(() => Math.round(scrollY));
+          for (const nth of ['second', 'third']) {
+            await opens(() => document.querySelector('[data-item="waiting-0"] [data-words]'), null, t.waiting[0].sessions[0], 'a ' + nth + ' press of waiting-0, its row open,');
+            const y = await evalPage(() => Math.round(scrollY));
+            if (!brought || y !== brought) wrong.push('a ' + nth + ' press of waiting-0, its row open, leaves the page at ' + y + ' px, NOT at the row (' + brought + ')');
+          }
+          // The tiles' read fails: the telling is the stories' own, and is there.
+          const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', {
+            source: 'const get = window.fetch; window.fetch = async (u, o) => (String(u).endsWith("/api/stories/overview") ? new Response("{}", { status: 500 }) : get(u, o));',
+          });
+          try {
+            await today();
+            const alone = await read();
+            if (alone.day !== info.day || alone.items.length !== t.waiting.length + t.next.length || alone.lines) wrong.push("without the tiles' read the telling IS NOT THERE" + (alone.lines ? ' and the page says it is not told' : ''));
+          } finally {
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+          }
 
           rmSync(info.telling.file);
           await today();
           const y = await read();
           await shot(theme + '-telling-yesterday');
           if (y.day !== info.earlier || !y.card.toLowerCase().includes(dayLabel(info.earlier).toLowerCase())) wrong.push("yesterday's does not say its day");
+          if (!/Refresh tells today/.test(y.card)) wrong.push('it does not say that Refresh tells today');
           const old = holds(y, before, "yesterday's");
           for (const x of old)
             for (const s of x.sessions) {
@@ -1209,9 +1231,55 @@ async function main() {
         }
         return {
           ok: wrong.length === 0, media,
-          text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the standing sentences and ' + t.waiting.length + ' waiting and ' + t.next.length + ' next show whole above the band, each names its session, ' + [...t.waiting, ...t.next].filter((x) => x.since).length + ' of them since an earlier day; ' + pressed +
-            " presses each opened the session named, in the window; with none today, yesterday's with its day; with neither, one line; nothing was asked of a model",
+          text: wrong.length ? 'WRONG: ' + wrong.join('; ') : "with or without the tiles' read, the standing sentences and " + t.waiting.length + ' waiting and ' + t.next.length + ' next show whole above the band, each names its session, ' + [...t.waiting, ...t.next].filter((x) => x.since).length + ' of them since an earlier day; ' + pressed +
+            " presses each opened the session named, in the window, and one more brought it back; with none today, yesterday's with its day; with neither, one line; nothing was asked of a model",
         };
+      });
+
+      await check('z', theme, async () => {
+        const stories = dirname(dirname(dirname(info.telling.earlier)));
+        const before = new Date(Date.parse(info.earlier + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+        const [f, g] = [info.earlier, before].map((d) => join(stories, d, info.carried.id + '.json'));
+        const kept = readFileSync(f);
+        const c = info.carried;
+        const wrong = [];
+        const n = asked.length;
+        try {
+          const o = JSON.parse(kept);
+          writeFileSync(g, JSON.stringify({ ...o, day: before }));
+          writeFileSync(f, JSON.stringify({ ...o, story: { ...o.story, headline: '', big_picture: '', now: '', route: [], decisions: [], open: [] } }));
+          await today();
+          await click(() => document.querySelector('button[aria-label="The day before"]'), null, 'the step to the day before');
+          await waitFor((L, a) => L.rows().length === a, info.earlier_rows, "the earlier day's rows");
+          await settle();
+          const look = () => evalPage((L, id) => {
+            const flat = (e) => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
+            const row = document.querySelector('[data-session="' + id + '"]');
+            const title = row && row.querySelector('[title]');
+            return {
+              title: title ? title.textContent : null, row: flat(row), big: flat(L.byHead(/^Big picture · as it stood on /)), open: flat(L.byHead(/^Still open · \d+ · as it stood on /)),
+              names: [...document.querySelectorAll('[data-item] button[data-rests="' + id + '"]')].map(flat), media: L.media(),
+            };
+          }, c.id);
+          const a = await look();
+          if (a.title !== c.headline) wrong.push('its row is titled "' + a.title + '"');
+          if (!a.row.includes('from ' + dayLabel(before)) || !/Nothing told that day/.test(a.row)) wrong.push('its row does not say that the line is from ' + dayLabel(before) + ' and nothing was told that day');
+          if (!a.names.length || !a.names.every((x) => x.length > 8 && c.headline.startsWith(x.replace(/…$/, '')))) wrong.push('the item that rests on it names it "' + a.names.join(', ') + '"');
+          await click((L, id) => document.querySelector('[data-item] button[data-rests="' + id + '"]'), c.id, 'the item that rests on it');
+          await waitFor((L, id) => !!document.querySelector('[data-session="' + id + '"] button[aria-expanded="true"]'), c.id, 'its row to open');
+          await settle();
+          const b = await look();
+          await shot(theme + '-earlier-tools-alone');
+          if (!b.big.includes(c.big_picture) || !c.open.every((x) => b.open.includes(x))) wrong.push('opened, it does NOT show where it stood');
+          if (asked.length !== n) wrong.push('SOMETHING WAS ASKED');
+          return {
+            ok: wrong.length === 0, media: a.media,
+            text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'on ' + dayLabel(info.earlier) + ' a session of tools alone is titled "' + a.title + '", from ' + dayLabel(before) + '; the telling\'s item names it "' + a.names[0] + '" and opens it, with where it stood; nothing was asked of a model',
+          };
+        } finally {
+          writeFileSync(f, kept);
+          rmSync(g, { force: true });
+        }
       });
 
       await check('y', theme, async () => {
@@ -1264,15 +1332,15 @@ async function main() {
           await shot(theme + '-telling-fullest');
           const g = glanced(r);
           const read = () => evalPage(() => ({ items: document.querySelectorAll('[data-item]').length, folded: [...document.querySelectorAll('[data-telling-more]')].reduce((n, e) => n + Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), 0),
-            stale: /a story changed since/.test((document.querySelector('[data-telling]') || {}).innerText || '') }));
+            waiting: document.querySelectorAll('[data-item^="waiting-"]').length, stale: /a story changed since/.test((document.querySelector('[data-telling]') || {}).innerText || '') }));
           const a = await read();
           await evalPage(() => [...document.querySelectorAll('[data-telling-more]')].forEach((e) => e.click()));
           await settle();
           const b = await read();
-          const whole = a.items + a.folded === 9 && b.items === 9;
+          const whole = a.items + a.folded === 9 && b.items === 9 && a.waiting === 5;
           return {
             ok: g.ok && whole && a.stale && r.words <= MAX_WORDS, media: r.media,
-            text: 'the fullest telling: ' + g.text + ', ' + r.words + ' words; ' + a.items + ' of its 9 items show' + (a.folded ? ' and +' + a.folded + (whole ? ' open in place' : ' DO NOT ALL OPEN') : whole ? '' : ', NOT ALL') + '; ' +
+            text: 'the fullest telling: ' + g.text + ', ' + r.words + ' words; ' + a.items + ' of its 9 items show, ' + a.waiting + ' of the 5 that wait on him' + (a.waiting === 5 ? '' : ' ONLY') + (a.folded ? ' and +' + a.folded + (whole ? ' open in place' : ' DO NOT ALL OPEN') : whole ? '' : ', NOT ALL') + '; ' +
               (a.stale ? 'it says that a story changed since' : 'IT DOES NOT SAY that a story changed since'),
           };
         } finally {

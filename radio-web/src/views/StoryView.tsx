@@ -7,7 +7,8 @@ import { hm, span, when } from '@/lib/format';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, openItems, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, usd, writePick,
+  notePath, openFrom, openItems, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, tellsToday, usd,
+  writePick,
   type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
@@ -74,10 +75,11 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
   const goTo = useRef<string | null>(null);
   const openSession = (id: string, to: string) => {
     goTo.current = id;
+    if (to === 'here' && openId === id) return bring(); // open already: nothing is drawn again, so nothing else would
     if (to !== 'here') setDayPick(to === today ? null : to);
     setOpenId(id);
   };
-  useEffect(() => {
+  const bring = () => {
     const row = goTo.current && openId === goTo.current ? document.querySelector(`[data-session="${goTo.current}"]`) : null;
     if (!row) return;
     goTo.current = null;
@@ -85,7 +87,8 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
     const past = b.bottom + 16 - window.innerHeight;
     if (past > 0) window.scrollBy({ top: Math.min(past, b.top - 72) }); // under the bar at the top, however much is open
     else if (b.top < 72) window.scrollBy({ top: b.top - 72 });
-  });
+  };
+  useEffect(bring);
   const q = useQuery({
     queryKey: ['stories', pid, day],
     queryFn: () => api.stories(pid!, day),
@@ -251,8 +254,18 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
           </div>
         </Card>
       )}
-      {data?.telling && shown && today ? (
-        <DayTelling key={`${pid} ${data.telling.told_at}`} t={data.telling} day={shown} today={today} rows={sessions} days={days} marks={marks} onOpen={openSession} />
+      {data?.telling && shown ? (
+        <DayTelling
+          key={`${pid} ${data.telling.told_at}`}
+          t={data.telling}
+          day={shown}
+          today={today ?? shown}
+          rows={sessions}
+          days={days}
+          tells={tellsToday(sessions, noKey)}
+          marks={marks}
+          onOpen={openSession}
+        />
       ) : (
         data && !day && !data.telling_unreadable && sessions.length > 0 && (
           <p className="px-1 text-sm text-muted-fg">The day is not told yet{noKey ? '.' : ': Refresh tells it.'}</p>
@@ -298,6 +311,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
                 key={s.id}
                 s={s}
                 day={shown}
+                past={!!day}
                 hours={hours}
                 ticks={ticks}
                 open={openId === s.id}
@@ -450,10 +464,12 @@ function RouteLine({ route }: { route: ShownRoute }) {
 
 /** One session, one line: is it live, what it is, when it ran and what happened on its lane, who decided, what came out, what is open. */
 function SessionRow({
-  s, day, hours, ticks, open, onToggle, children,
+  s, day, past, hours, ticks, open, onToggle, children,
 }: {
   s: StorySession;
   day: string;
+  /** An earlier kept day. */
+  past: boolean;
   hours: number;
   ticks: { x: number; label: string }[];
   open: boolean;
@@ -497,7 +513,7 @@ function SessionRow({
               {s.carried && (
                 <span
                   className="shrink-0 rounded-full border px-1.5 text-[10px] text-muted-fg"
-                  title="Nothing is told of this session today yet: this is the line it had on that day."
+                  title={`Nothing ${past ? 'was told of this session on the day shown' : 'is told of this session today yet'}: this is the line it had on that day.`}
                 >
                   from {dayLabel(s.carried.day, day)}
                 </span>
@@ -514,7 +530,7 @@ function SessionRow({
             {s.unreadable ? (
               <span className="text-danger">Its kept story cannot be read</span>
             ) : s.carried ? (
-              'Nothing told today yet'
+              past ? 'Nothing told that day' : 'Nothing told today yet'
             ) : s.story ? (
               <RouteLine route={shownRoute(s.story.route, s.live)} />
             ) : (
@@ -563,7 +579,7 @@ function SessionRow({
 
 /**
  * The session's whole story: right now and what is still open first, then everything in the order it happened. With no
- * words today, the first two are where it stood at the end of an earlier day, and say so.
+ * words that day, the first two are where it stood at the end of an earlier day, and say so.
  */
 function SessionOpen({
   s, result, marks, readOnly, disabled, spinning, noKey, onRefresh,
@@ -581,7 +597,7 @@ function SessionOpen({
   const cost = checkText(s, result);
   const now = s.live && story?.now ? story.now : null;
   const was = s.carried ?? null;
-  const stood = was ? ` · as it stood on ${dayLabel(was.day, '')}` : '';
+  const stood = (d?: string | null) => (d ? ` · as it stood on ${dayLabel(d, '')}` : '');
   const open = openItems(s);
   return (
     <div className="space-y-4 border-t bg-muted/20 px-4 pb-4 pt-3 lg:pl-[3.25rem]">
@@ -602,7 +618,7 @@ function SessionOpen({
                 </>
               ) : (
                 <>
-                  <div className={cn(BOX_HEAD, 'text-muted-fg')}>{`Big picture${stood}`}</div>
+                  <div className={cn(BOX_HEAD, 'text-muted-fg')}>{`Big picture${stood(was?.day)}`}</div>
                   <p className="text-sm leading-relaxed">
                     <Marked text={was ? was.big_picture : story?.big_picture} marks={marks} />
                   </p>
@@ -610,7 +626,7 @@ function SessionOpen({
               )}
             </div>
             <div className="rounded-lg bg-warn/10 px-3.5 py-2.5">
-              <div className={cn(BOX_HEAD, 'text-warn')}>{`Still open · ${open.length}${stood}`}</div>
+              <div className={cn(BOX_HEAD, 'text-warn')}>{`Still open · ${open.length}${stood(openFrom(s))}`}</div>
               {open.length === 0 ? (
                 <p className="text-sm text-muted-fg">Nothing.</p>
               ) : (

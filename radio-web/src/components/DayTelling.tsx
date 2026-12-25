@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { hm } from '@/lib/format';
-import { dayLabel, restsOn, shownItems } from '@/lib/story';
+import { dayLabel, foldTelling, restsOn } from '@/lib/story';
 import type { StorySession, Telling, TellingItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -17,26 +17,33 @@ export type OpenSession = (id: string, to: string) => void;
  * session it rests on, and a click opens that row; one kept from an earlier telling says since which day. Until today is told it
  * is the last one kept, with its day.
  */
-export function DayTelling({ t, day, today, rows, days, marks, onOpen }: {
+export function DayTelling({ t, day, today, rows, days, tells, marks, onOpen }: {
   t: Telling;
   /** The day on the page. */
   day: string;
   today: string;
   rows: StorySession[];
   days: string[];
+  /** A Refresh would tell today. */
+  tells: boolean;
   marks: TermMarks;
   onOpen: OpenSession;
 }) {
   const own = t.day === day;
-  const list = { t, rows, days, marks, onOpen };
+  const [all, setAll] = useState(false);
+  const fold = all ? { waiting: t.waiting.length, next: t.next.length, wide: false } : foldTelling(t);
+  const list = { t, rows, days, marks, onOpen, onAll: () => setAll(true) };
   return (
-    <Card data-telling={t.day} className="grid gap-x-6 gap-y-3 px-5 py-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.15fr)]">
+    <Card
+      data-telling={t.day}
+      className={cn('grid gap-x-6 gap-y-3 px-5 py-2.5', fold.wide ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_5.5rem]' : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.15fr)]')}
+    >
       <div>
         <div className="mb-1 flex flex-wrap items-baseline gap-x-2 text-[11px] text-muted-fg">
           <span className={cn(HEAD, 'mb-0')}>{own ? (day === today ? 'Going on today' : 'Going on that day') : `Told on ${dayLabel(t.day, '')}`}</span>
           <span className="tabular-nums">
             {hm(t.told_at)}
-            {!own && ' · Refresh tells today'}
+            {!own && tells && ' · Refresh tells today'}
           </span>
           {t.stale && (
             <Badge variant="accent" className="px-1.5 py-0 text-[10px]">
@@ -48,16 +55,18 @@ export function DayTelling({ t, day, today, rows, days, marks, onOpen }: {
           <Marked text={t.standing} marks={marks} />
         </p>
       </div>
-      <Items name="waiting" head="Waiting on you" items={t.waiting} none="Nothing." colour="text-warn" {...list} />
-      <Items name="next" head="Next" items={t.next} none="Nothing named." colour="text-ok" {...list} />
+      <Items name="waiting" head="Waiting on you" items={t.waiting} n={fold.waiting} none="Nothing." colour="text-warn" {...list} />
+      <Items name="next" head="Next" items={t.next} n={fold.next} none="Nothing named." colour="text-ok" {...list} />
     </Card>
   );
 }
 
-function Items({ name, head, items, none, colour, t, rows, days, marks, onOpen }: {
+function Items({ name, head, items, n, none, colour, t, rows, days, marks, onOpen, onAll }: {
   name: 'waiting' | 'next';
   head: string;
   items: TellingItem[];
+  /** How many show; the rest are a "+N more". */
+  n: number;
   none: string;
   colour: string;
   t: Telling;
@@ -65,9 +74,8 @@ function Items({ name, head, items, none, colour, t, rows, days, marks, onOpen }
   days: string[];
   marks: TermMarks;
   onOpen: OpenSession;
+  onAll: () => void;
 }) {
-  const [all, setAll] = useState(false);
-  const n = all ? items.length : shownItems(items);
   return (
     <div>
       <div className={cn(HEAD, colour)}>{head}</div>
@@ -107,7 +115,7 @@ function Items({ name, head, items, none, colour, t, rows, days, marks, onOpen }
         })}
       </ul>
       {n < items.length && (
-        <button type="button" data-telling-more onClick={() => setAll(true)} className="mt-1 pl-3 text-[11px] text-accent hover:underline">
+        <button type="button" data-telling-more onClick={onAll} className="mt-1 pl-3 text-[11px] text-accent hover:underline">
           +{items.length - n} more
         </button>
       )}

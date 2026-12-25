@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, groupOutputs, kstHours,
-  lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, openItems, orderSessions, priceText, readPick, reduceRun,
-  restsOn, rowHover, rowTitle, runBusy, shownItems, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
+  IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, foldTelling, groupOutputs, kstHours,
+  lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, openFrom, openItems, orderSessions, priceText, readPick, reduceRun,
+  restsOn, rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, tellsToday, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
 import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession, Telling, TellingItem } from './types';
 
@@ -355,6 +355,7 @@ describe('a session that began before today and has no words today', () => {
     expect(openItems(session({ carried, story: none }))).toEqual(['SAMPLE a', 'SAMPLE b']);
     expect(openItems(session({ story: { ...none, open: ['SAMPLE c'] } }))).toEqual(['SAMPLE c']);
     expect(openItems(session({}))).toEqual([]);
+    expect([openFrom(session({ carried })), openFrom(session({ carried, story: { ...none, open: ['SAMPLE c'] } })), openFrom(session({ story: none }))]).toEqual(['2026-10-16', null, null]);
     const t = dayTotals([session({ carried }), session({ story: { ...none, open: ['SAMPLE c'] } })]);
     expect([t.sessions, t.told, t.open]).toEqual([2, 1, 3]);
   });
@@ -377,6 +378,24 @@ describe('the day in words', () => {
     ]);
   });
 
+  it('names a session whose row has no title of its own as the telling named it, never by its id', () => {
+    const bare = session({ id: 'b', short: '5a3b1e13', story: told({ big_picture: '' }) });
+    expect(restsOn(item('b'), t, [bare], days)).toEqual([{ id: 'b', name: 'SAMPLE index in four parts', to: 'here' }]);
+    expect(restsOn(item('b'), t, [{ ...bare, first_prompt: 'SAMPLE: go on with it' }], days)[0].name).toBe('SAMPLE index in four parts');
+    const carried = { day: '2026-10-16', headline: 'SAMPLE its own line', big_picture: '', now: null, open: [] };
+    expect(restsOn(item('b'), t, [{ ...bare, carried }], days)[0].name).toBe('SAMPLE its own line');
+  });
+
+  it('says that Refresh tells today only when it can', () => {
+    const words = session({ story: told() });
+    const line = session({ story: told({ big_picture: '' }), carried: { day: '2026-10-16', headline: 'SAMPLE', big_picture: '', now: null, open: [] } });
+    expect(tellsToday([], false)).toBe(false); // no session today: Refresh is off
+    expect(tellsToday([line], false)).toBe(false); // only lines from an earlier day: the last telling stands
+    expect(tellsToday([{ ...line, pending: 9 }], false)).toBe(true); // something unread in it may be words
+    expect(tellsToday([line, words], false)).toBe(true);
+    expect(tellsToday([words], true)).toBe(false); // no key
+  });
+
   it('goes nowhere for a session whose day is no longer kept, and names one it does not know by its id', () => {
     expect(restsOn(item('b'), t, [], ['2026-10-17'])[0].to).toBeNull();
     expect(restsOn(item('5a3b1e09-x'), t, [], days)[0]).toEqual({ id: '5a3b1e09-x', name: 'Session 5a3b1e09', to: null });
@@ -390,15 +409,16 @@ describe('the day in words', () => {
     expect(restsOn(kept, t, [session({ id: 'b' })], days)[0].to).toBe('here');
   });
 
-  it('shows the first items of a long telling and folds the rest, never fewer than three', () => {
-    const line = (n: number) => ({ ...item('a'), text: 'x'.repeat(n) });
-    expect(shownItems([line(40), line(40), line(40), line(40), line(40)])).toBe(5);
-    expect(shownItems([line(120), line(120), line(120), line(120), line(120)])).toBeLessThan(5);
-    expect(shownItems([line(240), line(240), line(240), line(240), line(240)])).toBe(3);
-    expect(shownItems([line(240)])).toBe(1);
-    const four = [line(90), line(90), line(90), line(90), line(90)];
-    expect([shownItems(four), shownItems(four.map((x) => ({ ...x, since: '2026-10-14' })))]).toEqual([5, 3]); // its day takes room too
-    expect(shownItems([])).toBe(0);
+  it('folds a long telling from its end: what waits on him keeps its place before anything next does', () => {
+    const lines = (n: number, k: number, since?: string) => Array.from({ length: k }, () => ({ ...item('a'), text: 'x'.repeat(n), ...(since ? { since } : {}) }));
+    const fold = (waiting: TellingItem[], next: TellingItem[]) => foldTelling({ waiting, next });
+    expect(fold(lines(40, 5), lines(40, 4))).toEqual({ waiting: 5, next: 4, wide: false }); // it all fits
+    expect(fold(lines(60, 5), lines(120, 4))).toEqual({ waiting: 5, next: 3, wide: false }); // a long Next folds alone
+    expect(fold(lines(120, 5), lines(120, 4))).toEqual({ waiting: 5, next: 0, wide: true }); // twenty words each: Waiting takes Next's room
+    expect(fold(lines(120, 5, '2026-10-14'), [])).toEqual({ waiting: 5, next: 0, wide: true });
+    expect(fold(lines(90, 5), lines(20, 1))).toEqual({ waiting: 5, next: 1, wide: false });
+    expect(fold(lines(90, 5, '2026-10-14'), lines(20, 1)).wide).toBe(true); // its day takes room too
+    expect(fold([], [])).toEqual({ waiting: 0, next: 0, wide: false });
   });
 
   it('hears that the day was told', () => {

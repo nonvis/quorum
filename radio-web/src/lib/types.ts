@@ -137,7 +137,7 @@ export interface StorySession {
   story: Story | null;
   /** Its kept story is there and cannot be read: `story` is null. */
   unreadable?: boolean;
-  /** Today's page only: it began before today and today's story has no words yet. Not there once it has. */
+  /** It began before the day on the page, and its story of that day has no words (yet). Not there once it has. */
   carried?: Carried;
 }
 

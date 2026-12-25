@@ -299,7 +299,7 @@ sessions, for an owner who wants the high-level view, not the code.
   stories alone, about 3,000 tokens (4,000 with the rules): for each of today's sessions with words its headline, big picture, what
   it is doing, route, decisions and who took them, open items and the counts of what came out (one that has only its line
   from an earlier day is given as that), and the last telling kept before today, however many days back. A long day drops
-  Claude's earlier decisions first, whole lines at a time. No transcript, no quote, no note text, nor whether a session is
+  Claude's earlier decisions first, whole lines at a time, chosen by the stories' words alone. No transcript, no quote, no note text, nor whether a session is
   live (one gone quiet is no story that changed); the Agent tab's sentence names it.
   Every item names the lines it rests on (`S1.open.3`, `S2.now`): code drops one that names a line the input does not
   hold, as it drops a quote no prompt holds. An item of the last telling that today's stories do not close can be kept
@@ -310,11 +310,14 @@ sessions, for an owner who wants the high-level view, not the code.
   names the other projects a session worked on, on that day or on its kept days before; what came out is counted for this
   project (a note under its folders, a commit or a push in its repos) apart from the rest; and the rule is to leave out
   every line about another project, and to keep one whose project is not clear out of the lists.
-- **The day's telling is kept** under the sha256 of what was sent, in
-  `.quorum/radio/stories/<YYYY-MM-DD>/day/<project>.json`, so it goes with its day: nothing new → no call, $0; no session with
-  words → no call. One session's Refresh does not tell the day; the telling then says that a story changed since. A
+- **The day's telling is kept** in `.quorum/radio/stories/<YYYY-MM-DD>/day/<project>.json`, so it goes with its day, under the
+  sha256 of its stories' words: headlines, big pictures, what each is doing, routes, decisions and open items. The day is told
+  again exactly when the page says that a story changed since; how much came out, where else a session worked and whether it is
+  live decide nothing, so a commit alone, or a session gone quiet, is $0. No session with words → no call; with only lines from
+  an earlier day, the last telling stands and there is no call either (one, when none is kept). One session's Refresh does not tell the
+  day; the telling then says that a story changed since. A
   refused key or the cap stops it in a check's words, and a telling that fails leaves the kept one as it was; a session that
-  could not be checked does not hold it back. A file that cannot be read is said, and set beside as `.unreadable` when the
+  could not be checked does not hold it back. A file that cannot be read, or is not in the shape a telling is kept in, is said, and set beside as `.unreadable` when the
   day is told again.
 - **The page.** Radio Studio's Story draws a project's day at a glance from what the stories
   already store ($0, no call): a tile per active project with its 14 kept days and today's sessions,
@@ -326,7 +329,8 @@ sessions, for an owner who wants the high-level view, not the code.
 - **A session that began before today keeps its line.** While today's story of it has no words (not checked yet, or
   tools alone since midnight), its row and the readout carry where it stood on the latest kept day that has them: the
   headline, the big picture and the open items, marked with that day, and the band counts what it left open. Read from
-  the earlier day's file: no call, nothing written; gone once today's story has words of its own.
+  the earlier day's file: no call, nothing written; gone once today's story has words of its own. An earlier kept day reads such
+  a session the same way, as it stood on the day before it.
 - **The headline and the route.** The same check also returns what the session is about in at most 8
   words, and its stages in order as at most 6 stops of at most 3 words, each done, now, todo or stuck.
   The program holds those limits whatever the model writes (a line it cuts does not end on a joining
@@ -473,10 +477,12 @@ model. It is never a login item and never restarts itself.
   headline it had, with its day, its open items in the band's count and, opened, all of it as it stood then. Two more hold
   the telling: every item whole and naming its session, each name's click opening that row in the window, an item kept from the
   day before saying since when, yesterday's
-  with its day when today is not told (and a click on a session that is not on today's page opening it on its own day), one
+  with its day when today is not told (and a click on a session that is not on today's page opening it on its own day), a second
+  press bringing an open row back, the telling there when the tiles' read fails, one
   line when neither is, nothing asked of a model; and the fullest telling that can be kept (60 words, nine items of 20) under the same
-  two bars, its last items folded into a `+N more` that opens in place. A fifteenth has tellings two and three days back
-  and none since, and today opens on the latest. One of Story's fifteen checks takes a narrower
+  two bars, what is next folded into a `+N more` that opens in place before anything that waits on the owner is. A fifteenth has
+  tellings two and three days back and none since, and today opens on the latest; a sixteenth, an earlier day on which a session
+  only ran tools, titled by the line it had before it, in its row and in that day's telling. One of Story's sixteen checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, with no sideways
   scroll. Ten more hold Trend's

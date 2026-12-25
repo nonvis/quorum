@@ -278,6 +278,11 @@ export function openItems(s: Pick<StorySession, 'story' | 'carried'>): string[] 
   return own.length ? own : (s.carried?.open ?? []);
 }
 
+/** The day the open items shown are from, when they are not the story's own. */
+export function openFrom(s: Pick<StorySession, 'story' | 'carried'>): string | null {
+  return s.carried && !s.story?.open.length ? s.carried.day : null;
+}
+
 /** The day's band: every session's counts, added. */
 export function dayTotals(sessions: StorySession[]): DayTotals {
   const t: DayTotals = { sessions: sessions.length, live: 0, told: 0, you: 0, claude: 0, open: 0, kinds: noKinds() };
@@ -365,7 +370,7 @@ export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_promp
 // ── the day in words ──────────────────────────────────────────────────────────────────────────────────
 
 /**
- * The sessions an item rests on: each by its row's name when it is on the page and else as the telling named it, and where a
+ * The sessions an item rests on: each by its row's own title when that has one and else as the telling named it, and where a
  * click goes: `here` (its row), the kept day whose story of it the item reads, or nowhere once that day has gone.
  */
 export function restsOn(
@@ -375,16 +380,36 @@ export function restsOn(
     const row = rows.find((s) => s.id === id);
     const was = t.sessions.find((s) => s.id === id);
     const day = item.days?.[i] ?? was?.day;
-    const name = row ? rowTitle(row, 26) : cut(was?.title || `Session ${id.slice(0, 8)}`, 26);
+    const name = cut((row && (about(row.story) || about(row.carried))) || was?.title || `Session ${id.slice(0, 8)}`, 26);
     return { id, name, to: row ? 'here' : day && days.includes(day) ? day : null };
   });
 }
 
-/** How many of a list's items show before a click: all while they stay within about ten lines, never fewer than three. */
-export function shownItems(items: Pick<TellingItem, 'text' | 'since'>[]): number {
-  let lines = 0;
-  const past = items.findIndex((x) => (lines += Math.ceil((x.text.length + (x.since ? 46 : 30)) / 62)) > 10);
-  return past < 0 ? items.length : Math.min(items.length, Math.max(3, past));
+export interface Fold {
+  /** How many of each list show before a click. */
+  waiting: number;
+  next: number;
+  /** Waiting has Next's room beside its own: only the head of Next stands there, with how many are folded. */
+  wide: boolean;
+}
+
+/**
+ * What of a telling shows before a click, so the day under it stays in the window: about ten lines a list. A long Next folds
+ * alone; when it is Waiting that is too long, Next gives up its place and folds whole before anything that waits on him does.
+ */
+export function foldTelling(t: Pick<Telling, 'waiting' | 'next'>): Fold {
+  const fits = (items: TellingItem[], width: number) => {
+    let lines = 0;
+    const past = items.findIndex((x) => (lines += Math.ceil((x.text.length + (x.since ? 46 : 30)) / width)) > 10);
+    return past < 0 ? items.length : Math.max(3, past);
+  };
+  const wide = fits(t.waiting, 62) < t.waiting.length;
+  return { waiting: wide ? fits(t.waiting, 115) : t.waiting.length, next: wide ? 0 : fits(t.next, 62), wide };
+}
+
+/** Whether a Refresh would tell today: there is a key, and a session with words of today, or with something not read yet. */
+export function tellsToday(rows: StorySession[], noKey: boolean): boolean {
+  return !noKey && rows.some((s) => s.pending > 0 || !!about(s.story));
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */
