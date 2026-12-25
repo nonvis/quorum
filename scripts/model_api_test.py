@@ -170,7 +170,7 @@ class CallCase(Base):
         self.assertEqual(h["content-type"], "application/json")
         self.assertEqual(h["anthropic-beta"], "server-side-fallback-2026-07-01")
         b = req["body"]
-        self.assertEqual(b["model"], "claude-sonnet-5-5")
+        self.assertEqual(b["model"], "claude-sonnet-5-6")
         self.assertEqual(b["max_tokens"], 1234)
         self.assertEqual(b["system"], "sys")
         self.assertEqual(b["messages"], [{"role": "user", "content": "hello"}])
@@ -183,7 +183,8 @@ class CallCase(Base):
         self.assertNotIn(KEY, json.dumps(r))
 
     def test_haiku_gets_no_fallback_and_opus_and_fable_do(self):
-        for model, beta in (("claude-haiku-5-5", False), ("claude-opus-5-5", True), ("claude-fable-5-2", True)):
+        for model, beta in (("claude-haiku-5-5", False), ("claude-opus-5-5", True), ("claude-fable-5-2", True),
+                            ("claude-sonnet-5-5", True), ("claude-sonnet-5-6", True), ("claude-opus-5-6", True)):
             t = Recorder(reply(model=model))
             model_api.call("s", "u", model=model, transport=t)
             req = t.requests[0]
@@ -205,6 +206,15 @@ class CallCase(Base):
     def test_an_answer_cut_short_says_so_and_what_it_cost(self):
         with self.assertRaisesRegex(model_api.ModelError, r"cut off at its limit \(4000 tokens\).*not kept; it cost \$0\.0070: try again"):
             model_api.call("s", "u", transport=Recorder(reply("half", stop="max_tokens")))
+        self.assertEqual(model_api.spend_month()["calls"], 1)
+
+    def test_an_answer_the_api_stopped_for_its_form_is_never_read(self):
+        # Sonnet 5.6 and Opus 5.6 can end a schema-bound answer as a 200 with this stop reason: what came back may be cut short
+        # or, as here, look whole. It is paid for and never taken as the answer.
+        schema = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}
+        with self.assertRaisesRegex(model_api.ModelError,
+                                    r"stopped by the API: it did not come out in the form asked for, so it was not kept; it cost \$0\.0070: try again"):
+            model_api.call("s", "u", schema=schema, transport=Recorder(reply('{"a": "x"}', stop="schema_enforcement_failed")))
         self.assertEqual(model_api.spend_month()["calls"], 1)
 
     def test_an_answer_that_breaks_its_schema_is_an_error_and_not_an_empty_answer(self):
@@ -542,7 +552,7 @@ class ModelsCase(Base):
             model_api.list_models(transport=must_not_send)
 
     def test_the_model_defaults_to_sonnet_and_must_have_a_price(self):
-        self.assertEqual(model_api.get_model(), "claude-sonnet-5-5")
+        self.assertEqual(model_api.get_model(), "claude-sonnet-5-6")
         model_api.set_model("claude-haiku-5-5")
         self.assertEqual(model_api.get_model(), "claude-haiku-5-5")
         for bad in ("gpt-4o", "", "claude sonnet"):
@@ -563,7 +573,7 @@ class FakeCase(Base):
         self.assertEqual(model_api.call("s", "u")["text"], "Fake reply.")
         self.assertFalse((self.dir / "anthropic-spend.json").exists())
         self.assertFalse((self.dir / "anthropic.key").exists())
-        self.assertEqual([m["id"] for m in model_api.list_models()][0], "claude-sonnet-5-5")
+        self.assertEqual([m["id"] for m in model_api.list_models()][0], "claude-sonnet-5-6")
 
     def test_a_callers_fake_reply_writes_the_fake_text_and_is_used_only_by_the_fake(self):
         os.environ["QUORUM_MODEL_FAKE"] = "1"

@@ -372,8 +372,11 @@ the Anthropic Messages API on **Quorum's own key**, `~/.config/quorum/anthropic.
 (0600 in a 0700 folder; `QUORUM_CONFIG_DIR` overrides), never another app's. The
 key is never returned, logged or printed; Radio Studio shows its last 4. Calls
 send no sampling knobs, ask for JSON by schema where the code parses it, and on
-Sonnet 5.5, Opus 5.5 and Fable models enable the server-side refusal fallback; a
-final refusal is an error. Retries: 429 / 5xx / 529, twice, honouring
+Sonnet 5.6 and 5.5, Opus 5.6 and 5.5 and Fable models enable the server-side refusal fallback; a
+final refusal is an error. A host with no model chosen on the Agent tab asks `claude-sonnet-5-6`.
+A story check may answer in up to 6,000 tokens (a model's thinking counts toward the limit); an
+answer cut at its limit, or one the API stops because it never fit the schema
+(`schema_enforcement_failed`), is an error that says what it cost and is never read. Retries: 429 / 5xx / 529, twice, honouring
 `retry-after`. **The cap** is a fixed $40 a month (#141), a hard stop before a
 request leaves: the month's spend plus the request's worst case (its bytes counted as
 input tokens, `max_tokens` as output, at list rates) must fit, or nothing is

@@ -784,6 +784,21 @@ class CheckCase(Base):
         self.assertEqual(s["pending"], 0)
         self.assertEqual(r["sessions"][0]["added"], {"decisions": 2, "outputs": 4})
 
+    def test_a_check_asks_the_agents_model_and_leaves_room_for_a_whole_answer(self):
+        """One telling of seven was cut at 3,000 tokens and paid for (a model's thinking counts toward the limit): a check may
+        answer in 6,000, and a host with no model chosen asks Sonnet 5.6, with the refusal fallback."""
+        self.fx.a_day()
+        asked = []
+
+        class Asked(Recording):
+            def __call__(self, method, url, headers, body, timeout):
+                b = json.loads(body)
+                asked.append((b["model"], b["max_tokens"], b.get("fallbacks"), headers.get("anthropic-beta")))
+                return super().__call__(method, url, headers, body, timeout)
+
+        self.fx.refresh("sampleapp", Asked({"big_picture": "bp"}))
+        self.assertEqual(asked, [("claude-sonnet-5-6", 6000, "default", model_api.FALLBACK_BETA)])
+
     def test_an_unchanged_second_check_makes_no_call(self):
         self.fx.a_day()
         self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))

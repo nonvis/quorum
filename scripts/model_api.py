@@ -36,10 +36,10 @@ import spend_readout
 
 API = "https://api.anthropic.com"
 VERSION = "2026-10-21"
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 MONTHLY_CAP_USD = 40.0       # #141 (12-18: $20 → $40; #138 had $5 → $20); no knob
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5")   # and every Fable model; never Haiku
+FALLBACK_MODELS = ("claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-6", "claude-opus-5-5")   # and every Fable model; never Haiku
 RETRY_STATUS = (429, 500, 502, 503, 529)
 RETRIES = 2
 TIMEOUT = 240
@@ -412,7 +412,8 @@ def http_transport(method, url, headers, body, timeout):
             getattr(why, "strerror", None) or why))
 
 
-FAKE_MODELS = [{"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
+FAKE_MODELS = [{"id": "claude-sonnet-5-6", "display_name": "Claude Sonnet 5.6"},
+               {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
                {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"},
                {"id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5"}]
 
@@ -664,6 +665,8 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
         raise ModelError("the model refused (%s)" % cat)
     if stop == "max_tokens":
         raise ModelError("Claude's answer was cut off at its limit (%d tokens), %s" % (int(max_tokens), lost))
+    if stop == "schema_enforcement_failed":   # Sonnet 5.6, Opus 5.6: the output never fit the schema; its JSON may be cut short
+        raise ModelError("Claude's answer was stopped by the API: it did not come out in the form asked for, %s" % lost)
     js = None
     if schema:
         try:
