@@ -346,6 +346,16 @@ describe('the headline and the route', () => {
     expect(rowHover(session({ started: '2026-11-28T00:10:00Z', last: '2026-11-28T00:10:30Z', first_prompt: null }))).toBe('09:10');
   });
 
+  it('leads the hover with the whole headline, so one the row cuts is still read', () => {
+    const at = { started: '2026-11-28T00:10:00Z', last: '2026-11-28T02:40:00Z', first_prompt: 'SAMPLE: rebuild\n  the parser' };
+    const headline = 'SAMPLE parser rebuilt around the token table, three passes moved';
+    const s = session({ ...at, story: told({ headline }) });
+    expect(rowTitle(s, 60)).toBe('SAMPLE parser rebuilt around the token table, three passes…');
+    expect(rowHover(s)).toBe(`${headline} · 09:10–11:40 · SAMPLE: rebuild the parser`);
+    expect(rowHover(session({ ...at, story: told({ headline: null }) }))).toBe('09:10–11:40 · SAMPLE: rebuild the parser');   // told before headlines
+    expect(rowHover(session({ ...at, story: null }))).toBe('09:10–11:40 · SAMPLE: rebuild the parser');
+  });
+
   it('titles a row by its headline when the story has one', () => {
     const bp = 'The gate moved before the screen. Then the note was written.';
     expect(rowTitle(session({ story: told({ headline: 'SAMPLE gate before the screen', big_picture: bp }) }))).toBe('SAMPLE gate before the screen');

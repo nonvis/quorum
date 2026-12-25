@@ -343,9 +343,9 @@ export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story
   return cut(t, max);
 }
 
-/** What a row's title says on hover: when the session ran (KST), then its first prompt. */
-export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_prompt'>): string {
-  return [span(s.started, s.last), cleanPrompt(s.first_prompt)].filter(Boolean).join(' · ');
+/** What a row's title says on hover: its whole headline when it has one, when the session ran (KST), then its first prompt. */
+export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_prompt' | 'story'>): string {
+  return [(s.story?.headline ?? '').trim(), span(s.started, s.last), cleanPrompt(s.first_prompt)].filter(Boolean).join(' · ');
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */
