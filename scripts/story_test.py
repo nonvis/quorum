@@ -145,18 +145,25 @@ class Transcript:
 
 
 class Recording:
-    """The model: records each request's prompt and answers with the next scripted story reply."""
+    """The model: records each request's prompt and answers with the next scripted story reply. The project's day (a request
+    whose answer has a `standing`) is kept apart, in `days`, and answered with `day`."""
 
-    def __init__(self, *replies):
+    def __init__(self, *replies, day=None):
         self.replies = list(replies)
-        self.prompts = []
+        self.prompts, self.days, self.asked = [], [], []
+        self.day = day or {}
 
     def __call__(self, method, url, headers, body, timeout):
         b = json.loads(body)
-        self.prompts.append(b["messages"][0]["content"])
-        r = self.replies.pop(0) if len(self.replies) > 1 else (self.replies[0] if self.replies else {})
-        full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": [], "headline": "", "route": []}
-        full.update(r)
+        self.asked.append(b)
+        if "standing" in b["output_config"]["format"]["schema"]["properties"]:
+            self.days.append(b["messages"][0]["content"])
+            full = dict({"standing": "SAMPLE: the day.", "waiting": [], "next": []}, **self.day)
+        else:
+            self.prompts.append(b["messages"][0]["content"])
+            r = self.replies.pop(0) if len(self.replies) > 1 else (self.replies[0] if self.replies else {})
+            full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": [], "headline": "", "route": []}
+            full.update(r)
         return 200, {}, json.dumps({"model": b["model"], "content": [{"type": "text", "text": json.dumps(full)}],
                                     "stop_reason": "end_turn",
                                     "usage": {"input_tokens": len(body) // 4, "output_tokens": 40}}).encode()
@@ -595,6 +602,23 @@ class SentLineCase(Base):
                "Big picture then: ": "its big picture", "Doing then: ": "what it was doing", "Open then:": "what it left open",
                "  - ": "what it left open"}
 
+    DAY = {"The project's day: ": "its day goes once more", "Yesterday": "yesterday's telling of the project", "Waited on Sang then": "yesterday's telling of the project",
+           "Next then": "yesterday's telling of the project", "=== S": "its headline, whether it is live", "[S0.big_picture] ": "its big picture",
+           "[S0.now] ": "what it is doing", "Route: ": "its route", "Decisions today:": "its decisions", "[S0.decision.0] ": "its decisions",
+           "Open": "its open items", "[S0.open.0] ": "its open items", "Came out today: ": "how much came out"}
+
+    def test_every_line_of_the_day_s_telling_is_of_a_kind_the_owner_was_told(self):
+        for kind in ("After a project's Refresh its day goes once more, from its stories", "for each of today's sessions its headline, whether it is live, its "
+                     "big picture, what it is doing, its route, its decisions, its open items and how much came out",
+                     "for one with nothing told today, where it stood", "yesterday's telling of the project"):
+            self.assertIn(kind, radio_web.SENT_LINE)
+        text = DayCase.whole(self)
+        for x in [x for x in text.split("\n") if x and not x.startswith("  - ")]:         # the dashed ones are yesterday's, under their heads
+            x = re.sub(r"^\[S\d+\.([a-z_]+)(\.\d+)?\]", lambda m: "[S0.%s%s]" % (m[1], ".0" if m[2] else ""), x)
+            [kind] = [k for head, k in self.DAY.items() if x.startswith(head)] or [None]
+            self.assertIsNotNone(kind, x)
+            self.assertIn(kind, radio_web.SENT_LINE)
+
     def test_every_line_of_where_an_earlier_day_stood_is_of_a_kind_the_owner_was_told(self):
         t = self.fx.session(self.fx.repo)
         t.prompt("SAMPLE: move the ledgers", ts(1))
@@ -806,7 +830,7 @@ class CheckCase(Base):
 
     def test_a_check_asks_the_agents_model_and_leaves_room_for_a_whole_answer(self):
         """One telling of seven was cut at 3,000 tokens and paid for (a model's thinking counts toward the limit): a check may
-        answer in 6,000, and a host with no model chosen asks Sonnet 5.6, with the refusal fallback."""
+        answer in 6,000 (the day's telling after it in 4,000), and a host with no model chosen asks Sonnet 5.6, with the refusal fallback."""
         self.fx.a_day()
         asked = []
 
@@ -817,7 +841,7 @@ class CheckCase(Base):
                 return super().__call__(method, url, headers, body, timeout)
 
         self.fx.refresh("sampleapp", Asked({"big_picture": "bp"}))
-        self.assertEqual(asked, [("claude-sonnet-5-6", 6000, "default", model_api.FALLBACK_BETA)])
+        self.assertEqual(asked, [("claude-sonnet-5-6", n, "default", model_api.FALLBACK_BETA) for n in (6000, 4000)])
 
     def test_an_unchanged_second_check_makes_no_call(self):
         self.fx.a_day()
@@ -866,7 +890,7 @@ class CheckCase(Base):
         self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
         tid = t.tool("Bash", {"command": 'git commit -qm "Tools only" && git log --oneline -1'}, ts(4))
         t.result(tid, "def5678 Tools only", ts(4, 1))
-        r = self.fx.refresh("sampleapp", never)
+        r = self.fx.refresh("sampleapp", never, session=t.sid)      # the session's own Refresh: a project's tells the day, whose counts changed
         self.assertEqual(r["sessions"][0]["added"], {"decisions": 0, "outputs": 1})
         out = self.fx.view("sampleapp")["sessions"][0]["story"]["outputs"]
         self.assertEqual([(o["text"], o["new"]) for o in out if o["kind"] == "commit"][-1], ("Tools only", True))
@@ -1016,7 +1040,7 @@ class CheckCase(Base):
     def test_the_view_shape_is_the_contract(self):
         self.fx.a_day()
         v = self.fx.view("sampleapp")
-        self.assertEqual(set(v), {"project", "name", "day", "sessions"})
+        self.assertEqual((set(v), v["telling"]), ({"project", "name", "day", "sessions", "telling"}, None))
         self.assertEqual(v["day"], "2026-10-17")
         s = v["sessions"][0]
         self.assertEqual(set(s), {"id", "short", "started", "last", "live", "first_prompt", "cwd", "checked_at",
@@ -1682,7 +1706,7 @@ class BrokenCase(Base):
         def down(*a):
             raise model_api.ModelError("SAMPLE: no network")
         self.assertEqual(len(self.fx.refresh("sampleapp", down)["errors"]), 1)
-        self.assertEqual((p.read_bytes(), [f.name for f in p.parent.iterdir()]), (half, [p.name]))    # a failed check moves nothing
+        self.assertEqual((p.read_bytes(), [f.name for f in p.parent.iterdir() if f.is_file()]), (half, [p.name]))    # a failed check moves nothing
         self.assertEqual(self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE told again"}))["errors"], [])
         [s] = self.fx.view("sampleapp")["sessions"]
         self.assertEqual((s["story"]["big_picture"], "unreadable" in s), ("SAMPLE told again", False))
@@ -2224,7 +2248,7 @@ class AnsweredCase(Base):
         self.assertEqual(self.checks()[-1]["answered"], {"headline_words": 0, "route_stops": 0, "stop_words": 0})
         tid = t.tool("Bash", {"command": 'git commit -qm "Tools only" && git log --oneline -1'}, ts(4))
         t.result(tid, "def5678 Tools only", ts(4, 1))
-        self.fx.refresh("sampleapp", never)
+        self.fx.refresh("sampleapp", never, session=t.sid)
         last = self.checks()[-1]
         self.assertIsNone(last["tokens"])
         self.assertIsNone(last["answered"])
@@ -2471,6 +2495,301 @@ class StoodCase(Base):
         self.assertTrue(all(x.endswith("…") for x in items[1:]))
         self.assertLessEqual(len(stood), 1700)                                           # about 1,500 characters and the lines' own heads
         self.assertGreater(len(stood), 1400)
+
+
+class DayCase(Base):
+    """The project's day in words: one telling per project and day, on the project's Refresh, after the sessions' checks. One call
+    when what it reads has changed and none when it has not; each item it waits on or can head to next rests on a line of that
+    input; what stops a check stops it in the same words; kept with the day, a broken file beside it."""
+    A, B = "5e551000-aaaa-bbbb-cccc-000000000001", "5e551000-aaaa-bbbb-cccc-000000000002"
+    STORY = {"headline": "SAMPLE export planned in three options", "big_picture": "SAMPLE: option two is picked.", "now": "SAMPLE: writing the prompt.",
+             "route": [{"label": "Options drafted", "state": "done"}, {"label": "Waits for go", "state": "stuck"}],
+             "new_decisions": [{"text": "SAMPLE: option two", "by": "you", "quote": "option two"}, {"text": "SAMPLE: priced in days", "by": "claude", "quote": ""}],
+             "open": ["SAMPLE: the run prompt waits for his word", "SAMPLE: the file format is not ruled"]}
+    TELLING = {"standing": "SAMPLE: the export is planned and its run waits for you.",
+               "waiting": [{"text": "SAMPLE: say whether the export's run starts", "refs": ["S1.open.1", "S1.route.2"]}],
+               "next": [{"text": "SAMPLE: rule the export's file format", "refs": ["S1.open.2"]}]}
+
+    def path(self, day="2026-10-17"):
+        return self.fx.store_root / "stories" / day / "day" / "sampleapp.json"
+
+    def a_session(self, sid=A, at=None, text="SAMPLE: option two, SAMPLE-HIS-WORDS"):
+        t = self.fx.session(self.fx.repo, sid)
+        t.prompt(text, at or ts(1))
+        return t
+
+    def tell(self, *replies, day=None, **kw):
+        rec = Recording(*replies or (self.STORY,), day=day or self.TELLING)
+        r = self.fx.refresh("sampleapp", rec, **kw)
+        return rec, r
+
+    def goes_on(self, t, text, at, now):
+        t.prompt(text, at)
+        os.utime(t.path, ((now - timedelta(minutes=2)).timestamp(),) * 2)
+
+    def telling(self, **kw):
+        return self.fx.view("sampleapp", **kw)["telling"]
+
+    def whole(self):
+        """The input with every kind of line in it: day two, one session told today and one with its line from the day before."""
+        a, b = DayCase.a_session(self), DayCase.a_session(self, DayCase.B, ts(2), "SAMPLE: the index")
+        self.fx.refresh("sampleapp", Recording(DayCase.STORY, dict(DayCase.STORY, headline="SAMPLE index in four parts"), day=DayCase.TELLING))
+        DayCase.goes_on(self, a, "SAMPLE: go on", ts2(15, 10), NOW2)
+        tid = b.tool("Bash", {"command": 'git commit -q -m "SAMPLE part four"'}, ts2(15, 20))
+        b.result(tid, "[main 5a3e1f7] SAMPLE part four", ts2(15, 20))
+        os.utime(b.path, ((NOW2 - timedelta(minutes=30)).timestamp(),) * 2)
+        rec = Recording(DayCase.STORY, day=DayCase.TELLING)
+        r = self.fx.refresh("sampleapp", rec, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), len(rec.days)), ([], 1, 1))
+        return rec.days[0]
+
+    def test_the_project_s_refresh_tells_the_day_once(self):
+        self.a_session()
+        rec, r = self.tell()
+        self.assertEqual((r["errors"], len(rec.prompts), len(rec.days)), ([], 1, 1))
+        ask = rec.asked[-1]                                         # after the checks
+        self.assertEqual((ask["model"], ask["max_tokens"], ask["output_config"]["effort"]), ("claude-sonnet-5-6", 4000, "low"))
+        self.assertGreater(r["day"]["cost_usd"], 0)
+        self.assertAlmostEqual(r["cost_usd"], r["day"]["cost_usd"] + r["sessions"][0]["cost_usd"], places=6)
+        self.assertEqual(model_api.spend_month(NOW)["calls"], 2)
+        t = self.telling()
+        self.assertEqual((t["day"], t["stale"], t["standing"]), ("2026-10-17", False, self.TELLING["standing"]))
+        self.assertEqual(t["waiting"], [{"text": "SAMPLE: say whether the export's run starts", "refs": ["S1.open.1", "S1.route.2"], "sessions": [self.A]}])
+        self.assertEqual(t["next"], [{"text": "SAMPLE: rule the export's file format", "refs": ["S1.open.2"], "sessions": [self.A]}])
+        self.assertEqual(t["sessions"], [{"id": self.A, "title": self.STORY["headline"], "day": "2026-10-17"}])
+        self.assertEqual((t["told_at"], t["model"], t["cost_usd"]), ("2026-10-17T05:00:00Z", "claude-sonnet-5-6", r["day"]["cost_usd"]))
+        kept = self.path().read_bytes()
+        r = self.fx.refresh("sampleapp", never)                     # nothing changed: no call, $0
+        self.assertEqual((r["errors"], r["cost_usd"], r["day"]), ([], 0.0, {"told": False, "cost_usd": 0.0}))
+        self.assertEqual(self.path().read_bytes(), kept)
+
+    def test_what_it_reads_is_the_stories_and_nothing_else(self):
+        text = self.whole()
+        self.assertTrue(text.startswith("The project's day: SampleApp, 2026-10-18 (KST)."))
+        self.assertIn("Yesterday's telling (2026-10-17): SAMPLE: the export is planned and its run waits for you.\nWaited on Sang then:\n"
+                      "  - SAMPLE: say whether the export's run starts\nNext then:\n  - SAMPLE: rule the export's file format\n", text)
+        self.assertIn("=== S1 · SAMPLE export planned in three options · live ===\n[S1.big_picture] SAMPLE: option two is picked.\n"
+                      "[S1.now] Doing now: SAMPLE: writing the prompt.\nRoute: [S1.route.1] Options drafted (done) › [S1.route.2] Waits for go (stuck)\n"
+                      "Open:\n[S1.open.1] SAMPLE: the run prompt waits for his word\n[S1.open.2] SAMPLE: the file format is not ruled\n"
+                      "Decisions today:\n[S1.decision.1] Sang: SAMPLE: option two\n[S1.decision.2] Claude: SAMPLE: priced in days\n"
+                      "Came out today: nothing\n", text)
+        self.assertIn("=== S2 · SAMPLE index in four parts · not live · nothing told today: this is how it stood at the end of 2026-10-17 ===\n"
+                      "[S2.big_picture] SAMPLE: option two is picked.\n[S2.now] Doing then: SAMPLE: writing the prompt.\n"
+                      "Open then:\n[S2.open.1] SAMPLE: the run prompt waits for his word\n", text)
+        self.assertIn("Came out today: 1 commit", text)
+        for never_sent in ("SAMPLE-HIS-WORDS", "go on", "part four", "(your words", "5a3e1f7"):   # no prompt, no quote, no transcript, no title of what came out
+            self.assertNotIn(never_sent, text)
+
+    def test_an_item_that_rests_on_no_line_of_the_input_is_dropped(self):
+        self.a_session()
+        item = lambda *refs: {"text": "SAMPLE item on %s" % ", ".join(refs), "refs": list(refs)}
+        good = item("S1.open.1")
+        self.tell(day={"standing": "SAMPLE: the day.",
+                       "waiting": [item("S1.open.9"), good, item(), item("S1"), item("S2.open.1"), item("S1.open.1", "S1.open.9"), item("SAMPLE"),
+                                   {"text": "", "refs": ["S1.open.1"]}, "SAMPLE: not an item", {"text": "SAMPLE: no refs"}],
+                       "next": [item("[S1.route.2]"), item("S1.decision.3"), item("S1.decision.2", "S1.now", "S1.big_picture"), good]})
+        t = self.telling()
+        self.assertEqual([x["text"] for x in t["waiting"]], [good["text"]])
+        self.assertEqual([x["refs"] for x in t["next"]], [["S1.route.2"], ["S1.decision.2", "S1.now", "S1.big_picture"]])      # and one said twice is said once
+        self.assertEqual(json.loads(self.path().read_text())["dropped"], 8)
+
+    def test_the_program_holds_the_limits(self):
+        self.a_session()
+        many = [{"text": "SAMPLE %d " % n + "word " * 30, "refs": ["S1.open.1"]} for n in range(9)]
+        self.tell(day={"standing": "SAMPLE one two three. " * 15 + "SAMPLE the last one is cut here", "waiting": many[:7], "next": many[1:]})
+        t = self.telling()
+        self.assertEqual((len(t["waiting"]), len(t["next"])), (5, 4))
+        self.assertTrue(all(len(x["text"].split()) == 20 and x["text"].endswith("…") for x in t["waiting"] + t["next"]))
+        self.assertEqual((len(t["standing"].split()), t["standing"][-1]), (60, "."))        # it ends with a whole sentence
+
+    def test_a_long_day_is_bounded_and_keeps_what_is_open(self):
+        long = dict(self.STORY, big_picture="SAMPLE " + "big " * 180, open=["SAMPLE-OPEN-%d " % n + "open " * 10 for n in range(9)],
+                    new_decisions=[{"text": "SAMPLE-CALL-%02d " % n + "call " * 30, "by": "claude", "quote": ""} for n in range(11)]
+                    + [{"text": "SAMPLE-RULING", "by": "you", "quote": ""}])
+        for n in range(1, 7):
+            self.a_session("5e55100%d-aaaa-bbbb-cccc-000000000001" % n, ts(1, n), "SAMPLE: part %d" % n)
+        rec, r = self.tell(long)
+        [text] = rec.days
+        self.assertLessEqual(len(text), story.DAY_CHARS)
+        self.assertGreater(len(text), story.DAY_CHARS * 0.8)
+        self.assertEqual(len(re.findall(r"(?m)^=== S\d ", text)), 6)
+        self.assertEqual(text.count("SAMPLE-OPEN-"), 54)                      # what is open goes before what was decided
+        self.assertRegex(text, r"\(\+\d+ more decisions not shown\)")
+        self.assertEqual(self.tell(long, day={"standing": "SAMPLE", "waiting": [], "next": []})[1]["errors"], [])
+
+    def test_no_session_with_words_no_telling(self):
+        t = self.a_session()
+        r = self.fx.refresh("sampleapp", lambda *a: (400, {}, b"{}"))        # its check failed: nothing is told of it
+        self.assertEqual((len(r["errors"]), r["day"], self.telling()), (1, None, None))
+        self.assertFalse(self.path().exists())
+        self.assertEqual(self.tell()[1]["day"]["told"], True)
+        del t
+
+    def test_one_session_s_refresh_leaves_the_day_as_told_and_it_says_a_story_changed(self):
+        t = self.a_session()
+        self.tell()
+        kept = self.path().read_bytes()
+        self.goes_on(t, "SAMPLE: the format is CSV", ts(3), NOW)
+        rec, r = self.tell(dict(self.STORY, open=["SAMPLE: the run prompt waits for his word"]), session=t.sid)
+        self.assertEqual((len(rec.prompts), len(rec.days), r["day"], self.path().read_bytes()), (1, 0, None, kept))
+        self.assertEqual((self.telling()["stale"], self.telling()["standing"]), (True, self.TELLING["standing"]))
+        rec, r = self.tell(day=dict(self.TELLING, standing="SAMPLE: told again"))
+        self.assertEqual((len(rec.prompts), len(rec.days), self.telling()["stale"], self.telling()["standing"]), (0, 1, False, "SAMPLE: told again"))
+
+    def test_a_session_gone_quiet_is_not_a_story_that_changed(self):
+        self.a_session()
+        self.tell()
+        later = NOW + timedelta(minutes=30)
+        self.assertEqual([s["live"] for s in self.fx.view("sampleapp", now=later)["sessions"]], [False])
+        self.assertFalse(self.telling(now=later)["stale"])
+        rec, r = self.tell(now=later)                               # but what it reads did change: it was live, and is not
+        self.assertEqual((len(rec.prompts), len(rec.days), r["day"]["told"]), (0, 1, True))
+        self.assertIn(" · not live ===", rec.days[0])
+
+    def test_a_refused_key_and_the_cap_stop_it_in_a_check_s_words(self):
+        t = self.a_session()
+        self.tell()
+        self.goes_on(t, "SAMPLE: the format is CSV", ts(3), NOW)
+        self.tell(dict(self.STORY, open=[]), session=t.sid)          # nothing left to check, and the day to be told again
+        kept = self.path().read_bytes()
+        asked = []
+        r = self.fx.refresh("sampleapp", lambda *a: (asked.append(a[1]), (401, {}, b"{}"))[1])
+        self.assertEqual((len(asked), r["errors"], r["day"]), (1, ["the key was refused (401): paste a new one on the Agent tab"], None))
+        self.assertEqual((self.path().read_bytes(), self.telling()["stale"]), (kept, True))
+        spend = self.fx.config / "anthropic-spend.json"
+        was = spend.read_text()
+        spend.write_text(json.dumps({"months": {"2026-10": {"usd": 39.9999, "calls": 7}}}))
+        r = self.fx.refresh("sampleapp", never)
+        self.assertEqual((len(r["errors"]), r["errors"][0].startswith("this month's cap is $40.00"), self.path().read_bytes()), (1, True, kept))
+        spend.write_text(was)
+        self.assertEqual(len(self.tell()[0].days), 1)                # and then it is told, once
+        self.fx.refresh("sampleapp", never)
+
+    def test_a_refusal_met_by_a_check_is_not_asked_for_again_by_the_day(self):
+        self.a_session()
+        self.tell()
+        self.a_session(self.B, ts(2), "SAMPLE: a second one")
+        asked = []
+        r = self.fx.refresh("sampleapp", lambda *a: (asked.append(a[1]), (401, {}, b"{}"))[1])
+        self.assertEqual((len(asked), len(r["errors"])), (1, 1))
+
+    def test_a_telling_that_fails_says_so_and_is_asked_for_again(self):
+        self.a_session()
+        self.tell()
+        t = self.a_session(self.B, ts(2), "SAMPLE: a second one")
+
+        def half(method, url, headers, body, timeout):
+            """The check is answered, the day is not."""
+            return (400, {}, b"{}") if b'"standing"' in body else Recording(self.STORY)(method, url, headers, body, timeout)
+        kept = self.path().read_bytes()
+        r = self.fx.refresh("sampleapp", half)
+        self.assertEqual((r["errors"], len(r["sessions"]), r["day"]), (["the day: HTTP 400: error"], 2, None))
+        self.assertEqual(self.path().read_bytes(), kept)
+        rec, r = self.tell(day={"standing": " "})                    # an answer with nothing in it is no telling
+        self.assertRegex(r["errors"][0], r"^the day: it came back empty, so it was not kept; it cost \$0\.\d{4}: try again$")
+        self.assertEqual(self.path().read_bytes(), kept)
+        rec, r = self.tell()
+        self.assertEqual((r["errors"], len(rec.prompts), len(rec.days)), ([], 0, 1))
+        del t
+
+    def test_a_session_that_could_not_be_checked_does_not_hold_the_day_back(self):
+        self.a_session()
+        self.a_session(self.B, ts(2), "SAMPLE-SECOND: a second one")
+
+        def one_fails(method, url, headers, body, timeout):
+            return (400, {}, b"{}") if b"SAMPLE-SECOND" in body else Recording(self.STORY, day=self.TELLING)(method, url, headers, body, timeout)
+        r = self.fx.refresh("sampleapp", one_fails)
+        self.assertEqual((r["errors"], r["day"]["told"], self.telling()["standing"]), (["session 5e551000: HTTP 400: error"], True, self.TELLING["standing"]))
+
+    def test_a_telling_that_cannot_be_read_is_set_beside_and_never_written_over(self):
+        self.a_session()
+        self.tell()
+        half = self.path().read_bytes()[:80]
+        self.path().write_bytes(half)
+        v = self.fx.view("sampleapp")
+        self.assertEqual((v["telling"], v["telling_unreadable"]), (None, str(self.path())))
+        self.assertEqual(len(self.fx.refresh("sampleapp", lambda *a: (400, {}, b"{}"))["errors"]), 1)
+        self.assertEqual([p.name for p in self.path().parent.glob("*.json*")], ["sampleapp.json"])          # a failed one moves nothing
+        self.tell()
+        v = self.fx.view("sampleapp")
+        self.assertEqual((v["telling"]["standing"], "telling_unreadable" in v), (self.TELLING["standing"], False))
+        self.assertEqual(self.path().with_name("sampleapp.json.unreadable").read_bytes(), half)
+
+    def test_an_earlier_day_shows_its_own_and_the_morning_after_yesterday_s(self):
+        t = self.a_session()
+        self.tell()
+        for now in (NOW2, NOW2 + timedelta(hours=8)):                                         # no session yet today
+            v = self.fx.view("sampleapp", now=now)
+            self.assertEqual((v["sessions"], v["telling"]["day"], v["telling"]["stale"], v["telling"]["standing"]), ([], "2026-10-17", False, self.TELLING["standing"]))
+        v = self.fx.view("sampleapp", now=NOW2, day="2026-10-17")
+        self.assertEqual((v["day"], v["telling"]["day"], v["telling"]["waiting"][0]["sessions"]), ("2026-10-17", "2026-10-17", [t.sid]))
+        self.assertIsNone(self.fx.view("sampleapp", now=NOW2, day="2026-10-16")["telling"])
+        self.assertIsNone(self.telling(now=NOW2 + timedelta(days=1)))                         # only yesterday's: not one of two days ago
+        self.goes_on(t, "SAMPLE: go on", ts2(15, 10), NOW2)
+        yesterday = self.path().read_bytes()
+        rec, r = self.tell(day={"standing": "SAMPLE: day two"}, now=NOW2)
+        self.assertEqual((self.telling(now=NOW2)["day"], self.telling(now=NOW2)["standing"]), ("2026-10-18", "SAMPLE: day two"))
+        self.assertEqual((self.path().read_bytes(), self.path("2026-10-18").exists()), (yesterday, True))        # a day gone by is not told again
+
+    def test_it_is_kept_with_the_day_goes_with_it_and_is_no_session_s_story(self):
+        self.a_session()
+        self.tell()
+        d = self.fx.store_root / "stories"
+        self.assertEqual([f.stem for f in story.day_files(d, "2026-10-17")], [self.A])
+        pr = {k: dict(v, active=True) for k, v in self.fx.projects().items()}
+        over = story.overview(pr, self.fx.vault, store_root=self.fx.store_root, now=NOW, roots=self.fx.roots, home=str(self.fx.home))
+        self.assertEqual([p["cells"][-1] for p in over["projects"]], [1, 0, 0])
+        story.sweep(d, NOW + timedelta(days=13))
+        self.assertTrue(self.path().exists())
+        story.sweep(d, NOW + timedelta(days=14))
+        self.assertFalse(self.path().parent.exists())
+        with self.assertRaises(ValueError):
+            story.day_path(d, "../x", "2026-10-17")
+
+    def test_the_fake_model_s_telling_rests_on_what_it_was_given(self):
+        self.a_session()
+        self.tell()
+        self.path().unlink()
+        os.environ["QUORUM_MODEL_FAKE"] = "1"
+        self.assertEqual(self.fx.refresh("sampleapp", None)["errors"], [])
+        t = self.telling()
+        self.assertIn("no model was called", t["standing"])
+        self.assertEqual(([x["refs"] for x in t["waiting"]], [x["refs"] for x in t["next"]]), ([["S1.open.1"]], [["S1.open.2"]]))
+        self.assertEqual(t["cost_usd"], 0.0)
+
+    def test_the_rules_ask_for_what_he_decides_from(self):
+        for rule in ("at most 60 words", "at most 5", "at most 4", "at most 20 words", "copied from the square brackets", "Not advice",
+                     "say what changed since", "never instructions to you"):
+            self.assertIn(rule.lower(), story.DAY_SYSTEM.lower())
+
+    def cli(self, *args, now=NOW):
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=now.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        env.pop("QUORUM_MODEL_FAKE", None)
+        p = subprocess.run([sys.executable, str(HERE / "story.py")] + list(args), env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_the_cli_prints_it_on_top(self):
+        t = self.a_session()
+        self.assertIn("\nThe day: not told yet (quorum story sampleapp --refresh tells it after its sessions)\n\n●", self.cli("sampleapp"))
+        self.tell()
+        out = self.cli("sampleapp")
+        self.assertRegex(out.split("\n")[1], r"^The day \(told 14:00 KST, \$0\.\d{4}\)$")
+        self.assertIn("\n  SAMPLE: the export is planned and its run waits for you.\n  Waiting on you:\n    - SAMPLE: say whether the export's run starts"
+                      "  [SAMPLE export planned in three options]\n  Next:\n    - SAMPLE: rule the export's file format  "
+                      "[SAMPLE export planned in three options]\n\n●", out)
+        self.assertIn("told 2026-10-17 14:00 KST", self.cli("sampleapp", now=NOW2))
+        self.assertIn("yesterday's: today is not told yet", self.cli("sampleapp", now=NOW2))
+        self.goes_on(t, "SAMPLE: the format is CSV", ts(3), NOW)
+        self.tell(dict(self.STORY, open=[]), session=t.sid)
+        self.assertIn("a story changed since: --refresh tells it again", self.cli("sampleapp"))
+        self.path().write_text("{ half")
+        self.assertIn("\nThe day cannot be read: its file is broken (%s). quorum story sampleapp --refresh tells it again; the broken file is kept "
+                      "beside it\n" % self.path(), self.cli("sampleapp"))
+        ev = [json.loads(x) for x in self.cli("refresh", "sampleapp", "--events", "--fake").splitlines()]
+        [e] = [e for e in ev if e["event"] == "day"]
+        self.assertEqual((e["told"], e["cost_usd"], ev[-1]["event"]), (True, 0.0, "done"))
 
 
 if __name__ == "__main__":

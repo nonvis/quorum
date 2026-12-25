@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A SAMPLE home, vault, store and config for the page walk (make web-walk): one project, one pinned KST day of
 seven told sessions (one of them live, written to since its last check, under the longest headline), one that began
-the day before and has only run tools since midnight, and one not told, and one earlier kept day; for Trend, the week around them (three more kept days, two gaps) and that week
+the day before and has only run tools since midnight, and one not told, and one earlier kept day, each of the two days told in words; for Trend, the week around them (three more kept days, two gaps) and that week
 told once. Built with story_test.py's fixture helpers through the story code itself, each
 check answered by a scripted model: never the network, never a real key. Every word in it is made up.
 
@@ -468,6 +468,38 @@ def _tell(fx):
             **{k: len(v["trend"][k]) for k in ("threads", "built_on", "finished", "still_open")}}
 
 
+# The day as one call would tell it, after 22:15's checks, and the day before as it stood at its last Refresh. S1 to S8 are the day's
+# told sessions in the order they began: the parser, the index begun the day before (its line alone), the night gate, the essay, the
+# checkout page, the export, the release notes, the ledgers.
+TELLING = {
+    "standing": "SAMPLE: the order ledgers are moving onto monthly tables. Two of three stages are merged, and the write-up is running now. Since "
+                "yesterday the parser, the checkout page and the release notes were finished and pushed. The export is planned and has not begun.",
+    "waiting": [
+        {"text": "SAMPLE: say whether the export's run starts; its prompt is written", "refs": ["S6.open.1", "S6.route.6"]},
+        {"text": "SAMPLE: rule the export's file format before that run", "refs": ["S6.open.2"]},
+        {"text": "SAMPLE: decide whether gap two of the vendor essay needs a design note", "refs": ["S4.open.1"]},
+        {"text": "SAMPLE: say when the old search index can go", "refs": ["S2.open.2"]}],
+    "next": [
+        {"text": "SAMPLE: stage three of the ledgers move, kept for tomorrow", "refs": ["S8.open.1", "S8.route.6"]},
+        {"text": "SAMPLE: the announcement of v0.42, now that the tag is pushed", "refs": ["S7.open.1"]},
+        {"text": "SAMPLE: the checkout page's dark theme and its phone-width pass", "refs": ["S5.open.1", "S5.open.2"]}]}
+TELLING_BEFORE = {
+    "standing": "SAMPLE: the settings page is one column and closed. The search index is being rebuilt in four parts and runs on past midnight. "
+                "The week's review is written.",
+    "waiting": [{"text": "SAMPLE: say when the old search index can go", "refs": ["S3.open.2"]}],
+    "next": [{"text": "SAMPLE: next week's first item, named in the review", "refs": ["S2.open.1"]}]}
+
+
+def _tell_day(fx, day, hm, telling):
+    """A day told once by the scripted model at `hm`, from its stories as they are then: what a project's Refresh does after its checks."""
+    pr, now = {k: dict(v, active=True) for k, v in fx.projects().items()}, at(day, *hm)
+    v = story.project_story(PROJECT, pr, fx.vault, store_root=fx.store_root, now=now, roots=fx.roots, home=str(fx.home))
+    r = story.tell_day(PROJECT, v["name"], story.stories_dir(fx.store_root), day, v["sessions"], now, story_test.Recording(day=telling))
+    if v["day"] != day or not r["told"]:
+        raise RuntimeError("the SAMPLE telling of %s did not land: %r" % (day, r))
+    return str(story.day_path(story.stories_dir(fx.store_root).resolve(), PROJECT, day))
+
+
 @contextlib.contextmanager
 def _off_the_ledger(fx):
     """What Trend's part of the SAMPLE spends is put back: Story's page shows the month's spend, as the day made it."""
@@ -488,8 +520,10 @@ def build(root):
         for s in _week(fx):
             s.close()
     earlier = _earlier(fx)
+    before = _tell_day(fx, EARLIER, (23, 50), TELLING_BEFORE)
     for s in earlier + _day(fx, earlier[-1]):
         s.close()
+    telling = _tell_day(fx, DAY, (22, 16), TELLING)
     live = SID % 7
     t = (NOW - timedelta(minutes=2)).timestamp()
     os.utime(fx.session(fx.repo, sid=live).path, (t, t))
@@ -497,7 +531,7 @@ def build(root):
         told = _tell(fx)
     return fx, {"home": str(fx.home), "vault": str(fx.vault), "store": str(fx.store_root), "config": str(fx.config),
                 "now": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "project": PROJECT, "day": DAY, "earlier": EARLIER, "live": live,
-                "long_headline": LONG_HEADLINE, "rows": 9, "earlier_rows": 3, "trend": told, "open": _open(fx),
+                "long_headline": LONG_HEADLINE, "rows": 9, "earlier_rows": 3, "trend": told, "open": _open(fx), "telling": {"file": telling, "earlier": before},
                 "carried": dict(CARRIED, id=SID % 13, day=EARLIER)}
 
 

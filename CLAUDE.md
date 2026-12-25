@@ -20,7 +20,8 @@ What each command does is in `README.md`; the source is the truth.
   compiled code. `sqlite3` with FTS5 is the storage. The one non-Python piece is
   `radio-web/` (Radio Studio's React app; every dependency pinned exactly, built
   by `quorum web start`, served by the stdlib `scripts/radio_web.py`).
-- **Zero model calls, except `quorum story --refresh`, `quorum trend --tell` (Trend's Tell
+- **Zero model calls, except `quorum story --refresh` (the sessions' checks, then one telling of the project's day, cached by its
+  input's sha256), `quorum trend --tell` (Trend's Tell
   the week: one call, cached by its input's sha256), `quorum overnight` and a term's
   Simple / More detail in Radio Studio** (one short call, cached by its passage; a term's lookup is $0).
   Every other command is deterministic and costs $0. Radio Studio's modules call the Anthropic Messages
@@ -45,9 +46,10 @@ What each command does is in `README.md`; the source is the truth.
   markdown and git. The only files written are `<vault>/.quorum/index.db`,
   `<repo>/.quorum/index.db` and, if missing, `<repo>/.quorum/.gitignore` (`*`);
   `quorum story` writes its per-session, per-day state to
-  `.quorum/radio/stories/<YYYY-MM-DD>/` (kept 14 days by that day), the Terms list
+  `.quorum/radio/stories/<YYYY-MM-DD>/` and the project's day in words to `day/<project>.json` inside it (kept 14 days by that
+  day), the Terms list
   `.quorum/radio/terms/<project>.json` (no sweep: a term stays until removed); `quorum trend --tell` writes
-  the project's last told trend `.quorum/radio/trends/<project>.json` (a file of these three that cannot be read is moved
+  the project's last told trend `.quorum/radio/trends/<project>.json` (a file of these four that cannot be read is moved
   beside itself, `<name>.unreadable`, never written over); `scripts/model_api.py` writes only
   `~/.config/quorum/` (the key, `agent.json`, the spend ledger); `quorum overnight` writes only its per-host
   record `.quorum/overnight/` and the night's scratch inside it, removed after a done night

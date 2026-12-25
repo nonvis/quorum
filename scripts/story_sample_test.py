@@ -88,6 +88,24 @@ class SampleCase(unittest.TestCase):
         self.assertTrue(all(o["at"] for s in self.told for o in s["story"]["outputs"]))
         self.assertGreater(sum(len(s["story"]["open"]) for s in self.told), 0)
 
+    def test_the_day_is_told_and_so_was_the_day_before(self):
+        now, before = self.day["telling"], story.day_story(story_sample.PROJECT, self.projects, self.fx.vault, story_sample.EARLIER,
+                                                           store_root=self.fx.store_root, now=story_sample.NOW)["telling"]
+        self.assertEqual([(t["day"], t["stale"], len(t["waiting"]), len(t["next"])) for t in (now, before)],
+                         [(story_sample.DAY, False, 4, 3), (story_sample.EARLIER, False, 1, 1)])
+        ids = {s["id"] for s in self.day["sessions"]}
+        for t, scripted in ((now, story_sample.TELLING), (before, story_sample.TELLING_BEFORE)):
+            for key in ("waiting", "next"):
+                self.assertEqual([x["text"] for x in t[key]], [x["text"] for x in scripted[key]])      # none was dropped: each rests on a line of the day
+            self.assertEqual(t["standing"], scripted["standing"])                                      # nor cut: within its words
+            self.assertTrue(all("SAMPLE" in x for x in [t["standing"]] + [x["text"] for x in t["waiting"] + t["next"]] + [s["title"] for s in t["sessions"]]))
+        on = {i for x in now["waiting"] + now["next"] for i in x["sessions"]}
+        self.assertTrue(on <= ids and self.info["carried"]["id"] in on)                                # one rests on the session that has only its line
+        self.assertGreater(len(now["standing"].split()), 40)
+        for k, day in (("file", story_sample.DAY), ("earlier", story_sample.EARLIER)):
+            self.assertEqual(Path(self.info["telling"][k]), story.day_path(self.fx.store_root.resolve() / "stories", story_sample.PROJECT, day))
+            self.assertEqual(json.loads(Path(self.info["telling"][k]).read_text())["dropped"], 0)
+
     def test_an_earlier_day_is_kept_and_reads_from_the_store(self):
         v = story.overview(self.projects, self.fx.vault, store_root=self.fx.store_root, now=story_sample.NOW,
                            roots=self.fx.roots, home=str(self.fx.home))
@@ -141,8 +159,9 @@ class SampleCase(unittest.TestCase):
         checks = [c for d in (story_sample.DAY, story_sample.EARLIER) for f in story.day_files(self.fx.store_root / "stories", d)
                   for c in json.loads(f.read_text())["checks"]]
         spent = json.loads((self.fx.config / "anthropic-spend.json").read_text())["months"]["2026-10"]
-        self.assertEqual(spent["calls"], len([c for c in checks if c["tokens"]]))
-        self.assertAlmostEqual(spent["usd"], sum(c["cost_usd"] for c in checks), places=4)
+        told = [json.loads(Path(self.info["telling"][k]).read_text())["telling"]["cost_usd"] for k in ("file", "earlier")]
+        self.assertEqual(spent["calls"], len([c for c in checks if c["tokens"]]) + 2)              # and each of the two days told once
+        self.assertAlmostEqual(spent["usd"], sum(c["cost_usd"] for c in checks) + sum(told), places=4)
 
     def test_every_check_was_answered_by_the_scripted_model_and_the_key_is_the_fixture_s(self):
         checks = [c for f in (self.fx.store_root / "stories").rglob("5a3b1e*.json") for c in json.loads(f.read_text())["checks"]]
@@ -156,7 +175,7 @@ class SampleCase(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             info = json.loads(p.stdout)
             self.assertEqual(set(info), {"home", "vault", "store", "config", "now", "project", "day", "earlier", "live",
-                                         "long_headline", "rows", "earlier_rows", "trend", "carried", "open"})
+                                         "long_headline", "rows", "earlier_rows", "trend", "carried", "open", "telling"})
             self.assertEqual((info["project"], info["rows"], info["earlier_rows"]), ("sampleapp", 9, 3))
             for k in ("home", "vault", "store", "config"):
                 self.assertTrue(Path(info[k]).is_dir(), k)

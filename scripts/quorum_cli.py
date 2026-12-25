@@ -127,7 +127,9 @@ USAGE = """usage: quorum <command> [options]
                   today's work on a project, told from its Claude Code sessions:
                   big picture, decisions (who decided), what came out; --refresh
                   checks each session first, sending only what is new since the
-                  last check (nothing new = no call); with no project: the days
+                  last check (nothing new = no call), then tells the project's day
+                  in words when a story changed: what is going on, what waits on
+                  you, what can come next; with no project: the days
                   with a story per project among the days kept, the last one, and
                   this month's spend against the cap ($0)
   terms lookup <project> <term> [--json] | list <project> [--json] | add|remove <project> <term>

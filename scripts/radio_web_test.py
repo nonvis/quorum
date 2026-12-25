@@ -326,8 +326,8 @@ class WebCase(unittest.TestCase):
             f.unlink()
         s, v = self.j("GET", "/api/stories?project=sampleapp")
         self.assertEqual(s, 200, v)
-        self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
-        self.assertEqual((v["project"], v["name"], v["day"]), ("sampleapp", "SampleApp", "2026-10-17"))
+        self.assertEqual(set(v), {"project", "name", "day", "sessions", "telling", "spend", "agent"})
+        self.assertEqual((v["project"], v["name"], v["day"], v["telling"]), ("sampleapp", "SampleApp", "2026-10-17", None))
         self.assertEqual(set(v["spend"]), {"month", "usd", "cap_usd"})
         self.assertEqual((v["spend"]["cap_usd"], v["agent"]), (40.0, {"present": True}))
         [sess] = v["sessions"]
@@ -344,6 +344,12 @@ class WebCase(unittest.TestCase):
         [se] = [e for e in ev if e["event"] == "session"]
         self.assertEqual((se["id"], se["changed"], se["cost_usd"]), (sess["id"], True, 0.0))
         self.assertEqual(set(se["added"]), {"decisions", "outputs"})
+        self.assertEqual([(e["told"], e["cost_usd"]) for e in ev if e["event"] == "day"], [(True, 0.0)])     # the project's day, after its sessions
+        self.assertEqual(kinds.index("day"), len(kinds) - 4)                                                 # its line and the job's two ends after it
+        t = self.j("GET", "/api/stories?project=sampleapp")[1]["telling"]
+        self.assertEqual(set(t), {"day", "standing", "waiting", "next", "sessions", "told_at", "model", "cost_usd", "stale"})
+        self.assertEqual((t["day"], t["stale"], [x["sessions"] for x in t["waiting"]]), ("2026-10-17", False, [[sess["id"]]]))
+        self.assertEqual(self.j("GET", "/api/stories?project=sampleapp&day=2026-10-17")[1]["telling"], t)
         self.assertIn("story", [j["kind"] for j in self.j("GET", "/api/jobs")[1]["jobs"]])
         [sess] = self.j("GET", "/api/stories?project=sampleapp")[1]["sessions"]
         st = sess["story"]
@@ -355,6 +361,7 @@ class WebCase(unittest.TestCase):
         self.assertTrue(all(set(d) == {"text", "by", "quote", "at", "new"} for d in st["decisions"]))
         job, ev = self.refresh({"project": "sampleapp", "session": sess["id"]})
         self.assertEqual([e for e in ev if e["event"] == "session"][0]["changed"], False)   # nothing new: no call
+        self.assertNotIn("day", [e["event"] for e in ev])                                   # and one session's Refresh does not tell the day
 
     def test_stories_refusals(self):
         for q in ("", "?project=nope", "?project=samplepartner-x"):
@@ -380,7 +387,7 @@ class WebCase(unittest.TestCase):
         self.assertGreaterEqual(app["today"]["sessions"], 1)
         s, v = self.j("GET", "/api/stories?project=sampleapp&day=2026-10-16")
         self.assertEqual((s, v.get("day"), v.get("sessions")), (200, "2026-10-16", []), v)
-        self.assertEqual(set(v), {"project", "name", "day", "sessions", "spend", "agent"})
+        self.assertEqual(set(v), {"project", "name", "day", "sessions", "telling", "spend", "agent"})
         for bad in ("2026-10-01", "2026-10-18", "nope"):
             s, o = self.j("GET", "/api/stories?project=sampleapp&day=" + bad)
             self.assertEqual((s, set(o)), (400, {"error"}), bad)
