@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  LANES_PX, anyStory, dayCounts, dayLabel, daysText, firstSentence, folded, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText, tilesShown, unreadableText, weekShown,
+  LANES_PX, anyStory, dayCounts, dayLabel, daysText, finishedLine, firstSentence, folded, lineOf, openLane, outputsText, placed, strip, tellCost, threadLane, toldText, tilesShown, unreadableText, weekShown,
 } from './trend';
 import { markTerms } from './terms';
 import type { Trend, TrendDay } from './types';
@@ -297,6 +297,13 @@ describe('what the page shows when something cannot be read', () => {
 });
 
 describe('the told trend', () => {
+  it('reads a finished item as its line, however it was kept', () => {
+    // A tree that draws no day and no thread reads a week told with them through this: a plain line each.
+    expect([...TREND.finished, { text: 'SAMPLE with a day', day: '2026-10-13', thread: 0 }, { text: 'SAMPLE without', day: null, thread: null }].map(finishedLine)).toEqual([
+      'SAMPLE finished', 'SAMPLE with a day', 'SAMPLE without',
+    ]);
+  });
+
   it('says what a press cost and what the kept trend covers', () => {
     expect(tellCost({ cost_usd: 0.0213, cached: false })).toBe('one call · $0.02');
     expect(tellCost({ cost_usd: 0, cached: true })).toBe('kept from before · $0.00 — no story changed since');

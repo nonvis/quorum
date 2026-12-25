@@ -416,6 +416,11 @@ def _first_sentence(s):
     return m.group(1) if m else s
 
 
+def finished_line(x):
+    """A finished item as its line, however it was kept: a bare line, or one with its day and thread since Tell asks for them."""
+    return x["text"] if isinstance(x, dict) else x
+
+
 def print_view(v):
     days = v["days"]
     print("%s — the last %d days, %s to %s (KST)" % (v["name"], len(days), day_label(days[0]["day"]), day_label(days[-1]["day"])))
@@ -453,8 +458,8 @@ def print_view(v):
     if t["finished"]:
         print("  Finished:")
         for x in t["finished"]:
-            x = x if isinstance(x, dict) else {"text": x}      # one kept before a finished item had its day
-            print("    - %s%s" % (x["text"], (" (%s)" % day_label(x["day"])) if x.get("day") else ""))
+            day = x.get("day") if isinstance(x, dict) else None
+            print("    - %s%s" % (finished_line(x), (" (%s)" % day_label(day)) if day else ""))
     if t["still_open"]:
         print("  Still open:")
         for x in t["still_open"]:

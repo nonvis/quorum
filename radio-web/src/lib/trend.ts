@@ -121,6 +121,12 @@ export function openLane(since: string | null, week: readonly string[], toldFrom
   };
 }
 
+/**
+ * A finished item as its line, however it was kept: a bare line, or one with its day and its thread since Tell asks for
+ * them. Everything that shows one reads it here, so a tree that draws neither shows a week told with them as a plain one.
+ */
+export const finishedLine = (x: Trend['finished'][number]): string => (typeof x === 'string' ? x : x.text);
+
 /** An item with its place in the told list, which names its row. */
 export interface Item {
   i: number;
@@ -144,7 +150,8 @@ export function placed(t: Trend, week: readonly string[]): { threads: { ticks: T
   const finished: Item[] = [];
   const open: OpenItem[] = [];
   t.finished.forEach((x, i) => {
-    const { text, day, thread } = typeof x === 'string' ? { text: x, day: null, thread: null } : x;
+    const text = finishedLine(x);
+    const { day, thread } = typeof x === 'string' ? { day: null, thread: null } : x;
     const col = day ? week.indexOf(day) : -1;
     const at = threads[thread ?? -1];
     if (at && day && col >= 0) at.ticks.push({ i, text, day, col });

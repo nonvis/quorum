@@ -275,6 +275,11 @@ class TellCase(Base):
         self.assertIn("    - SAMPLE-FINISHED the first walk\n", out.getvalue())
         self.assertIn("    - SAMPLE-OPEN-NEW (since Thu 15 Oct)\n", out.getvalue())
 
+    def test_a_finished_item_reads_as_its_line_however_it_was_kept(self):
+        self.assertEqual([trend.finished_line(x) for x in ("SAMPLE bare", {"text": "SAMPLE placed", "day": "2026-10-15", "thread": 0},
+                                                          {"text": "SAMPLE loose", "day": None, "thread": None})],
+                         ["SAMPLE bare", "SAMPLE placed", "SAMPLE loose"])
+
     def test_the_command_says_a_finished_item_s_day(self):
         self.fx.a_week()
         out = io.StringIO()
