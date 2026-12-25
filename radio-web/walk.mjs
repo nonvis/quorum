@@ -16,6 +16,8 @@
 //   (i) light and dark both, the media state printed with every reading
 //   (j) the narrow window, where a row is two lines: no sideways scroll, every row with its lane, its headline whole
 //       (the longest beside its news mark) and its time, all one height and no taller than the two lines, all in the window
+//   (t) the first row opened: the edge that marks each of his decisions is his colour, not the plain border's (a border's
+//       colour is the one its own class asks for)
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
@@ -30,7 +32,7 @@
 //       those fields and without: the oldest open items show, a "+N more open" says how many do not, and opens them in place
 //   (s) with no key on file, a week told and none told: the press is off and one line says why, on one screen still and in
 //       at most 250 words
-// (j) to (s) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+// (j) to (t) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -57,7 +59,7 @@ const TREND_WORDS = 250;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -948,6 +950,30 @@ async function main() {
           writeFileSync(info.trend.file, kept);
         }
         return { ok: read.length === 2 && read.every((r) => r.ok), media: read[0].media, text: 'with no key, ' + read.map((r) => r.text).join('; ') };
+      });
+
+      await check('t', theme, async () => {
+        await today();
+        await click((L) => L.rows()[0], null, 'the first row');
+        await waitFor(() => !!document.querySelector('div[class~="border-accent"][class*="border-l-"]'), null, 'a decision of his under the first row');
+        const r = await evalPage((L) => {
+          const his = [...document.querySelectorAll('div[class~="border-accent"][class*="border-l-"]')];
+          const probe = document.body.appendChild(document.createElement('span'));
+          const colour = (v) => {
+            probe.style.color = 'var(' + v + ')';
+            return getComputedStyle(probe).color;
+          };
+          const accent = colour('--accent');
+          const plain = colour('--border');
+          probe.remove();
+          const edges = his.map((d) => getComputedStyle(d).borderLeftColor);
+          return { n: his.length, accent, plain, off: edges.filter((c) => c !== accent).length, first: edges[0], media: L.media() };
+        });
+        return {
+          ok: r.n > 0 && r.off === 0 && r.accent !== r.plain, media: r.media,
+          text: r.n + ' of his decisions under the first row, ' + (r.off === 0 ? 'each edge his colour ' + r.accent : r.off + ' WITH AN EDGE OF ' + r.first + ', not his colour ' + r.accent) +
+            ' (the plain border is ' + r.plain + ')',
+        };
       });
 
       await check('h', theme, async () => {

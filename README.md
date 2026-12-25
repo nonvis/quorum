@@ -427,7 +427,8 @@ model. It is never a login item and never restarts itself.
   the document no taller than it), at most 400 words before a click, the opened session's first boxes
   inside the window, the longest headline whole on the live row beside its news mark with no row taller
   than its lane makes it, one step back to an earlier day with no Refresh, the four tabs and a removed
-  tab's link landing on Story, the Terms dialog, no console error. One of Story's ten checks takes a narrower
+  tab's link landing on Story, the Terms dialog, no console error, and his decisions' edge in his colour
+  (a border takes the colour its own class asks for). One of Story's eleven checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, all inside the
   window, with no sideways scroll; only the document may be taller than the window there. Nine more hold Trend's
