@@ -26,10 +26,11 @@ The story has three parts: the big picture (+ what it is doing now), the decisio
 Sang, quoted from his own prompt, or Claude on its own) and what came out. What came out is found
 by code, not the model: vault notes the session wrote (that exist now), `git commit -m` subjects,
 `git push`, servers started; the model only writes an item's plain line when it needs one. The
-second input is the vault notes the session wrote, each as title + summary + only the lines added
-since the last check (first check: `git diff` from the vault commit before the session's day began
-to the working tree; later: difflib against the text stored at the last check). No repo git log,
-no source diffs.
+second input is the vault notes the session wrote, each as title + summary + only the lines the session
+itself added since the last check (from the patches of its own Writes and Edits; a note it changed only with
+a command: `git diff` from the vault commit before the session's day began to the working tree, later difflib
+against the text stored at the last check). No repo git log, no source diffs. What is sent is what the Agent
+tab says is sent (radio_web.SENT_LINE).
 
 State per (session, KST day): <store>/stories/<YYYY-MM-DD>/<session id>.json (offset, the record at it,
 the story, the note snapshots, the checks, and the projects the session belonged to that day). A session's
@@ -64,11 +65,13 @@ import spend_readout  # noqa: E402
 
 KST = radio_common.KST
 LIVE_SECONDS = 600
-PROMPT_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 2000, 1500, 200, 200, 1500
-CHUNK_CHARS = 120_000        # ~30K tokens of transcript at ~4 characters a token; with the notes and the
-                             # story so far a call stays within ~40K
-NOTE_ADDED_CHARS = 6_000     # ~1,500 tokens of added lines per note
-NOTES_CHARS = 32_000         # ~8K tokens of added lines per check
+# His prompts go whole (the cap is for a pasted file), and so does a reply that ends a turn: it says what is done and what waits.
+PROMPT_CHARS, TURN_END_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 20_000, 8000, 1500, 200, 200, 1500
+QUESTION_CHARS = TOOL_CHARS  # a question Claude asked him, beside his answer: it is that tool's argument
+# Sizes in tokens are at 1.76 characters a token, measured over 48 real calls (paths, ids and Korean: not the ~4 of prose).
+CHUNK_CHARS = 120_000        # ~68K tokens of transcript; with the notes and the story so far a call stays within ~95K
+NOTE_ADDED_CHARS = 6_000     # ~3,400 tokens of added lines per note
+NOTES_CHARS = 32_000         # ~18K tokens of added lines per check
 MAX_TOKENS = 3000
 EFFORT = "low"
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -455,8 +458,9 @@ def today_sessions(pid, projects, vault, roots=None, now=None, home=None, store_
 # ── reading a span ──────────────────────────────────────────────────────────
 
 def prompt_text(r):
-    """Sang's own prompt in a record (system reminders, hook and command output removed), else None."""
-    if r.get("type") != "user" or r.get("isMeta"):
+    """Sang's own prompt in a record (system reminders, hook and command output removed), else None. The summary Claude
+    Code writes when a session is compacted is a `user` record too, and is not his."""
+    if r.get("type") != "user" or r.get("isMeta") or r.get("isCompactSummary"):
         return None
     if (r.get("origin") or {}).get("kind") not in (None, "human"):
         return None
@@ -475,6 +479,32 @@ def prompt_text(r):
     return t
 
 
+def queued_prompt(r):
+    """Sang's own prompt typed while Claude was working, in the record that hands it to the running turn: an `attachment`
+    of type queued_command, stamped when he typed it, whose origin says a human did (a task notice or a subagent's
+    message comes the same way with another origin); cleaned as any prompt is. Its `queue-operation` records are not
+    read: one the turn ended before is an ordinary `user` record, one Claude never got has nothing after it."""
+    a = r.get("attachment")
+    if r.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command":
+        return None
+    if a.get("commandMode") != "prompt" or (a.get("origin") or {}).get("kind") != "human" or a.get("isMeta"):
+        return None
+    return prompt_text({"type": "user", "isMeta": r.get("isMeta"), "message": {"content": a.get("prompt")}})
+
+
+def option_answers(r):
+    """[(Claude's question, Sang's answer)] when a record is what he answered to AskUserQuestion: that tool's result, with the
+    questions and the answers by question beside it (an option's label, or words of his own); [] for any other record
+    and for a question he left or declined."""
+    u = r.get("toolUseResult")
+    if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("answers"), dict) \
+            or not isinstance(u.get("questions"), list):
+        return []
+    asked = [q.get("question") for q in u["questions"] if isinstance(q, dict)]
+    got = [(q, u["answers"].get(q)) for q in asked if isinstance(q, str)]
+    return [(q, a.strip()) for q, a in got if isinstance(a, str) and a.strip()]
+
+
 def peer_report(r):
     """A subagent's hand-back, delivered as a message from another session (this setup's Agent result)."""
     if r.get("type") != "user" or (r.get("origin") or {}).get("kind") != "peer":
@@ -485,6 +515,34 @@ def peer_report(r):
     return t or None
 
 
+def task_report(r):
+    """A subagent's report that lands while Claude works, in the task notice that hands it to the running turn (a
+    queued_command attachment, as his own mid-turn prompt is, with another origin). None for a notice with no
+    report in it, or one that says the report came as a message (read there)."""
+    a = r.get("attachment")
+    if r.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command" \
+            or (a.get("origin") or {}).get("kind") != "task-notification":
+        return None
+    m = re.search(r"<result>([\s\S]*)</result>", _result_text({"content": a.get("prompt")}))
+    t = m.group(1).strip() if m else ""
+    return None if t.startswith("This agent's report was delivered to you as a message") else t or None
+
+
+def peer_message(r):
+    """A subagent's report that lands while Claude works as a message (the same attachment, its origin a peer), without the
+    frame the program puts round it. None for a message of another session: that is no subagent's report."""
+    a = r.get("attachment")
+    o = a.get("origin") if r.get("type") == "attachment" and isinstance(a, dict) and a.get("type") == "queued_command" else None
+    if not isinstance(o, dict) or o.get("kind") != "peer":
+        return None
+    t = _result_text({"content": a.get("prompt")}).strip()
+    if not t.startswith("<agent-message"):
+        return None
+    own = o.get("handbackReportText")
+    t = own if isinstance(own, str) and own.strip() else re.sub(r"^<agent-message[^>]*>|</agent-message>$", "", t)
+    return SYSREM.sub("", t).strip() or None
+
+
 def _result_text(b):
     c = b.get("content")
     if isinstance(c, str):
@@ -492,6 +550,23 @@ def _result_text(b):
     if isinstance(c, list):
         return " ".join(x.get("text") or "" for x in c if isinstance(x, dict) and x.get("type") == "text")
     return ""
+
+
+NO_OUTPUT = "(Bash completed with no output)"
+
+
+def result_text(r, b):
+    """A tool result's whole text, as code reads it. A call made by a REPL script has nothing in its block unless it failed:
+    what it printed is the same call's block in the record's hostContent, else toolUseResult's stdout and stderr. A
+    silent command's notice is no text."""
+    t = _result_text(b)
+    if not t.strip():
+        host = r.get("hostContent")
+        t = next((x for x in (_result_text(h) for h in (host if isinstance(host, list) else [])
+                              if isinstance(h, dict) and h.get("tool_use_id") == b.get("tool_use_id")) if x.strip()), "")
+    if not t.strip() and isinstance(r.get("toolUseResult"), dict):
+        t = "\n".join(x for x in (r["toolUseResult"].get(k) for k in ("stdout", "stderr")) if isinstance(x, str) and x)
+    return "" if t.strip() == NO_OUTPUT else t
 
 
 SHELL_SEP = (";", "&&", "||", "|", "&")
@@ -603,6 +678,10 @@ def _short(p, vault, home):
     return "~" + p[len(home):] if home and p.startswith(home + "/") else p
 
 
+# What a REPL script's own result, or a wait for one, says of itself: the calls the script made say what ran.
+REPL_WRAPPER = re.compile(r"\(dispatched #\d+\)\s*$|\(no pending events\)|No events yet\b|<system>authentic event nonces\b")
+
+
 def tool_line(b, vault, home):
     name = b.get("name") or "?"
     inp = b.get("input") or {}
@@ -622,6 +701,10 @@ def tool_line(b, vault, home):
         a = inp.get("url") or ""
     elif name == "WebSearch":
         a = inp.get("query") or ""
+    elif name == "REPL":                    # what the script was for; the calls it makes have lines of their own
+        a = inp.get("description") or next((x for x in str(inp.get("code") or "").splitlines() if x.strip()), "")
+    elif name == "Poll":                    # waiting for a script says nothing
+        return ""
     else:
         a = json.dumps(inp, ensure_ascii=False)
     return _clip("TOOL %s %s" % (name, a), TOOL_CHARS)
@@ -652,7 +735,9 @@ def read_span(path, offset, size, tools, vault, home):
         it = {"start": start, "end": pos, "uuid": r.get("uuid"), "sha": hashlib.sha1(raw).hexdigest(),
               "ts": r.get("timestamp"), "lines": [], "prompt": None, "text": False, "writes": [], "outputs": [],
               "tadd": {}, "tpop": []}
+        it["patches"] = own_patch(r)
         items.append(it)
+        it["touches"] = file_touch(r) + commands_run(r)
         t, cwd, ts = r.get("type"), r.get("cwd"), r.get("timestamp")
         if t == "user":
             p = prompt_text(r)
@@ -666,32 +751,57 @@ def read_span(path, offset, size, tools, vault, home):
                 it["text"] = True
                 it["lines"].append("[%s] AGENT REPORT: %s" % (_kst_hm(ts), _clip(rep, AGENT_CHARS)))
                 continue
+            answers = option_answers(r)
+            if answers:                            # told as his words, not as the tool's output
+                it["prompt"] = "\n".join(a for _q, a in answers)
+                it["text"] = True
+                it["lines"] += ['[%s] SANG (answering Claude\'s question "%s"): %s' % (_kst_hm(ts), _clip(q, QUESTION_CHARS),
+                                                                                     _clip(a, PROMPT_CHARS)) for q, a in answers]
+                continue
             c = (r.get("message") or {}).get("content")
             if r.get("isMeta") or not isinstance(c, list):
                 continue
             for b in c:
                 if not (isinstance(b, dict) and b.get("type") == "tool_result"):
                     continue
-                text = _result_text(b)
+                text, full = _result_text(b), result_text(r, b)
                 info = tools.pop(b.get("tool_use_id"), None)
                 if info:
                     it["tpop"].append(b.get("tool_use_id"))
                 if info and info["kind"] == "agent":
+                    if r.get("isVirtual"):           # a script's launch says only that it launched: the report comes later
+                        text = full
+                        if not text.strip() or text.lstrip().startswith("Async agent launched"):
+                            continue
                     it["text"] = True
                     it["lines"].append("AGENT REPORT: %s" % _clip(text, AGENT_CHARS))
                     continue
-                it["lines"].append("RESULT: %s" % _clip(text, RESULT_CHARS))
+                if r.get("isVirtual"):               # a call a REPL script made: its block is empty, its text beside it
+                    text = full
+                if not REPL_WRAPPER.match(text) and (text or not r.get("isVirtual")):
+                    it["lines"].append("RESULT: %s" % _clip(text, RESULT_CHARS))
                 if info:
-                    it["outputs"] += _outputs_from_result(info, text, bool(b.get("is_error")), ts)
+                    it["outputs"] += _outputs_from_result(info, full, bool(b.get("is_error")), ts)
+        elif t == "attachment":
+            p = queued_prompt(r)
+            if p:
+                it["prompt"] = p
+                it["text"] = True
+                it["lines"].append("[%s] SANG (while Claude was working): %s" % (_kst_hm(ts), _clip(p, PROMPT_CHARS)))
+            rep = task_report(r) or peer_message(r)
+            if rep:
+                it["text"] = True
+                it["lines"].append("[%s] AGENT REPORT: %s" % (_kst_hm(ts), _clip(rep, AGENT_CHARS)))
         elif t == "assistant":
             for b in (r.get("message") or {}).get("content") or []:
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "text" and (b.get("text") or "").strip():
                     it["text"] = True
-                    it["lines"].append("[%s] CLAUDE: %s" % (_kst_hm(ts), _clip(b["text"], REPLY_CHARS)))
+                    ends = r["message"].get("stop_reason") == "end_turn"
+                    it["lines"].append("[%s] CLAUDE: %s" % (_kst_hm(ts), _clip(b["text"], TURN_END_CHARS if ends else REPLY_CHARS)))
                 elif b.get("type") == "tool_use":
-                    it["lines"].append(tool_line(b, vault, home))
+                    it["lines"] += [x for x in (tool_line(b, vault, home),) if x]
                     it["writes"] += written_paths(b, cwd)
                     info = _watch(b, cwd)
                     if info:
@@ -702,6 +812,23 @@ def read_span(path, offset, size, tools, vault, home):
                             tools.pop(old)
                             it["tpop"].append(old)
     return items
+
+
+def file_touch(r):
+    """[(ts, "made" or "changed", path)] when a record is the result of the session's own Write or Edit (Claude Code keeps the
+    file's path and patch beside it, and says when the Write made the file), else []."""
+    u = r.get("toolUseResult")
+    if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("filePath"), str) \
+            or not isinstance(u.get("structuredPatch"), list):
+        return []
+    return [(r.get("timestamp") or "", "made" if u.get("type") == "create" else "changed", u["filePath"])]
+
+
+def commands_run(r):
+    """[(ts, "ran", the command)] for the Bash calls of a record."""
+    c = (r.get("message") or {}).get("content") if r.get("type") == "assistant" else None
+    return [(r.get("timestamp") or "", "ran", str((b.get("input") or {}).get("command") or "")) for b in (c if isinstance(c, list) else [])
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"]
 
 
 def _watch(b, cwd):
@@ -723,16 +850,17 @@ def _watch(b, cwd):
     return None
 
 
-def read_sub_span(path, offset, size, tools, midnight, until=None):
+def read_sub_span(path, offset, size, tools, midnight, until=None, patches=None):
     """What a subagent's bytes in [offset, size) did (complete lines, records from today): the paths it wrote
-    [(path, ts)] and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
+    [(path, ts)], how (touches) and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
     tool output of a subagent is ever sent (its report reaches the parent's transcript, and is read there).
-    `tools` (its pending git tool_use ids) is updated in place. Returns {end, writes, outputs}."""
+    `tools` (its pending git tool_use ids) is updated in place. Returns {end, writes, outputs, touches}."""
     with open(path, "rb") as f:
         f.seek(offset)
         data = f.read(max(0, size - offset))
     cut = data.rfind(b"\n") + 1
     writes, outputs = [], []
+    touches = []
     for raw in data[:cut].split(b"\n")[:-1] if cut else []:
         try:
             r = json.loads(raw)
@@ -743,7 +871,10 @@ def read_sub_span(path, offset, size, tools, midnight, until=None):
         ts = r.get("timestamp") or ""
         if not ts or ts[:19] < midnight or (until and ts[:19] >= until):
             continue
+        touches += file_touch(r) + commands_run(r)
         c = (r.get("message") or {}).get("content")
+        if patches is not None:                # the lines its own edits added to a note, for the caller
+            patches += own_patch(r)
         if r.get("type") == "assistant" and isinstance(c, list):
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
@@ -758,8 +889,8 @@ def read_sub_span(path, offset, size, tools, midnight, until=None):
                 if isinstance(b, dict) and b.get("type") == "tool_result":
                     info = tools.pop(b.get("tool_use_id"), None)
                     if info:
-                        outputs += _outputs_from_result(info, _result_text(b), bool(b.get("is_error")), ts)
-    return {"end": offset + cut, "writes": writes, "outputs": outputs}
+                        outputs += _outputs_from_result(info, result_text(r, b), bool(b.get("is_error")), ts)
+    return {"end": offset + cut, "writes": writes, "outputs": outputs, "touches": touches}
 
 
 PUSHED = re.compile(r"^\s*[+*!= -]?\s*(?:[0-9a-f]{4,}\.\.\.?[0-9a-f]{4,}|\[new branch\]|\[new tag\])\s+\S+\s+->\s+(\S+)", re.M)
@@ -779,17 +910,34 @@ def _address(cmd, text):
     return None
 
 
+def _sha_lines(text, subjects):
+    """The "[branch sha] subject" line each of a command's commits printed, in order (None for one that printed none):
+    the line with its subject, else the next line left when there is one for every commit or it has no subject."""
+    left = list(SHA_LINE.finditer(text))
+    enough = len(left) >= len(subjects)
+    out = [None] * len(subjects)
+    for k, s in enumerate(subjects):
+        out[k] = next((m for m in left if s and _clip(m.group(2), 200).startswith(s[:24])), None)
+        if out[k]:
+            left.remove(out[k])
+    for k, s in enumerate(subjects):
+        if not out[k] and left and (enough or not s):
+            out[k] = left.pop(0)
+    return out
+
+
 def _outputs_from_result(info, text, is_error, ts):
     """Outputs a tool's result confirms. `key` is the story's own id for an item (what the model names it by);
     `ref` is what the web shows: a commit's sha (None when unknown), a push's remote/branch, a server's address."""
-    out = []
+    out, n = [], 0
+    lines = _sha_lines(text, [a.get("subject") or "" for a in info.get("acts") or [] if a["git"] == "commit"])
     for a in info.get("acts") or []:
         repo = _repo_name(a.get("dir"))
         if a["git"] == "commit":
-            sha, subj = None, a.get("subject") or ""
-            for m in SHA_LINE.finditer(text):
+            sha, subj, m = None, a.get("subject") or "", lines[n]
+            n += 1                                  # this is the command's n-th commit
+            if m:
                 sha, subj = m.group(1), subj or _clip(m.group(2), 200)
-                break
             if not sha and subj:
                 for line in text.splitlines():
                     m = re.match(r"^\s*([0-9a-f]{7,40})\s+(.+)$", line)
@@ -798,7 +946,7 @@ def _outputs_from_result(info, text, is_error, ts):
                         break
             if not subj or (not sha and (is_error or "nothing to commit" in text)):
                 continue
-            out.append({"kind": "commit", "text": subj, "ref": sha, "key": "commit:%s" % (sha or info["id"][-12:]),
+            out.append({"kind": "commit", "text": subj, "ref": sha, "key": "commit:%s" % (sha or info["id"][-12:] + (":%d" % n if n > 1 else "")),
                         "at": ts, "repo": repo, "sha": sha})
         elif a["git"] == "push" and not is_error and not re.search(r"\brejected\b|^fatal:|^error:", text, re.M):
             # One item per repo: its time is the last push (a push after every commit is one fact, not twenty).
@@ -892,6 +1040,35 @@ def note_created(vault, rel, base):
     return _vgit(vault, "cat-file", "-e", "%s:%s" % (base, rel)).returncode != 0
 
 
+def made_here(vault, rel, touches):
+    """Whether this session made a note that was not there when its day began: its own Write made it; not when its first touch
+    was a change to it (it was there); when the first is a command that names it, not when a commit had already added it."""
+    name, path = rel.rsplit("/", 1)[-1], os.path.join(vault, rel)
+    mine = sorted(((ts, how) for ts, how, what in touches if (name in what if how == "ran" else _real(what) == path)),
+                  key=lambda x: x[0])                 # in file order within a second: a script's calls share one
+    if not mine or any(how == "made" for _ts, how in mine):
+        return True
+    if mine[0][1] == "changed":
+        return False
+    added = _vgit(vault, "log", "--diff-filter=A", "--format=%ct", "--", rel).stdout.split()
+    return not added or not mine[0][0] or int(added[-1]) >= radio_common.parse_when(mine[0][0]).timestamp()
+
+
+def mark_gone(vault, story):
+    """Mark each note of the story that is no longer in the vault (`gone`: it leaves what came out, and is back when the
+    note is). Returns the ones that went since the last check."""
+    went = []
+    for o in story["outputs"] if Path(vault).is_dir() else []:
+        if o["kind"] != "note":
+            continue
+        if (Path(vault) / o["key"]).is_file():
+            o.pop("gone", None)
+        elif not o.get("gone"):
+            o["gone"] = True
+            went.append(o["key"])
+    return went
+
+
 def note_line(created, summary, rel):
     """A note's line when the model wrote none: a note made in the session says what it is (its summary); an
     edited one says only that it was updated, never its older summary (11-28: "00 - Concept" read "empty at
@@ -899,9 +1076,56 @@ def note_line(created, summary, rel):
     return (_clip(summary, 300) or note_title(rel)) if created else "Updated: %s" % note_title(rel)
 
 
-def note_deltas(vault, st, rels):
-    """[{rel, title, summary, created, added, dropped, text}] for each note that exists now and is not
-    housekeeping; added lines bounded per note and per check (the summary is always sent)."""
+def own_patch(r):
+    """[(ts, path, [(line, whether it is another line changed)])] when a record is the result of the session's own Write or Edit:
+    the lines it added, from the patch Claude Code keeps beside the result (all of a file the Write made); else []."""
+    u = r.get("toolUseResult")
+    if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("filePath"), str) \
+            or not isinstance(u.get("structuredPatch"), list):
+        return []
+    out = [(x, False) for x in str(u.get("content") or "").splitlines()] if u.get("type") == "create" else []
+    for h in u["structuredPatch"] if u.get("type") != "create" else []:
+        minus, plus = [], []
+        for x in [x for x in (h.get("lines") if isinstance(h, dict) else None) or [] if isinstance(x, str)] + [" "]:
+            if x[:1] == "\\":                       # git's "No newline at end of file" mark
+                continue
+            if x[:1] == "+":
+                plus.append(x[1:])
+                continue
+            if plus:                                # a run of changes ends: as many out as in is each line changed
+                out += [(x, len(minus) == len(plus) and minus[k].strip() != x.strip()) for k, x in enumerate(plus)]
+                minus, plus = [], []
+            minus = minus + [x[1:]] if x[:1] == "-" else []
+    return [(r.get("timestamp") or "", u["filePath"], out)]
+
+
+def own_lines(patches, text, cap):
+    """(the lines to send, how many did not fit) of a note's own patches, oldest first: only lines still in the note, each once,
+    a changed one marked so, never with what it was (only added lines are sent); over the cap the last written are kept."""
+    now, seen, kept, n, dropped = {x.rstrip() for x in text.splitlines()}, set(), [], 0, 0
+    for _ts, _path, lines in sorted(patches, key=lambda x: x[0], reverse=True):
+        part = []
+        for line, changed in lines:
+            line = line.rstrip()
+            if not line.strip() or line.strip() == "---" or line in seen or line not in now:
+                continue
+            seen.add(line)
+            if changed:
+                line = "(a changed line) %s" % line
+            if dropped or n + len(line) + 1 > cap:
+                dropped += 1
+                continue
+            part.append(line)
+            n += len(line) + 1
+        kept = part + kept
+    return kept, dropped
+
+
+def note_deltas(vault, st, rels, own=None):
+    """[{rel, title, summary, created, added, dropped, text, own}] for each note that exists now and is not
+    housekeeping; added lines bounded per note and per check (the summary is always sent). `own` ({rel: its own_patch
+    entries}) gives the lines the session itself added; a note it changed some other way (a command) has none there, and is
+    diffed: against the vault's commit before the day at first, then the text of the last check."""
     out, budget = [], NOTES_CHARS
     for rel in sorted(rels):
         p = Path(vault) / rel
@@ -911,20 +1135,25 @@ def note_deltas(vault, st, rels):
         summary = radio_common._frontmatter_summary(text)
         if housekeeping(rel, summary):
             continue
-        snap = st["notes"].get(rel)
-        lines = first_added(vault, rel, st.get("base_rev"), text) if snap is None else later_added(snap, text)
-        lines = [l.rstrip() for l in lines if l.strip() and l.strip() != "---"]
-        keep, n = [], 0
+        mine = (own or {}).get(rel)
         cap = min(NOTE_ADDED_CHARS, max(0, budget))
-        for l in lines:
-            if n + len(l) + 1 > cap:
-                break
-            keep.append(l)
-            n += len(l) + 1
-        budget -= n
+        if mine:
+            keep, dropped = own_lines(mine, text, cap)
+        else:
+            snap = st["notes"].get(rel)
+            lines = first_added(vault, rel, st.get("base_rev"), text) if snap is None else later_added(snap, text)
+            lines = [l.rstrip() for l in lines if l.strip() and l.strip() != "---"]
+            keep, n = [], 0
+            for l in lines:
+                if n + len(l) + 1 > cap:
+                    break
+                keep.append(l)
+                n += len(l) + 1
+            dropped = len(lines) - len(keep)
+        budget -= sum(len(l) + 1 for l in keep)
         out.append({"rel": rel, "title": note_title(rel), "summary": summary,
                     "created": note_created(vault, rel, st.get("base_rev")),
-                    "added": "\n".join(keep), "dropped": len(lines) - len(keep), "text": text})
+                    "added": "\n".join(keep), "dropped": dropped, "text": text, "own": bool(mine)})
     return out
 
 
@@ -1082,7 +1311,7 @@ SYSTEM = """You keep the running story of ONE Claude Code session for its owner,
 The story has these parts:
 - big_picture: two or three plain sentences: what the session is working on and how far it has got.
 - now: one sentence on what it is doing right now; "" when it has finished or stopped.
-- new_decisions: each decision taken in the NEW part only, with who decided ("by"): you, when Sang decided or asked for it, with his own words from his prompt, verbatim, in "quote" (at most 200 characters); claude, when Claude chose on its own without Sang asking, with an empty quote. Never repeat or reword a decision already in the story.
+- new_decisions: each decision taken in the NEW part only, with who decided ("by"): you, when Sang decided, asked for it, or approved what Claude proposed, with his own words from his prompt (for an approval, the words that approve), verbatim, in "quote" (at most 200 characters); claude, only when Claude chose with no ask and no approval from Sang, with an empty quote. Never repeat or reword a decision already in the story.
 - output_lines: what came out (notes, commits, pushes, servers) is listed by the program from the session's own actions. Write a plain line (by its ref) for EVERY vault note listed below: for a note edited today, what the session changed in it (from its added lines), never what the note was about before; for a note new today, what it is. When a note has a line so far, write the line for all of today's changes to it. For other items, write a line only when the title alone would not tell Sang what it is. Never invent an item.
 - open: what is still open or waiting (on Sang or on the work), short; the full current list.
 - headline: what the session is about, in at most 8 plain words, with no full stop. Once it is right keep it word for word; change it only when the session's subject has changed.
@@ -1161,9 +1390,9 @@ def answered(js):
     return {"headline_words": words(js.get("headline")), "route_stops": len(stops), "stop_words": max(stops, default=0)}
 
 
-def story_so_far(story):
+def story_so_far(story, earlier=""):
     if not (story["big_picture"] or story["decisions"] or story["open"]):
-        return "The story so far: nothing yet (this is the session's first part today)."
+        return "The story so far: nothing yet (this is the session's first part today)." + (" " + earlier if earlier else "")
     out = ["The story so far:", "Big picture: %s" % (story["big_picture"] or "(none yet)")]
     if story.get("headline"):
         out.append("Headline: %s" % story["headline"])
@@ -1179,20 +1408,22 @@ def story_so_far(story):
     return "\n".join(out)
 
 
-def build_user(story, chunk, part, parts, outputs, deltas):
+def build_user(story, chunk, part, parts, outputs, deltas, went=(), earlier=""):
     lines = [x for it in chunk for x in it["lines"]]
     ts = [it["ts"] for it in chunk if it.get("ts")]
     span = "%s–%s KST" % (_kst_hm(ts[0]), _kst_hm(ts[-1])) if ts else "today"
-    out = [story_so_far(story), "",
+    out = [story_so_far(story, earlier), "",
            "The new part of the session (%s%s; SANG = Sang's prompts, CLAUDE = Claude's replies, TOOL = a tool it used, "
            "RESULT = the first characters of a tool's output):" % (span, ", part %d of %d" % (part, parts) if parts > 1 else ""),
            "<<<", "\n".join(lines) or "(no prompts or replies in this part)", ">>>"]
     if outputs:
         out += ["", "What came out in the new part (found by the program; write a plain line for any that needs one, by its ref):"]
         out += ["  - [%s] ref %s: %s" % (o["kind"], o["key"], o["text"]) for o in outputs]
+    if went:
+        out += ["", "Notes that came out before and are no longer in the vault (removed or renamed):"] + ["  - %s" % x for x in went]
     if deltas:
         so_far = {o["key"]: o["text"] for o in story["outputs"] if o["kind"] == "note" and not o.get("auto", True)}
-        out += ["", "Vault notes the session wrote (title, summary, and only the lines added since the last check); "
+        out += ["", "Vault notes the session wrote (title, summary, and only the lines the session itself added since the last check); "
                     "write an output_lines entry for each, by its ref:"]
         for d in deltas:
             out += ["<<<note ref %s" % d["rel"], "title: %s" % d["title"],
@@ -1201,7 +1432,9 @@ def build_user(story, chunk, part, parts, outputs, deltas):
                     "summary: %s" % (d["summary"] or "(none)")]
             if so_far.get(d["rel"]):
                 out.append("line so far: %s" % so_far[d["rel"]])
-            out += ["added:", d["added"] or "(no added lines)"]
+            out += ["added:" if d.get("own") else
+                    "added (not read from an edit of the session's own, so some of these lines may be another session's):",
+                    d["added"] or "(no added lines)"]
             if d["dropped"]:
                 out.append("(+%d more added lines not shown)" % d["dropped"])
             out.append(">>>")
@@ -1336,7 +1569,7 @@ def late_results(path, offset, size, tools, until):
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in want:
                     tid = b["tool_use_id"]
-                    out += _outputs_from_result(want.pop(tid), _result_text(b), bool(b.get("is_error")), ts)
+                    out += _outputs_from_result(want.pop(tid), result_text(r, b), bool(b.get("is_error")), ts)
                     done.append(tid)
             if not want:
                 break
@@ -1359,7 +1592,9 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
     # Its subagents' new bytes of the day: what they wrote counts as the session's (never what they said).
     midnight = _iso(day_start)[:19]
     subs = st.setdefault("subs", {})
+    sub_patches = []
     sub_writes, sub_outputs, sub_seen = [], [], {}
+    sub_touches = []
     for g in subagent_files(path, day_start.timestamp()):
         cur = subs.get(g.name) or {}
         gsize = g.stat().st_size
@@ -1368,9 +1603,10 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         if off == gsize:
             continue
         gtools = dict(cur.get("tools") or {})
-        r = read_sub_span(g, off, gsize, gtools, midnight, until)
+        r = read_sub_span(g, off, gsize, gtools, midnight, until, sub_patches)
         sub_writes += r["writes"]
         sub_outputs += r["outputs"]
+        sub_touches += r["touches"]
         sub_seen[g.name] = {"offset": r["end"], "tools": gtools}
     sub_outputs += late_out
     res["writes"] = [w for it in items for w in it["writes"]] + [w for w, _ts in sub_writes]
@@ -1404,22 +1640,31 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
             rw = _real(w)
             if _inside(rw, vault) and rw.endswith(".md"):
                 notes.add(rw[len(vault) + 1:])
-        deltas = note_deltas(vault, st, notes)
+        own = {}
+        for p in [x for it in ch for x in it["patches"]] + (sub_patches if last_part else []):
+            own.setdefault(_real(p[1])[len(vault) + 1:] if _inside(_real(p[1]), vault) else None, []).append(p)
+        deltas = note_deltas(vault, st, notes, own)
         found = [o for it in ch for o in it["outputs"]] + (sub_outputs if last_part else [])
         when = {}
         for w, ts_ in sorted(written, key=lambda x: x[1] or ""):
             when[_real(w)] = ts_
+        touches = [x for it in ch for x in it["touches"]] + (sub_touches if last_part else [])
+        known = {o["key"]: o.get("created") for o in st["story"]["outputs"]}
+        for d in deltas:                          # absent when the day began is not yet made by this session
+            if d["created"]:
+                d["created"] = known[d["rel"]] if known.get(d["rel"]) is not None else made_here(vault, d["rel"], touches)
         found += [{"kind": "note", "text": note_line(d["created"], d["summary"], d["rel"]), "ref": d["rel"], "key": d["rel"],
                    "created": d["created"],
                    "at": when.get(os.path.join(vault, d["rel"])) or next((it["ts"] for it in reversed(ch) if it.get("ts")), None)}
                   for d in deltas]
         n_out, touched = merge_outputs(st["story"], found, idx)
+        went = mark_gone(vault, st["story"])
         has_text = any(it["text"] for it in ch)
         changed_notes = [d for d in deltas if d["added"]]
         cost, n_dec, tokens, said = 0.0, 0, None, None
         if has_text or changed_notes:
             fresh = [o for o in st["story"]["outputs"] if o["key"] in touched]
-            user = build_user(st["story"], ch, k + 1, len(chunks), fresh, deltas)
+            user = build_user(st["story"], ch, k + 1, len(chunks), fresh, deltas, went, st.get("earlier") or "")
             r = model_api.call(SYSTEM, user, schema=SCHEMA, max_tokens=MAX_TOKENS, effort=EFFORT, purpose="story",
                                transport=transport, now=now)
             n_dec = apply_reply(st["story"], r["json"], ch, idx)
@@ -1454,6 +1699,27 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         res["changed"] = res["changed"] or bool(n_dec or n_out or tokens)
     res["cost_usd"] = round(res["cost_usd"], 6)
     return res
+
+
+def began_earlier(path, day, prev=None):
+    """One line on a session whose file began before `day`: when, and what its last kept story (the state `prev`) says it was
+    about; "" when it began that day. What it did before is told nowhere else in the day's story."""
+    ts = None
+    with open(path, "rb") as f:
+        for raw in f:
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                continue
+            ts = r.get("timestamp") if isinstance(r, dict) else None
+            if isinstance(ts, str) and ts:
+                break
+    if not isinstance(ts, str) or not ts or ts[:19] >= day_bounds(day)[0]:
+        return ""
+    s = (prev or {}).get("story") or {}
+    about = s.get("headline") or re.split(r"(?<=[.!?])\s", s.get("big_picture") or "", maxsplit=1)[0]
+    return "The session began before today, on %s at %s KST%s; that part is not shown and is not today's work." % (
+        day_of(radio_common.parse_when(ts)), _kst_hm(ts), " (its story then: %s)" % _clip(about, 200) if about else "")
 
 
 def previous_day(sdir, sid, day):
@@ -1527,6 +1793,11 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
         st, rebuilt = new_state(day, sess["start"] if sess.get("start") is not None else size), True
         if isinstance(kept, list):
             st["projects"] = kept
+    if not st["checks"]:
+        prev = previous_day(sdir, sid, day)
+        earlier = began_earlier(path, day, load_state(prev) if prev else None)
+        if earlier:
+            st["earlier"] = earlier
     if catalog is not None:
         st["projects"] = sorted(set(st.get("projects") or []) | set(memberships(sess, catalog, vault, roots)))
     st["started"] = sess.get("started") or st.get("started")
@@ -1611,11 +1882,13 @@ DETAIL_OUTPUT = ("key", "repo", "sha", "check", "created")
 
 
 def shown_outputs(st, vault=None):
-    """The story's outputs as they are told: housekeeping notes left out, and a note whose line is still its
+    """The story's outputs as they are told: housekeeping notes and notes that are gone left out, and a note whose line is still its
     summary told as "Updated: <title>" unless the session made it. A story kept before that rule (no `created`
     on its notes) is read against its base revision."""
     out = []
     for o in st["story"]["outputs"]:
+        if o.get("gone"):
+            continue
         if o["kind"] == "note":
             auto = o.get("auto", True)
             if housekeeping(o.get("ref") or o["key"], o["text"] if auto else ""):

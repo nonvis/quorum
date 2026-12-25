@@ -219,28 +219,47 @@ sessions, for an owner who wants the high-level view, not the code.
   while it or one of its subagents was written to in the last 10 minutes, and a
   subagent's unread bytes count as the session's pending part.
 - **Three parts**: the **big picture** (two or three plain sentences, and what it
-  is doing now when it is live), the **decisions** (who decided: the owner,
-  quoted verbatim from his prompt — a quote not found there is dropped — or
-  Claude on its own) and **what came out**, found by code, not the model: notes
-  in the vault the session wrote (that exist now), `git commit -m` subjects (with the sha
+  is doing now when it is live), the **decisions** (who decided: the owner, when
+  he decided, asked for it or approved what Claude proposed, quoted verbatim from
+  his prompt — a quote not found there is dropped — or Claude with no ask and no
+  approval) and **what came out**, found by code, not the model: notes
+  in the vault the session wrote (that exist now: one that is gone at a later
+  check leaves the list), `git commit -m` subjects (with the sha
   read off the output), `git push`, servers started. The model writes a line
   for every note the session wrote: what the session changed in it (for a new
   note, what it is). Without one, only a note the session made (absent at the
-  vault commit before its day began) is told by its summary; an edited note
+  vault commit before its day began, and made by its own Write or command, not by
+  another session's) is told by its summary; an edited note
   reads "Updated: <title>", never its older summary. Housekeeping notes — a
   title with "Note Map" or "Repo Catalog", or a summary starting
   "Auto-generated" — are neither sent nor listed. For other items the model
   writes a line only when the title would not say what it is.
 - **Incremental.** Each check reads the session file from where the last check
-  stopped and sends the story so far plus only the new part, condensed: the
-  owner's prompts (system reminders, hook and command output dropped), Claude's
-  replies, each tool as its name and short arguments, a tool's output as its first
-  200 characters (a subagent's report up to 1,500). The second input is the notes in the
-  vault the session wrote: title, summary and only the lines added since the last
-  check (the first check diffs from the vault commit before the session's day
-  began; later ones against the text kept at the last check), bounded per note
-  and per check. No repo history, no source. Nothing new → no call, $0. A long
-  first part is cut into chunks of about 40K tokens, one call each, in order. A
+  stopped and sends the story so far plus only the new part, condensed:
+  - the owner's **prompts**, up to 20,000 characters (system reminders, hook and
+    command output dropped), also the ones he types while Claude is working and his
+    answers when Claude asks him with the question tool, each marked as what it is.
+    A compaction summary is Claude Code's text, not his: it is not sent;
+  - **Claude's replies**, up to 1,500 characters, 8,000 when the reply ends its turn;
+  - each **tool** as its name and short arguments and its output's first 200
+    characters, the calls a REPL script makes included (the script itself is its
+    description);
+  - a **subagent's report** up to 1,500 characters, however it arrives: as the call's
+    result, as a message or in a task notice. Another session's message is read the
+    same way when it starts a turn, and not sent when it lands while Claude works.
+
+  The second input is the notes in the vault the session wrote: title, summary and
+  only the **lines the session itself added** since the last check, read from the
+  patches of its own Writes and Edits (a line it changed is marked as changed, never
+  with what it was). A note it changed only with a command has no patch: it is diffed
+  (at first from the vault commit before the session's day began, later against the
+  text kept at the last check) and the model is told that some of the lines may be
+  another session's. Both are bounded per note and per check. The first check of a day
+  says in one line when the session began, if that was before today, and what its last
+  kept story was about. No repo history, no source. The Agent tab names these kinds to
+  the owner (`SENT_LINE` in `scripts/radio_web.py`), and a test holds a session's lines
+  to that sentence. Nothing new → no call, $0. A long
+  first part is cut into chunks of about 68K tokens, one call each, in order. A
   file shorter than where the last check stopped, or another record there,
   rebuilds from today's start. One structured-output call per chunk (effort
   `low`); new decisions are appended, earlier ones never rewritten.

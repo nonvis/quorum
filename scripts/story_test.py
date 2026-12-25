@@ -9,6 +9,7 @@ Run: python3 scripts/story_test.py
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import model_api  # noqa: E402
 import radio_store  # noqa: E402
+import radio_web  # noqa: E402
 import story  # noqa: E402
 
 NOW = datetime(2026, 10, 17, 5, 0, tzinfo=timezone.utc)       # 14:00 KST
@@ -63,9 +65,27 @@ class Transcript:
         return self.add({"type": "user", "timestamp": at, "origin": {"kind": "human"}, "promptSource": "typed",
                          "message": {"role": "user", "content": text}})
 
-    def say(self, text, at):
+    def enqueue(self, text, at):
+        """A message that arrives while Claude works: the queue takes it (his typing and a system notice alike)."""
+        return self.add({"type": "queue-operation", "operation": "enqueue", "timestamp": at, "content": text})
+
+    def absorb(self, text, typed, at, origin="human", mode="prompt", **extra):
+        """The queue hands it to the turn at `at`; the record that carries it is stamped when it was typed."""
+        self.add({"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn", "timestamp": at,
+                  "content": text, "commandUuid": "cmd-%04d" % self.n, "deliveryId": "dlv-%04d" % self.n})
+        a = {"type": "queued_command", "prompt": text, "commandMode": mode, "source_uuid": "cmd-%04d" % (self.n - 1),
+             "delivery_id": "dlv-%04d" % (self.n - 1), "timestamp": typed}
+        if origin:
+            a["origin"] = {"kind": origin}
+        if origin == "human":
+            a["humanTurn"] = True
+        a.update(extra)
+        return self.add({"type": "attachment", "timestamp": typed, "attachment": a})
+
+    def say(self, text, at, stop=None):
         return self.add({"type": "assistant", "timestamp": at,
-                         "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+                         "message": dict({"role": "assistant", "content": [{"type": "text", "text": text}]},
+                                         **({"stop_reason": stop} if stop else {}))})
 
     def think(self, at):
         return self.add({"type": "assistant", "timestamp": at,
@@ -80,6 +100,40 @@ class Transcript:
     def result(self, tid, text, at, is_error=False):
         return self.add({"type": "user", "timestamp": at, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": is_error}]}})
+
+    def ask(self, questions, at):
+        """Claude asks him with the question tool: [(question, [option labels])]."""
+        return self.tool("AskUserQuestion", {"questions": self.asked(questions)}, at)
+
+    @staticmethod
+    def asked(questions):
+        return [{"question": q, "header": "SAMPLE", "multiSelect": False,
+                 "options": [{"label": x, "description": "SAMPLE-WHY " + x} for x in labels]} for q, labels in questions]
+
+    def answer(self, tid, questions, answers, at):
+        """His answer: the tool's result, with the answers by question beside it."""
+        said = " ".join('"%s"="%s"' % (q, a) for q, a in answers.items())
+        return self.add({"type": "user", "timestamp": at, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "Your questions have been answered: %s." % said}]},
+            "toolUseResult": {"questions": self.asked(questions), "answers": answers, "annotations": {}}})
+
+    def repl(self, code, at, description=None, n=1):
+        """A script Claude runs in the REPL, dispatched at once: its own result says no more than that. Returns its id."""
+        outer = self.tool("REPL", dict({"code": code}, **({"description": description} if description else {})), at)
+        self.result(outer, "(dispatched #%d)" % n, at)
+        return outer
+
+    def inner(self, outer, name, inp, out, at, is_error=False, host=True, **result):
+        """One call the script made: a pair of virtual records. The result's own content is empty unless the call failed; what
+        it printed is in the same record's hostContent and in toolUseResult."""
+        tid = "repl_00000000-0000-4000-8000-%012d" % (self.n + 1)
+        self.add({"type": "assistant", "timestamp": at, "isVirtual": True, "ranByToolUseId": outer, "message": {
+            "role": "assistant", "model": "<synthetic>", "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+        block = {"type": "tool_result", "tool_use_id": tid, "content": out if is_error else "", "is_error": is_error}
+        self.add(dict({"type": "user", "timestamp": at, "isVirtual": True, "turnCompanion": True, "message": {"role": "user", "content": [block]}},
+                      toolUseResult=result or {"stdout": out, "stderr": ""},
+                      **({"hostContent": [{"type": "tool_result", "tool_use_id": tid, "content": out}]} if host else {})))
+        return tid
 
     def noise(self, at):
         self.add({"type": "attachment", "timestamp": at, "attachment": {"type": "x", "content": "ATTACHMENT-NOISE"}})
@@ -306,6 +360,393 @@ class SpanCase(Base):
         self.assertIn(("note", "Updated: 13 - Briefing (rolling)", "01_Projects/SampleApp/13 - Briefing (rolling).md"), got)
         self.assertEqual(len(got), 5, got)
         self.assertEqual(set(out[0]), {"kind", "text", "ref", "at", "new"})
+
+
+class MidTurnCase(Base):
+    """What he types while Claude works is queued: an `enqueue`, then, when the running turn takes it, a `remove` and
+    the `attachment` that carries it (stamped when he typed it, so out of order in the file). When the turn ends first,
+    it is a `dequeue` and an ordinary `user` record instead."""
+    MID = "SAMPLE-MID: name the gate 'North' instead"
+
+    def items(self, t):
+        return story.read_span(t.path, 0, t.path.stat().st_size, {}, os.path.realpath(self.fx.vault), str(self.fx.home))
+
+    def prompts(self, t):
+        return [(it["ts"], it["prompt"]) for it in self.items(t) if it["prompt"]]
+
+    def working(self):
+        """A turn at work: his prompt, a reply, a tool still running."""
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        t.say("Building it.", ts(1, 1))
+        return t, t.tool("Bash", {"command": "sleep 60"}, ts(1, 2))
+
+    def test_a_prompt_typed_while_claude_works_is_his_once_when_he_typed_it(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.result(tid, "done", ts(1, 7))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7, 1))
+        t.say("North it is.", ts(1, 8))
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate"), (ts(1, 4), self.MID)])
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertEqual([x for x in lines if "SAMPLE-" in x],
+                         ["[10:00] SANG: SAMPLE-FIRST: build the gate", "[10:04] SANG (while Claude was working): " + self.MID])
+
+    def test_his_words_from_it_are_his_quote_at_the_time_he_typed_them(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.result(tid, "done", ts(1, 7))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7, 1))
+        t.say("North it is.", ts(1, 8))
+        rec = Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate is called North", "by": "you", "quote": "name the gate 'North' instead"}]})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(rec.prompts[0].count(self.MID), 1)
+        [d] = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        self.assertEqual((d["by"], d["quote"], d["at"]), ("you", "name the gate 'North' instead", ts(1, 4)))
+
+    def test_a_part_that_holds_only_that_is_told(self):
+        t, _tid = self.working()
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        t.enqueue(self.MID, ts(1, 4))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7))
+        rec = Recording({"big_picture": "bp two"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(len(rec.prompts), 1)
+        self.assertIn("SANG (while Claude was working): " + self.MID, rec.prompts[0])
+        self.fx.refresh("sampleapp", never)                               # read once, never again
+
+    def test_what_he_pasted_mid_turn_is_his_and_a_long_one_is_cut_like_any_prompt(self):
+        t, _tid = self.working()
+        pasted = "<pasted_content>SAMPLE-PASTE " + "x" * 3000 + "</pasted_content>"
+        t.absorb(pasted, ts(1, 4), ts(1, 7))
+        t.absorb([{"type": "text", "text": "SAMPLE-PICTURE: like this"}, {"type": "image", "source": {}}], ts(1, 5), ts(1, 7))
+        self.assertEqual(self.prompts(t)[1:], [(ts(1, 4), pasted), (ts(1, 5), "SAMPLE-PICTURE: like this")])
+        [line] = [x for it in self.items(t) for x in it["lines"] if "SAMPLE-PASTE" in x]
+        self.assertLessEqual(len(line), len("[10:04] SANG (while Claude was working): ") + story.PROMPT_CHARS)
+
+    def test_one_taken_after_midnight_is_told_once_in_the_new_day(self):
+        t, _tid = self.working()
+        rec = Recording({"big_picture": "SAMPLE day one"}, {"big_picture": "SAMPLE day two"})
+        self.fx.refresh("sampleapp", rec)
+        t.enqueue(self.MID, ts(14, 59, 50))
+        t.absorb(self.MID, ts(14, 59, 50), "2026-10-17T15:00:05.000Z")
+        t.say("North it is.", "2026-10-17T15:00:09.000Z")
+        now2 = datetime(2026, 10, 17, 23, 0, tzinfo=timezone.utc)         # 08:00 KST on 10-18
+        os.utime(t.path, ((now2 - timedelta(minutes=2)).timestamp(),) * 2)
+        r = self.fx.refresh("sampleapp", rec, now=now2)
+        self.assertEqual((r["errors"], r["sessions"][0]["closed"], len(rec.prompts)), ([], None, 2))
+        self.assertIn("[23:59] SANG (while Claude was working): " + self.MID, rec.prompts[1])
+
+    def test_one_the_turn_ended_before_is_an_ordinary_prompt_counted_once(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.result(tid, "done", ts(1, 5))
+        t.add({"type": "queue-operation", "operation": "dequeue", "timestamp": ts(1, 6)})
+        t.add({"type": "user", "timestamp": ts(1, 6), "origin": {"kind": "human"}, "promptSource": "queued",
+               "message": {"role": "user", "content": self.MID}})
+        self.assertEqual(self.prompts(t)[1:], [(ts(1, 6), self.MID)])
+        self.assertIn("[10:06] SANG: " + self.MID, [x for it in self.items(t) for x in it["lines"]])
+
+    def test_one_claude_never_got_is_not_a_prompt(self):
+        t, tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))                                     # nothing takes it: withdrawn, or the session ended
+        t.result(tid, "done", ts(1, 5))
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        self.assertNotIn("SAMPLE-MID", "\n".join(x for it in self.items(t) for x in it["lines"]))
+
+    def test_a_system_notice_taken_mid_turn_is_never_his_prompt(self):
+        t, _tid = self.working()
+        n = "<task-notification>SAMPLE-NOTICE</task-notification>"
+        t.enqueue(n, ts(1, 3))
+        t.absorb(n, ts(1, 3), ts(1, 4), origin="task-notification", mode="task-notification")
+        t.absorb("SAMPLE-NOTICE from a peer", ts(1, 3), ts(1, 4), origin="peer", isMeta=True)
+        t.absorb("SAMPLE-NOTICE from nobody named", ts(1, 3), ts(1, 4), origin=None)
+        t.absorb("SAMPLE-NOTICE marked meta", ts(1, 3), ts(1, 4), isMeta=True)
+        t.absorb("SAMPLE-NOTICE of another mode", ts(1, 3), ts(1, 4), mode="task-notification")
+        t.absorb("<system-reminder>SAMPLE-NOTICE</system-reminder>", ts(1, 3), ts(1, 4))
+        t.absorb(n, ts(1, 3), ts(1, 4))                                   # command output's shape, whoever sent it
+        t.add({"type": "attachment", "timestamp": ts(1, 4), "attachment": {"type": "date", "prompt": "SAMPLE-NOTICE"}})
+        t.add({"type": "attachment", "timestamp": ts(1, 4), "attachment": "SAMPLE-NOTICE"})
+        t.add({"type": "attachment", "timestamp": ts(1, 4)})
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        self.assertNotIn("SAMPLE-NOTICE", "\n".join(x for it in self.items(t) for x in it["lines"]))
+
+    def test_the_scan_of_the_day_reads_as_it_did(self):
+        t, _tid = self.working()
+        t.enqueue(self.MID, ts(1, 4))
+        t.absorb(self.MID, ts(1, 4), ts(1, 7))
+        [s] = self.fx.sessions("sampleapp")
+        self.assertEqual((s["prompt"], s["started"], s["last"]), ("SAMPLE-FIRST: build the gate", ts(1), ts(1, 4)))
+
+
+class AnswerCase(Base):
+    """What he picks when Claude asks him with AskUserQuestion comes back as that tool's result, never as a `user` prompt."""
+    Q = [("SAMPLE-ASK: open the gate now, or after the walk?", ["SAMPLE-PICK After the walk", "SAMPLE-PICK Now"])]
+
+    items, prompts = MidTurnCase.items, MidTurnCase.prompts
+
+    def asked(self, answers, questions=None):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        tid = t.ask(questions or self.Q, ts(1, 2))
+        t.answer(tid, questions or self.Q, answers, ts(1, 5))
+        return t
+
+    def test_his_answer_is_his_prompt_with_the_question_it_answers(self):
+        t = self.asked({self.Q[0][0]: "SAMPLE-PICK After the walk"})
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate"), (ts(1, 5), "SAMPLE-PICK After the walk")])
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertEqual(lines[2:], ['[10:05] SANG (answering Claude\'s question "SAMPLE-ASK: open the gate now, or after the walk?"): '
+                                     'SAMPLE-PICK After the walk'])        # told once: not as the tool's output too
+
+    def test_his_answer_can_be_quoted_and_claude_s_question_cannot(self):
+        self.asked({self.Q[0][0]: "SAMPLE-PICK After the walk"})
+        rec = Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate opens after the walk", "by": "you", "quote": "After the walk"},
+            {"text": "The gate opens now", "by": "you", "quote": "open the gate now"}]})
+        self.fx.refresh("sampleapp", rec)
+        got = [(d["quote"], d["at"]) for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]]
+        self.assertEqual(got[0], ("After the walk", ts(1, 5)))
+        self.assertIsNone(got[1][0])
+
+    def test_each_question_of_one_ask_has_its_line_and_words_of_his_own_count(self):
+        qs = self.Q + [("SAMPLE-ASK-TWO: " + "q" * 900, ["a", "b"]), ("SAMPLE-ASK-THREE?", ["a", "b"])]
+        t = self.asked({qs[0][0]: "SAMPLE-PICK Now", qs[1][0]: "SAMPLE-OWN neither, wait for me " + "x" * 3000, qs[2][0]: " "}, qs)
+        [_first, (at, said)] = self.prompts(t)
+        self.assertEqual((at, said[:47]), (ts(1, 5), "SAMPLE-PICK Now\nSAMPLE-OWN neither, wait for me"))
+        lines = [x for it in self.items(t) for x in it["lines"] if " SANG (answering " in x]
+        self.assertEqual(len(lines), 2)                                   # the third was left without an answer
+        self.assertIn("SAMPLE-OWN neither", lines[1])
+        self.assertLessEqual(len(lines[1]), story.QUESTION_CHARS + story.PROMPT_CHARS + 60)
+
+    def test_a_part_that_holds_only_an_answer_is_told(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        tid = t.ask(self.Q, ts(1, 2))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        t.answer(tid, self.Q, {self.Q[0][0]: "SAMPLE-PICK Now"}, ts(1, 5))
+        rec = Recording({"big_picture": "bp two"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(len(rec.prompts), 1)
+        self.assertIn("SAMPLE-ASK: open the gate now, or after the walk?\"): SAMPLE-PICK Now", rec.prompts[0])
+        self.fx.refresh("sampleapp", never)
+
+    def test_a_question_he_did_not_answer_and_another_tool_s_result_are_not_his(self):
+        t = self.asked({})
+        tid = t.ask(self.Q, ts(1, 6))
+        t.add({"type": "user", "timestamp": ts(1, 7), "toolUseResult": "SAMPLE-DECLINED", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "SAMPLE-DECLINED", "is_error": True}]}})
+        for r in ({"answers": {"SAMPLE-ODD": "SAMPLE-ODD"}}, {"questions": None, "answers": {"x": "SAMPLE-ODD"}},
+                  {"questions": 3, "answers": {"x": "SAMPLE-ODD"}},
+                  {"questions": ["x", {"question": ["x"]}], "answers": {"x": "SAMPLE-ODD"}},
+                  {"questions": [{"question": "x"}], "answers": "SAMPLE-ODD"}, {"questions": [{"question": "x"}], "answers": {"x": ["SAMPLE-ODD"]}},
+                  ["SAMPLE-ODD"]):
+            tid = t.tool("Read", {"file_path": "/x"}, ts(1, 8))
+            t.add({"type": "user", "timestamp": ts(1, 9), "toolUseResult": r, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": "SAMPLE-OUTPUT"}]}})
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertEqual([x for x in lines if " SANG (" in x], [])
+        self.assertEqual((lines.count("RESULT: SAMPLE-DECLINED"), lines.count("RESULT: SAMPLE-OUTPUT")), (1, 7))
+
+
+class SentLineCase(Base):
+    """The Agent tab tells the owner what Story sends (radio_web.SENT_LINE): every line of a session is of a kind it names, at the
+    size it names. The sentence is his to change: a new kind of line needs it changed first."""
+    KINDS = re.compile(r"(\[\d\d:\d\d\] SANG(?: \(while Claude was working\)| \(answering Claude's question \"(?P<q>.*)\"\))?: |"      # your prompts
+                       r"\[\d\d:\d\d\] CLAUDE: |"                                                         # Claude's replies
+                       r"(?P<tool>TOOL )|(?P<out>RESULT: )|(?:\[\d\d:\d\d\] )?AGENT REPORT: )")
+
+    def test_every_line_is_of_a_kind_the_owner_was_told(self):
+        for kind in ("your prompts", "Claude's replies", "the names of the tools it used with their short arguments",
+                     "the first %d characters of each tool's output" % story.RESULT_CHARS, "subagents' reports",
+                     "the lines added to the vault notes a session wrote"):
+            self.assertIn(kind, radio_web.SENT_LINE)
+        t = self.fx.a_day()
+        long = "SAMPLE " * 400
+        o = t.repl("SAMPLE " + long, ts(2), long)
+        t.inner(o, "Bash", {"command": "echo " + long}, long, ts(2, 1))
+        t.inner(o, "Agent", {"description": long, "prompt": long}, long, ts(2, 2))
+        q = [("SAMPLE-ASK " + long, ["a", "b"])]
+        t.answer(t.ask(q, ts(2, 3)), q, {q[0][0]: "a"}, ts(2, 4))
+        t.absorb("SAMPLE-MID", ts(2, 5), ts(2, 6))
+        t.absorb("<task-notification><result>%s</result></task-notification>" % long, ts(2, 7), ts(2, 7), origin="task-notification",
+                 mode="task-notification")
+        t.add({"type": "user", "timestamp": ts(2, 8), "isCompactSummary": True, "message": {"role": "user", "content": "SAMPLE-SUMMARY"}})
+        t.say(long, ts(2, 9), stop="end_turn")
+        lines = [x for it in MidTurnCase.items(self, t) for x in it["lines"]]
+        self.assertEqual(len(lines), 18)                                  # the summary writes none
+        for x in lines:
+            m = self.KINDS.match(x)
+            self.assertTrue(m, x[:80])
+            if m["tool"]:
+                self.assertLessEqual(len(x), 200)
+            if m["out"]:
+                self.assertLessEqual(len(x) - len("RESULT: "), 200)
+            self.assertLessEqual(len(m["q"] or ""), 200)                   # Claude's question is that tool's argument
+
+
+class ReplCase(Base):
+    """A session that works through the REPL: one script, a pair of virtual records for each call it made."""
+    items = MidTurnCase.items
+
+    def outputs(self, t, kind):
+        return [o for it in self.items(t) for o in it["outputs"] if o["kind"] == kind]
+
+    def scripted(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        return t, t.repl("await $`SAMPLE-SCRIPT`", ts(1, 1), "Commit the SAMPLE change")
+
+    def bash(self, t, outer, cmd, out, at=ts(1, 2), **kw):
+        return t.inner(outer, "Bash", {"command": cmd}, out, at, **kw)
+
+    def test_each_commit_of_a_command_has_its_own_sha(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -m 'SAMPLE: one' && git commit -m 'SAMPLE: two'",
+                  "[main 0a1b2c3] SAMPLE: one\n 1 file changed\n[main 0a1b2c4] SAMPLE: two\n 1 file changed")
+        self.assertEqual([(c["text"], c["sha"], c["key"]) for c in self.outputs(t, "commit")],
+                         [("SAMPLE: one", "0a1b2c3", "commit:0a1b2c3"), ("SAMPLE: two", "0a1b2c4", "commit:0a1b2c4")])
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        out = self.fx.view("sampleapp")["sessions"][0]["story"]["outputs"]
+        self.assertEqual([x["text"] for x in out if x["kind"] == "commit"], ["SAMPLE: one", "SAMPLE: two"])
+
+    def test_a_quiet_commit_does_not_take_the_next_one_s_sha_and_two_quiet_ones_stay_two(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -q -m 'SAMPLE: quiet' && git commit -m 'SAMPLE: loud'", "[main 0a1b2c4] SAMPLE: loud")
+        self.bash(t, o, "git commit -q -m 'SAMPLE: three' && git commit -q -m 'SAMPLE: four'", "(Bash completed with no output)")
+        got = self.outputs(t, "commit")
+        self.assertEqual([(c["text"], c["sha"]) for c in got],
+                         [("SAMPLE: quiet", None), ("SAMPLE: loud", "0a1b2c4"), ("SAMPLE: three", None), ("SAMPLE: four", None)])
+        self.assertEqual(len({c["key"] for c in got}), 4)
+
+    def test_what_a_result_says_went_wrong_is_seen(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -m 'SAMPLE: again'", "On branch main\nnothing to commit, working tree clean")
+        self.bash(t, o, "git push origin main", "error: failed to push some refs to 'SAMPLE'")
+        self.assertEqual(self.outputs(t, "commit") + self.outputs(t, "push"), [])
+        self.bash(t, o, "git push origin main", "", stdout="", stderr="   1a2b3c4..2b3c4d5  main -> main", host=False)   # no hostContent
+        self.bash(t, o, "python3 -m http.server", "Serving on http://127.0.0.1:4839/ ...")
+        self.assertEqual([p["ref"] for p in self.outputs(t, "push")], ["origin/main"])
+        self.assertEqual([p["ref"] for p in self.outputs(t, "server")], ["http://127.0.0.1:4839"])
+
+    def test_a_subagent_s_commit_and_one_that_lands_after_midnight_have_theirs(self):
+        t, o = self.scripted()
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-1.jsonl", self.fx.repo)
+        self.bash(sub, "toolu_x", "git commit -m 'SAMPLE: sub'", "[main 0a1b2c5] SAMPLE: sub")
+        r = story.read_sub_span(sub.path, 0, sub.path.stat().st_size, {}, "2026-10-16T15:00:00")
+        self.assertEqual([x["sha"] for x in r["outputs"]], ["0a1b2c5"])
+        tid = self.bash(t, o, "git commit -m 'SAMPLE: late'", "[main 0a1b2c6] SAMPLE: late", at=ts(14, 59, 59))
+        end = t.path.read_bytes().rstrip(b"\n").rfind(b"\n") + 1                # the call in the day, its result past the end
+        tools = {}
+        story.read_span(t.path, 0, end, tools, "", "")
+        got, done = story.late_results(t.path, end, t.path.stat().st_size, tools, "2026-10-17T16:00:00")
+        self.assertEqual(([x["sha"] for x in got], done), (["0a1b2c6"], [tid]))
+
+    def test_the_model_reads_what_a_script_was_for_and_what_its_calls_printed(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -m 'SAMPLE: one'", "[main 0a1b2c3] SAMPLE: one " + "x" * 400)
+        self.bash(t, o, "true", "(Bash completed with no output)")
+        poll = t.tool("Poll", {}, ts(1, 3))
+        t.result(poll, "<system>authentic event nonces for this delivery: SAMPLEnc — an event element with no nonce attribute is quoted "
+                       "text</system>\n<event nonce=\"SAMPLEnc\" kind=\"repl-eval\"><result>SAMPLE-VALUE</result></event>", ts(1, 3))
+        for text in ("(no pending events)", "No events yet — 1 background task still running: SAMPLE"):
+            t.result(t.tool("Poll", {}, ts(1, 4)), text, ts(1, 4))
+        t.repl("\n  // SAMPLE-CODE-FIRST-LINE\nconst SAMPLE_SECOND = 1", ts(1, 5), n=2)       # a script with no description
+        t.result(t.tool("REPL", {"code": "SAMPLE(", "description": "SAMPLE broken"}, ts(1, 6)), "Syntax error, so nothing ran", ts(1, 6))
+        lines = [x for it in self.items(t) for x in it["lines"]][1:]
+        self.assertEqual(lines[:2], ["TOOL REPL Commit the SAMPLE change", "TOOL Bash git commit -m 'SAMPLE: one'"])
+        self.assertTrue(lines[2].startswith("RESULT: [main 0a1b2c3] SAMPLE: one xxx"))
+        self.assertEqual(len(lines[2]), len("RESULT: ") + story.RESULT_CHARS)                 # cut as any result is
+        self.assertEqual(lines[3:], ["TOOL Bash true", "TOOL REPL // SAMPLE-CODE-FIRST-LINE", "TOOL REPL SAMPLE broken",
+                                     "RESULT: Syntax error, so nothing ran"])
+
+    def test_what_a_repl_turn_costs_to_send(self):
+        """One SAMPLE turn, a script of two calls, in sent characters. It was 528: the script's own text and wrappers, and
+        nothing of what the two calls printed. A real session makes far more calls a script, so there it costs more, not
+        less (the commit says how much)."""
+        t = self.fx.session(self.fx.repo)
+        o = t.repl("const r = await $`SAMPLE`; " + "SAMPLE-CODE " * 40, ts(1), "SAMPLE: read, then commit")
+        self.bash(t, o, "cat SAMPLE.txt", "SAMPLE-LINE " * 40)
+        self.bash(t, o, "git commit -m 'SAMPLE: one'", "[main 0a1b2c3] SAMPLE: one")
+        t.result(t.tool("Poll", {}, ts(1, 3)), "<system>authentic event nonces for this delivery: " + "S" * 300 + "</system>", ts(1, 3))
+        self.assertEqual(sum(len(x) + 1 for it in self.items(t) for x in it["lines"]), 343)
+
+    def test_a_session_without_the_repl_is_sent_as_it_was(self):
+        t = self.fx.session(self.fx.repo)
+        t.result(t.tool("Bash", {"command": "true"}, ts(1)), "(Bash completed with no output)", ts(1))
+        t.result(t.tool("Bash", {"command": "SAMPLE"}, ts(1)), "", ts(1))
+        self.assertEqual([x for it in self.items(t) for x in it["lines"]],
+                         ["TOOL Bash true", "RESULT: (Bash completed with no output)", "TOOL Bash SAMPLE", "RESULT: "])
+
+    def test_a_result_with_nothing_beside_it_reads_as_it_did(self):
+        r = {"type": "user", "toolUseResult": "SAMPLE-ERROR", "hostContent": "SAMPLE"}
+        b = {"type": "tool_result", "tool_use_id": "x", "content": ""}
+        self.assertEqual(story.result_text(r, b), "")
+        self.assertEqual(story.result_text(dict(r, hostContent=[{"tool_use_id": "other", "content": "SAMPLE"}]), b), "")
+        self.assertEqual(story.result_text(r, dict(b, content="SAMPLE-OWN")), "SAMPLE-OWN")
+        self.assertEqual(story.result_text(r, dict(b, content="(Bash completed with no output)")), "")
+
+    def notice(self, t, result, at, tid="repl_x"):
+        body = "" if result is None else "<result>%s</result>" % result
+        return t.absorb("<task-notification>\n<task-id>SAMPLE</task-id>\n<tool-use-id>%s</tool-use-id>\n<status>completed</status>\n"
+                        "<summary>SAMPLE-SUMMARY</summary>\n%s</task-notification>" % (tid, body), at, at,
+                        origin="task-notification", mode="task-notification")
+
+    def test_a_subagent_s_report_is_read_when_it_lands_and_its_launch_says_nothing(self):
+        t, o = self.scripted()
+        tid = t.inner(o, "Agent", {"description": "SAMPLE lane", "prompt": "SAMPLE"}, "Async agent launched successfully. SAMPLE-ACK", ts(1, 2))
+        launched = self.items(t)
+        self.assertEqual([x for it in launched for x in it["lines"] if "agent" in x.lower()], ["TOOL Agent SAMPLE lane (agent)"])
+        self.assertFalse(launched[-1]["text"])
+        self.notice(t, "SAMPLE-REPORT all three <b>held</b> </result> " + "x" * 3000, ts(1, 9), tid)
+        got = self.items(t)[-1]
+        self.assertTrue(got["lines"][0].startswith("[10:09] AGENT REPORT: SAMPLE-REPORT all three <b>held</b>"))
+        self.assertEqual((len(got["lines"]), got["text"], got["prompt"]), (1, True, None))
+        self.assertLessEqual(len(got["lines"][0]), len("[10:09] AGENT REPORT: ") + story.AGENT_CHARS)
+
+    def test_a_subagent_s_message_taken_mid_turn_is_a_report_and_never_his_words(self):
+        """The other way a report lands while Claude works: a message whose origin is a peer, in a frame of the program's own."""
+        t, _o = self.scripted()
+        report = "SAMPLE-HANDBACK the gate holds. " + "x" * 3000
+        frame = '<agent-message from="SAMPLE">\n[Subagent hand-back] SAMPLE-FRAME The report follows:\n  %s\n</agent-message>' % report
+        t.enqueue(frame, ts(1, 3))
+        t.absorb(frame, ts(1, 3), ts(1, 4), isMeta=True, origin="peer")
+        t.path.write_text(t.path.read_text().replace('"origin": {"kind": "peer"}', json.dumps(
+            {"origin": {"kind": "peer", "from": "SAMPLE", "handback": True, "handbackReportText": report}})[1:-1]))
+        got = self.items(t)[-1]
+        self.assertEqual((len(got["lines"]), got["text"], got["prompt"]), (1, True, None))
+        self.assertTrue(got["lines"][0].startswith("[10:03] AGENT REPORT: SAMPLE-HANDBACK the gate holds. xxx"), got["lines"][0][:90])
+        self.assertLessEqual(len(got["lines"][0]), len("[10:03] AGENT REPORT: ") + story.AGENT_CHARS)
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate holds", "by": "you", "quote": "the gate holds"}]}))
+        [d] = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        self.assertIsNone(d["quote"])
+
+    def test_a_subagent_s_message_with_no_report_beside_it_is_read_from_its_own_text(self):
+        t, _o = self.scripted()
+        t.absorb('<agent-message from="SAMPLE">SAMPLE-HALFWAY: one of two</agent-message>', ts(1, 3), ts(1, 4), isMeta=True, origin="peer")
+        self.assertEqual(self.items(t)[-1]["lines"], ["[10:03] AGENT REPORT: SAMPLE-HALFWAY: one of two"])
+
+    def test_another_session_s_message_taken_mid_turn_is_not_sent(self):
+        t, _o = self.scripted()                                            # no subagent's report: the owner is not told of these
+        t.absorb('<cross-session-message from="SAMPLE">SAMPLE-CROSS</cross-session-message>', ts(1, 3), ts(1, 4), isMeta=True, origin="peer")
+        self.assertEqual((self.items(t)[-1]["lines"], self.items(t)[-1]["prompt"]), ([], None))
+
+    def test_a_notice_with_no_report_in_it_writes_no_line(self):
+        t, _o = self.scripted()
+        n = len(self.items(t))
+        self.notice(t, None, ts(1, 3))                                    # a shell command ended
+        self.notice(t, "  ", ts(1, 4))
+        self.notice(t, "This agent's report was delivered to you as a message from \"SAMPLE\". Read it there.", ts(1, 5))
+        self.assertEqual([x for it in self.items(t)[n:] for x in it["lines"]], [])
+        self.assertFalse(any(it["text"] or it["prompt"] for it in self.items(t)[n:]))
+
+    def test_a_subagent_a_script_waited_for_reports_in_its_result(self):
+        t, o = self.scripted()
+        t.inner(o, "Agent", {"description": "SAMPLE lane", "prompt": "SAMPLE"}, "SAMPLE-REPORT here", ts(1, 2))
+        self.assertEqual(self.items(t)[-1]["lines"], ["AGENT REPORT: SAMPLE-REPORT here"])
 
 
 class CheckCase(Base):
@@ -573,6 +1014,44 @@ class CheckCase(Base):
         self.assertIn("commit SampleApp 13: the gate moves first", p.stdout)
 
 
+class CompactedCase(Base):
+    """When a session is compacted, Claude Code writes a summary of it as a `user` record: long, and with Claude's words in it."""
+    items, prompts = MidTurnCase.items, MidTurnCase.prompts
+
+    def compacted(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        t.add({"type": "user", "timestamp": ts(2), "isCompactSummary": True, "isVisibleInTranscriptOnly": True, "message": {
+            "role": "user", "content": "SAMPLE-SUMMARY: he asked to build the gate; Claude chose a blue door. " + "x" * 5000}})
+        t.say("Going on.", ts(2, 1))
+        return t
+
+    def test_the_summary_is_not_his_prompt_and_is_not_sent(self):
+        t = self.compacted()
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        self.assertEqual([x for it in self.items(t) for x in it["lines"]], ["[10:00] SANG: SAMPLE-FIRST: build the gate", "[11:01] CLAUDE: Going on."])
+        self.assertFalse(any(it["text"] for it in self.items(t) if it["ts"] == ts(2)))     # alone it is nothing to tell
+
+    def test_the_day_s_first_prompt_is_what_he_asked_not_a_summary(self):
+        t = self.fx.session(self.fx.repo)
+        summary = {"type": "user", "timestamp": ts(1), "isCompactSummary": True, "message": {"role": "user", "content": "SAMPLE-SUMMARY of it"}}
+        t.add(dict(summary))
+        self.assertIsNone(story.prompt_text(summary))
+        self.assertIsNone(self.fx.view("sampleapp")["sessions"][0]["first_prompt"])         # nothing yet that he asked
+        t.prompt("SAMPLE-ASKED: carry on with the gate", ts(1, 5))
+        self.assertEqual(self.fx.view("sampleapp")["sessions"][0]["first_prompt"], "SAMPLE-ASKED: carry on with the gate")
+
+    def test_its_words_are_never_his_quote_and_his_own_keep_their_time(self):
+        self.compacted()
+        rec = Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "A blue door", "by": "you", "quote": "chose a blue door"},
+            {"text": "Build the gate", "by": "you", "quote": "build the gate"}]})
+        self.fx.refresh("sampleapp", rec)
+        got = [(d["quote"], d["at"]) for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]]
+        self.assertIsNone(got[0][0])
+        self.assertEqual(got[1], ("build the gate", ts(1)))
+
+
 class SubagentCase(Base):
     """A subagent's writes are its parent session's (membership, what came out, the note deltas); its words never
     leave the Mac."""
@@ -741,6 +1220,26 @@ class SubagentCase(Base):
 NOW2 = datetime(2026, 10, 17, 16, 0, tzinfo=timezone.utc)      # 01:00 KST on 10-18: past midnight
 
 
+class ClipCase(Base):
+    items = MidTurnCase.items
+
+    def test_his_prompt_and_the_reply_that_ends_a_turn_are_told_whole(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE ask. " + "word " * 1500 + "SAMPLE-SECOND-ORDER", ts(1))
+        t.say("SAMPLE on the way. " + "word " * 500 + "SAMPLE-MIDWAY-END", ts(1, 1))
+        t.tool("Bash", {"command": "true"}, ts(1, 1))
+        t.say("SAMPLE done. " + "word " * 1000 + "SAMPLE-WAITS-ON-YOU", ts(1, 5), stop="end_turn")
+        t.prompt("SAMPLE huge. " + "word " * 9000, ts(1, 9))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertIn("SAMPLE-SECOND-ORDER", rec.prompts[0])
+        self.assertIn("SAMPLE-WAITS-ON-YOU", rec.prompts[0])              # what is done and what waits is at its end
+        self.assertNotIn("SAMPLE-MIDWAY-END", rec.prompts[0])             # a reply on the way is cut as before
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertAlmostEqual(len([x for x in lines if "SAMPLE on the way" in x][0]), len("[10:01] CLAUDE: ") + story.REPLY_CHARS, delta=2)
+        self.assertAlmostEqual(len([x for x in lines if "SAMPLE huge" in x][0]), len("[10:09] SANG: ") + story.PROMPT_CHARS, delta=2)
+
+
 def ts2(h, m=0, s=0):
     """A timestamp on 10-18 KST (the UTC hours 15–23 of 10-17)."""
     return "2026-10-17T%02d:%02d:%02d.000Z" % (h, m, s)
@@ -813,8 +1312,11 @@ class DaysCase(Base):
         self.assertNotIn("SAMPLE-DAY-TWO", close)
         self.assertIn("SAMPLE-DAY-TWO", two)
         self.assertIn("nothing yet", two)                              # day two starts with no story so far
-        for gone in ("SAMPLE-EVENING", "SAMPLE day one", "SAMPLE-OPEN"):
+        self.assertIn("The session began before today, on 2026-10-17 at 10:00 KST (its story then: SAMPLE day one, evening too); "
+                      "that part is not shown", two)
+        for gone in ("SAMPLE-EVENING", "SAMPLE-OPEN"):
             self.assertNotIn(gone, two)
+        self.assertEqual(two.count("SAMPLE day one"), 1)
         st1 = json.loads(p1.read_text())
         self.assertEqual((st1["story"]["big_picture"], st1["story"]["open"]), ("SAMPLE day one, evening too", ["SAMPLE-OPEN-EVENING"]))
         self.assertEqual((st1["offset"], st1["last"]), (midnight, ts(14, 59, 58)))
@@ -940,6 +1442,122 @@ class DaysCase(Base):
         self.assertTrue((d / "2026-10-09").is_dir())                     # an 8-day-old day of stories stays
 
 
+class NoteFactsCase(Base):
+    """Who made a note, whether it is still there, and that a session began before today: facts code can tell."""
+    CARD = "01_Projects/SampleApp/40 - SAMPLE Card.md"
+
+    def start(self):
+        t = self.fx.session(self.fx.vault)
+        t.prompt("SAMPLE: mark the card built", ts(1))
+        return t
+
+    def touch(self, t, rel, at, made=False):
+        """The session's own Edit of a note, or the Write that made it, with what Claude Code keeps beside the result."""
+        p = str(self.fx.vault / rel)
+        tid = t.tool("Write" if made else "Edit", {"file_path": p}, at)
+        t.add({"type": "user", "timestamp": at, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "done"}]},
+            "toolUseResult": dict({"filePath": p, "structuredPatch": []}, **({"type": "create"} if made else {}))})
+
+    def told(self, t, rel=CARD):
+        """(new or edited as the model is told, as the story keeps it) after a check."""
+        t.say("SAMPLE-SAID", ts(4))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        part = rec.prompts[0].split("<<<note ref " + rel)[1].split(">>>")[0]
+        st = json.loads((self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)).read_text())
+        return "new today" in part, next(o for o in st["story"]["outputs"] if o["key"] == rel)["created"]
+
+    def test_a_note_another_session_made_today_is_edited_not_new(self):
+        t = self.start()
+        self.fx.note(self.CARD, "SAMPLE-OTHER\n")
+        self.fx.commit("2026-10-17T01:30:00Z")                             # another session's, after this one's day began
+        self.touch(t, self.CARD, ts(3))
+        self.assertEqual(self.told(t), (False, False))
+
+    def test_one_another_session_made_and_did_not_commit_is_edited_too(self):
+        t = self.start()
+        self.fx.note(self.CARD, "SAMPLE-OTHER\n")
+        self.touch(t, self.CARD, ts(3))                                    # its first touch is an edit: it was there
+        self.assertEqual(self.told(t), (False, False))
+
+    def test_a_note_its_own_write_made_is_new_and_stays_so_when_it_is_edited_later(self):
+        t = self.start()
+        self.fx.note(self.CARD, "SAMPLE\n")
+        self.touch(t, self.CARD, ts(1, 1), made=True)
+        self.fx.commit(ts(1, 2))
+        self.touch(t, self.CARD, ts(1, 3))
+        self.assertEqual(self.told(t), (True, True))
+        self.fx.note(self.CARD, "SAMPLE\nSAMPLE-MORE\n")
+        self.touch(t, self.CARD, ts(2))
+        self.assertEqual(self.told(t), (True, True))
+
+    def test_a_note_its_own_script_made_is_new_and_one_it_only_read_first_is_not(self):
+        t = self.start()
+        t.tool("Bash", {"command": "cat > '%s' <<E\nSAMPLE\nE" % self.CARD}, ts(1, 1))
+        self.fx.note(self.CARD, "SAMPLE\n")
+        self.fx.commit(ts(1, 2))
+        self.touch(t, self.CARD, ts(1, 3))
+        self.assertEqual(self.told(t), (True, True))
+        moved = "01_Projects/SampleApp/39 - SAMPLE Moved.md"              # renamed and rewritten in one second by a script
+        t.add({"type": "api-request-blob", "message": {"content": [{"type": "tool_use", "id": "x", "name": "Bash",
+                                                                    "input": {"command": "cat '%s'" % moved}}]}})     # not a call
+        t.tool("Bash", {"command": "git mv SAMPLE.md '%s'" % moved}, ts(2))
+        self.fx.note(moved, "SAMPLE\n")
+        self.touch(t, moved, ts(2))
+        self.assertEqual(self.told(t, moved), (True, True))
+        other = "01_Projects/SampleApp/41 - SAMPLE Other.md"
+        self.fx.note(other, "SAMPLE-OTHER\n")
+        self.fx.commit("2026-10-17T01:30:00Z")
+        t.tool("Bash", {"command": "cat '%s'" % other}, ts(3))
+        self.touch(t, other, ts(3, 1))
+        self.assertEqual(self.told(t, other), (False, False))
+
+    def test_a_note_that_is_gone_leaves_what_came_out_and_the_model_is_told(self):
+        t = self.start()
+        p = self.fx.note(self.CARD, "SAMPLE\n")
+        self.touch(t, self.CARD, ts(1, 1), made=True)
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "output_lines": [{"ref": self.CARD, "text": "SAMPLE: the card"}]}))
+        refs = lambda: [o["ref"] for o in self.fx.view("sampleapp")["sessions"][0]["story"]["outputs"]]
+        self.assertEqual(refs(), [self.CARD])
+        t.tool("Bash", {"command": "git rm -q '%s'" % self.CARD}, ts(2))
+        p.unlink()
+        t.say("SAMPLE: built, the card is removed.", ts(2, 1))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(refs(), [])
+        self.assertIn("no longer in the vault", rec.prompts[0])
+        self.assertIn("  - " + self.CARD, rec.prompts[0])
+        t.say("SAMPLE: more.", ts(2, 2))
+        self.fx.refresh("sampleapp", rec)
+        self.assertNotIn("no longer in the vault", rec.prompts[1])         # told once
+        self.fx.note(self.CARD, "SAMPLE again\n")
+        self.touch(t, self.CARD, ts(3), made=True)
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(refs(), [self.CARD])                              # it is back
+
+    def test_a_session_that_began_before_today_is_told_so_once(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-NIGHT question one", "2026-10-16T14:10:00.000Z")  # 23:10 KST, the day before
+        t.say("SAMPLE answer one.", "2026-10-16T14:11:00.000Z")
+        t.prompt("SAMPLE question two", ts(1))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertIn("nothing yet (this is the session's first part today). The session began before today, on 2026-10-16 at "
+                      "23:10 KST; that part is not shown and is not today's work.", rec.prompts[0])
+        self.assertNotIn("SAMPLE-NIGHT", rec.prompts[0])
+        t.say("SAMPLE answer two.", ts(1, 1))
+        self.fx.refresh("sampleapp", rec)
+        self.assertNotIn("before today", rec.prompts[1])
+
+    def test_a_session_that_began_today_is_not(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE question", ts(1))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertNotIn("before today", rec.prompts[0])
+
+
 class TellCase(Base):
     """The Tell job's two numbers, `quorum story` with no project: per project the days with a story among the
     days the store keeps and the last one, and the month's spend against the cap. $0, nothing written."""
@@ -1037,6 +1655,105 @@ class TellCase(Base):
         self.assertIn("With no project", h.stderr)
         x = subprocess.run([sys.executable, str(HERE / "story.py"), "nosuchproject"], env=env, capture_output=True, text=True)
         self.assertEqual(x.returncode, 2)
+
+
+class OwnLinesCase(Base):
+    """A note's added lines are the ones the session's own Writes and Edits put there, not everything that changed in the file."""
+    NOTE = "01_Projects/SampleApp/13 - Briefing (rolling).md"              # committed the day before with OLD-LINE-ONE, OLD-LINE-TWO
+
+    def begin(self):
+        t = self.fx.session(self.fx.vault)
+        t.prompt("SAMPLE: note the result", ts(1))
+        return t
+
+    def text(self, rel=NOTE):
+        return (self.fx.vault / rel).read_text()
+
+    def patched(self, t, rel, at, *hunks, made=False, via=None):
+        """The session's Edit (or the Write that made the note): on disk, and in the patch beside its result."""
+        p, text = self.fx.vault / rel, "" if made else self.text(rel)
+        for lines in hunks:
+            minus, plus = ("\n".join(x[1:] for x in lines if x[0] in signs) + "\n" for signs in (" -", " +"))
+            text = plus if made else text.replace(minus, plus)
+        self.fx.note(rel, text)
+        beside = dict({"filePath": str(p), "structuredPatch": [] if made else [{"lines": h} for h in hunks]},
+                      **({"type": "create", "content": text} if made else {}))
+        name, inp = "Write" if made else "Edit", {"file_path": str(p)}
+        if via:
+            return t.inner(via, name, inp, "done", at, **beside)
+        tid = t.tool(name, inp, at)
+        t.add({"type": "user", "timestamp": at, "toolUseResult": beside, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "done"}]}})
+
+    def sent(self, rel=NOTE):
+        """The note's part of the next check's text."""
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        return rec.prompts[0].split("<<<note ref " + rel)[1].split("\n>>>")[0]
+
+    def added(self, rel=NOTE):
+        return self.sent(rel).split("\nadded:\n")[1].split("\n")
+
+    def test_another_session_s_lines_are_not_sent(self):
+        t = self.begin()
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-OTHER-ONE\n")
+        self.patched(t, self.NOTE, ts(1, 1), [" OLD-LINE-TWO", "+SAMPLE-OWN-ONE"])
+        self.assertEqual(self.added(), ["SAMPLE-OWN-ONE"])
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-OTHER-TWO\n")
+        self.patched(t, self.NOTE, ts(2), [" SAMPLE-OWN-ONE", "+SAMPLE-OWN-TWO"], via=t.repl("SAMPLE", ts(2)))     # from a script too
+        self.assertEqual(self.added(), ["SAMPLE-OWN-TWO"])
+
+    def test_a_line_it_changed_is_marked_and_nothing_says_what_it_was(self):
+        t = self.begin()
+        self.fx.note(self.NOTE, self.text() + "SAMPLE link to 40\n" + "SAMPLE-LONG " * 40 + "\n")
+        self.patched(t, self.NOTE, ts(1, 1), ["-SAMPLE link to 40", "\\ No newline at end of file", "+SAMPLE link to 41"],
+                     ["-" + "SAMPLE-LONG " * 40, "+" + "SAMPLE-LONG " * 40 + "end"], [" OLD-LINE-ONE", "+SAMPLE-NEW"])
+        got = self.sent()
+        self.assertNotIn("SAMPLE link to 40", got)                         # the old text was not added: it is not sent
+        a, b, c = got.split("\nadded:\n")[1].split("\n")
+        self.assertEqual(a, "(a changed line) SAMPLE link to 41")
+        self.assertTrue(b.startswith("(a changed line) SAMPLE-LONG"))
+        self.assertEqual(c, "SAMPLE-NEW")
+
+    def test_only_what_is_still_in_the_note_is_sent_and_once(self):
+        t = self.begin()
+        self.patched(t, self.NOTE, ts(1, 1), [" OLD-LINE-TWO", "+SAMPLE-DRAFT", "+SAMPLE-KEPT"])
+        self.patched(t, self.NOTE, ts(1, 2), ["-SAMPLE-DRAFT", "+SAMPLE-FINAL"])
+        self.patched(t, self.NOTE, ts(1, 3), ["-SAMPLE-KEPT"])
+        self.patched(t, self.NOTE, ts(1, 4), [" SAMPLE-FINAL", "+SAMPLE-KEPT", "+", "+---"])
+        self.assertEqual(self.added(), ["(a changed line) SAMPLE-FINAL", "SAMPLE-KEPT"])
+
+    def test_over_the_cap_the_last_written_lines_are_kept(self):
+        t = self.begin()
+        row = lambda n: "SAMPLE-ROW-%d " % n + "x" * 990
+        self.patched(t, self.NOTE, ts(1, 1), [" OLD-LINE-ONE"] + ["+" + row(n) for n in range(5)])
+        self.patched(t, self.NOTE, ts(1, 2), [" OLD-LINE-TWO"] + ["+" + row(n) for n in range(5, 9)])
+        got = self.sent()
+        self.assertEqual([n for n in range(9) if "SAMPLE-ROW-%d " % n in got], [0, 5, 6, 7, 8])
+        self.assertIn("(+4 more added lines not shown)", got)
+
+    def test_a_note_it_made_is_all_its_own(self):
+        t = self.begin()
+        new = "01_Projects/SampleApp/44 - SAMPLE New.md"
+        self.patched(t, new, ts(1, 1), ["+---", "+summary: \"SAMPLE new\"", "+---", "+SAMPLE-FIRST"], made=True)
+        self.patched(t, new, ts(1, 2), [" SAMPLE-FIRST", "+SAMPLE-SECOND"])
+        self.fx.note(new, self.text(new) + "SAMPLE-OTHER\n")
+        self.assertEqual(self.added(new), ["summary: \"SAMPLE new\"", "SAMPLE-FIRST", "SAMPLE-SECOND"])
+
+    def test_a_subagent_s_lines_are_the_session_s_own(self):
+        t = self.begin()
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-1.jsonl", self.fx.vault)
+        self.patched(sub, self.NOTE, ts(1, 1), [" OLD-LINE-TWO", "+SAMPLE-SUB"])
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-OTHER\n")
+        self.assertEqual(self.added(), ["SAMPLE-SUB"])
+
+    def test_a_note_changed_some_other_way_is_diffed_as_before_and_the_model_is_told(self):
+        t = self.begin()
+        self.fx.note(self.NOTE, self.text() + "SAMPLE-SCRIPT-OR-OTHER\n")
+        t.tool("Bash", {"command": "python3 SAMPLE.py && git add '%s'" % self.NOTE}, ts(1, 1))
+        got = self.sent()
+        self.assertIn("SAMPLE-SCRIPT-OR-OTHER", got)
+        self.assertIn("\nadded (not read from an edit of the session's own, so some of these lines may be another session's):\n", got)
 
 
 def ts15(h, m=0):
@@ -1157,6 +1874,25 @@ class GlanceCase(Base):
     def test_today_named_as_the_day_is_todays_read(self):
         self.fx.a_day()
         self.assertEqual(self.fx.view("sampleapp", day="2026-10-17"), self.fx.view("sampleapp"))
+
+
+class WhoDecidedCase(Base):
+    def test_the_rule_gives_him_what_he_approved(self):
+        """The wording only: a scripted model shows nothing about what a real one makes of it."""
+        [rule] = [x for x in story.SYSTEM.splitlines() if x.startswith("- new_decisions:")]
+        self.assertIn("you, when Sang decided, asked for it, or approved what Claude proposed, with his own words from his prompt "
+                      '(for an approval, the words that approve), verbatim, in "quote"', rule)
+        self.assertIn("claude, only when Claude chose with no ask and no approval from Sang, with an empty quote.", rule)
+        self.assertNotIn("without Sang asking", rule)
+
+    def test_an_approval_is_kept_as_his_with_his_words(self):
+        t = self.fx.session(self.fx.repo)
+        t.say("SAMPLE: I suggest the gate goes first. Shall I?", ts(1))
+        t.prompt("yes, do that", ts(1, 1))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate goes first", "by": "you", "quote": "yes, do that"}]}))
+        [d] = self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]
+        self.assertEqual((d["by"], d["quote"], d["at"]), ("you", "yes, do that", ts(1, 1)))
 
 
 class RouteCase(Base):
