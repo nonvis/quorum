@@ -13,6 +13,7 @@ web-test: ## Typecheck + unit-test Radio Studio's app
 
 web-walk: ## Walk Story's page in headless Chrome on a SAMPLE day (after a change under radio-web/src)
 	@node radio-web/walk.mjs
+	@node radio-web/walk-faults.mjs
 
 web: ## Start Radio Studio (quorum web start)
 	@python3 scripts/web_ctl.py start
