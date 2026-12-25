@@ -7,6 +7,7 @@ check before anything is sent. Synthetic JSONL transcripts under a temp HOME, a 
 store and config; the model is a recording transport (never the network, never the real key).
 Run: python3 scripts/story_test.py
 """
+import contextlib
 import json
 import os
 import re
@@ -602,44 +603,74 @@ class SentLineCase(Base):
                "Big picture then: ": "its big picture", "Doing then: ": "what it was doing", "Open then:": "what it left open",
                "  - ": "what it left open"}
 
-    # What a telling of the day reads: every line whole, by its kind, and what the sentence calls it. A line of no kind here is a new one.
-    WHO, BEFORE, OUT = "the project's name, vault folders and repos", "the last telling of the project kept before today", \
+    # What a telling of the day reads: every line whole, by its kind, and what the sentence calls it. A line of no kind here is a new one. Its
+    # words are the fixture's own (TEXT), so a part put before, between or after them is a new one too.
+    WHO, BEFORE, OUT = "the project's name, vault folders and repos", "the last telling of the project kept before that day", \
         "how much came out for this project and how much elsewhere"
     WHOSE = "with the session each of its items is from"
     N = r"\d+ (?:notes?|commits?|push(?:es)?|servers?)"
-    DAY = [(r"The project's day: \S.*, \d{4}-\d\d-\d\d \(KST\)\. It is still going on\.", WHO),
-           (r"This project: \S.*, its vault folders \S.*, its repos \S.*\. What came out elsewhere is another project's, or of the vault they share\.", WHO),
-           (r"The last telling before today \(\d{4}-\d\d-\d\d\): \S.*", BEFORE), (r"(?:Waited on Sang|Next) then:", BEFORE),
-           (r"\[Y\.(?:waiting|next)\.\d+\] \S.* \(from (?:S\d+|\".+\")(?:; since \d{4}-\d\d-\d\d)?\)", WHOSE), (r"- \S.* \(from S\d+, told today\)", WHOSE),
-           (r"- \S.* \(from (?:S\d+|\".+\"); its line is gone\)", WHOSE),
-           (r"=== S\d+ · [^·]+( · also worked on: [^·]+)?( · nothing told today: this is how it stood at the end of \d{4}-\d\d-\d\d)? ===", "its headline"),
-           (r"=== S\d+ · [^·]+ · also worked on: .+ ===", "the names of the other projects it worked on"),
-           (r"=== S\d+ · .+ · nothing told today: .+ ===", "for one with nothing told today, where it stood"),
-           (r"\[S\d+\.big_picture\] \S.*", "its big picture"), (r"\[S\d+\.now\] (?:Doing, at its last check|Doing then): \S.*", "what it is doing"),
-           (r"Route: \[S\d+\.route\.1\] [^›]+ \((?:done|now|todo|stuck)\)(?: › \[S\d+\.route\.\d+\] [^›]+ \((?:done|now|todo|stuck)\))*", "its route"),
-           (r"Decisions today:", "its decisions"), (r"\[S\d+\.decision\.\d+\] (?:Sang|Claude): \S.*", "its decisions"),
-           (r"Open(?: then)?:(?: nothing)?", "its open items"), (r"\[S\d+\.open\.\d+\] \S.*", "its open items"),
-           (r"Came out today for this project: (?:nothing|%s(?:, %s)*)(?:; elsewhere: %s(?:, %s)*)?" % (N, N, N, N), OUT),
-           (r"\(\+\d+ more (?:decisions|open|sessions) not shown\)", "its day goes once more")]
 
-    def kinds_of(self, line):
-        return [kind for rx, kind in self.DAY if re.fullmatch(rx, line)]
+    @staticmethod
+    def day_kinds():
+        """[(the line, what the sentence calls it)], the first that is told by the words of the fixture (DayCase.whole)."""
+        s = DayCase.STORY
+        items = [x["text"] for x in DayCase.TELLING["waiting"] + DayCase.TELLING["next"] + DayCase.ASKS]
+        titles, texts = [s["headline"], DayCase.INDEX["headline"], DayCase.NOTES["headline"], "SAMPLE tables by month"], [s["big_picture"], s["now"], "SAMPLE: part four."] + s["open"]
+        said = lambda xs: "(?:%s)" % "|".join(re.escape(x) for x in xs)
+        ITEM, TITLE, TEXT, CALL = said(items), said(titles), said(texts), said(d["text"] for d in s["new_decisions"])
+        STOP, DATE, N = said(x["label"] for x in s["route"]) + r" \((?:done|now|todo|stuck)\)", r"\d{4}-\d\d-\d\d", SentLineCase.N
+        ONE = '(?:S\\d+|"%s")' % TITLE                                           # a session of an earlier item: by its place, or by its title when it is not read today
+        WHO, BEFORE, WHOSE = SentLineCase.WHO, SentLineCase.BEFORE, SentLineCase.WHOSE
+        return [(r"The project's day: SampleApp, %s \(KST\)\. (?:It is still going on\.|That day is over: \"today\" below is that day\.)" % DATE, WHO),
+                (r"This project: SampleApp, its vault folders 01_Projects/SampleApp, its repos sampleapp\. What came out elsewhere is another project's, or of the vault they share\.", WHO),
+                (r"The last telling before today(?: \(%s\): %s|: none is kept\.)" % (DATE, said([DayCase.TELLING["standing"]])), BEFORE), (r"(?:Waited on Sang|Next) then:", BEFORE),
+                (r"\[Y\.(?:waiting|next)\.\d+\] %s \(from %s(?:, %s)*(?:; since %s)?\)" % (ITEM, ONE, ONE, DATE), WHOSE), (r"- %s \(from S\d+(?:, S\d+)*, told today\)" % ITEM, WHOSE),
+                (r"- %s \(from %s(?:, %s)*; its line is gone\)" % (ITEM, ONE, ONE), WHOSE), (r"- %s \(from %s(?:, %s)*; let go earlier today\)" % (ITEM, ONE, ONE), WHOSE),
+                (r"=== S\d+ · %s( · also worked on: SampleTool)?( · nothing told today: this is how it stood at the end of %s)? ===" % (TITLE, DATE), "its headline"),
+                (r"=== S\d+ · %s · also worked on: SampleTool(?: · nothing told today: .+)? ===" % TITLE, "the names of the other projects it worked on"),
+                (r"=== S\d+ · .+ · nothing told today: .+ ===", "for one with nothing told that day, where it stood"),
+                (r"\[S\d+\.big_picture\] %s" % TEXT, "its big picture"), (r"\[S\d+\.now\] (?:Doing, at its last check|Doing then): %s" % TEXT, "what it is doing"),
+                (r"Route: \[S\d+\.route\.1\] %s(?: › \[S\d+\.route\.\d+\] %s)*" % (STOP, STOP), "its route"),
+                (r"Decisions today:", "its decisions"), (r"\[S\d+\.decision\.\d+\] (?:Sang|Claude): %s" % CALL, "its decisions"),
+                (r"Open(?: then)?:(?: nothing)?", "its open items"), (r"\[S\d+\.open\.\d+\] %s" % TEXT, "its open items"),
+                (r"Came out today for this project: (?:nothing|%s(?:, %s)*)(?:; elsewhere: %s(?:, %s)*)?" % (N, N, N, N), SentLineCase.OUT),
+                (r"\(\+\d+ more (?:decisions|open|sessions) not shown\)", "its day goes once more")]
+
+    def day_clause(self):
+        """What the sentence says of the day's telling, and of nothing else."""
+        clause = radio_web.SENT_LINE[radio_web.SENT_LINE.index("After a project's Refresh its day goes once more"):]
+        return clause[:clause.index("A term's Simple / More detail sends")]
 
     def test_every_line_of_the_day_s_telling_is_of_a_kind_the_owner_was_told(self):
-        for _rx, kind in self.DAY:
-            self.assertIn(kind, radio_web.SENT_LINE)
+        day = self.day_kinds()
+        for _rx, kind in day:
+            self.assertIn(kind, self.day_clause())
         self.assertNotIn("live", radio_web.SENT_LINE)                   # whether a session is live is not sent
         lines = [x for x in DayCase.whole(self).split("\n") if x]
-        for x in lines:
-            self.assertTrue(self.kinds_of(x), x)
-        seen = {k for x in lines for k, (rx, _kind) in enumerate(self.DAY) if re.fullmatch(rx, x)}
-        self.assertEqual({self.DAY[k][0][:12] for k in set(range(len(self.DAY))) - seen}, {self.DAY[-1][0][:12]})      # each kind is in it but the cut of a long day
+        again = []
+        for text, at, now in (("SAMPLE: go on", ts2(15, 50), NOW2), ("SAMPLE: the evening", ts2(20), NOW2 + timedelta(days=1))):      # told again that day, then when it is over
+            DayCase.goes_on(self, self.at_work, text, at, now)
+            rec = Recording(dict(DayCase.STORY, now="SAMPLE: part four." if now == NOW2 else DayCase.STORY["now"]), day=DayCase.TELLING)
+            self.assertEqual(self.fx.refresh("sampleapp", rec, now=now)["errors"], [])
+            again += [x for d in rec.days[:1] for x in d.split("\n") if x]
+        self.assertIn("let go earlier today", "\n".join(again))
+        self.assertIn("That day is over", "\n".join(again))
+        kinds_of = lambda line: [kind for rx, kind in day if re.fullmatch(rx, line)]
+        for x in lines + again:
+            self.assertTrue(kinds_of(x), x)
+        seen = {k for x in lines + again for k, (rx, _kind) in enumerate(day) if re.fullmatch(rx, x)}
+        self.assertEqual({day[k][0][:12] for k in set(range(len(day))) - seen}, {day[-1][0][:12]})      # each kind is in it but the cut of a long day
         for new in ("  - SAMPLE a line under a head", "Open questions: SAMPLE", "=== SAMPLE ===", "=== S1 · SAMPLE · live ===", "[S1.quote.1] SAMPLE his words",
                     "Came out today for this project: SAMPLE the title of a note", "[S1.decision.1] SAMPLE of nobody"):
-            self.assertEqual(self.kinds_of(new), [], new)                # a line of a new kind is no kind it was told
+            self.assertEqual(kinds_of(new), [], new)                    # a line of a new kind is no kind it was told
+        for x in lines + again:                                         # nor is a line it was told with a part put in it or after it
+            text = max(re.findall(r"SAMPLE[^()\[\]\"]*", x), key=len, default=None)
+            if text and "nothing told today" not in x and "also worked on" not in x:
+                self.assertEqual(kinds_of(x.replace(text, "(in SAMPLE-DIR) " + text, 1)), [], x)
+            self.assertEqual(kinds_of(x + " (at 14:00)"), [], x)
 
     def test_the_sentence_names_the_project_first_and_for_a_term_and_the_week_too(self):
-        for said in ("After a project's Refresh its day goes once more: %s, and from its stories, for each of today's sessions and each that moved on after the last telling, its headline" % self.WHO,
+        for said in ("After a project's Refresh its day goes once more, and so does an earlier day whose stories a later check changed: %s, and from its stories, for each of that day's sessions, its headline" % self.WHO,
                      "A term's Simple / More detail sends the project's name, the passage that defines it",
                      "Trend's Tell the week sends %s, and the week's kept stories: when each session ran, its big picture" % self.WHO):
             self.assertIn(said, radio_web.SENT_LINE)
@@ -2556,7 +2587,7 @@ class DayCase(Base):
     """The project's day in words: one telling per project and day, on the project's Refresh, after the sessions' checks. One call
     when what it reads has changed and none when it has not; each item it waits on or can head to next rests on a line of that
     input; what stops a check stops it in the same words; kept with the day, a broken file beside it."""
-    A, B, IDLE = ["5e551000-aaaa-bbbb-cccc-00000000000%d" % n for n in (1, 2, 3)]
+    A, B, IDLE, TABLES = ["5e551000-aaaa-bbbb-cccc-00000000000%d" % n for n in (1, 2, 3, 4)]
     STORY = {"headline": "SAMPLE export planned in three options", "big_picture": "SAMPLE: option two is picked.", "now": "SAMPLE: writing the prompt.",
              "route": [{"label": "Options drafted", "state": "done"}, {"label": "Waits for go", "state": "stuck"}],
              "new_decisions": [{"text": "SAMPLE: option two", "by": "you", "quote": "option two"}, {"text": "SAMPLE: priced in days", "by": "claude", "quote": ""}],
@@ -2588,18 +2619,25 @@ class DayCase(Base):
     def telling(self, **kw):
         return self.fx.view("sampleapp", **kw)["telling"]
 
+    NOTES, INDEX = dict(STORY, headline="SAMPLE notes read"), dict(STORY, headline="SAMPLE index in four parts")
+    ASKS = [{"text": "SAMPLE: look at the notes", "refs": ["S3.open.1"]}, {"text": "SAMPLE: look at them twice", "refs": ["S3.now"]},
+            {"text": "SAMPLE: the index before the notes", "refs": ["S2.open.1", "S3.open.1"]}, {"text": "SAMPLE: the export before the tables", "refs": ["S1.open.1", "S4.open.1"]}]
+
     def whole(self):
-        """The input with every kind of line in it: day two, one session told today and one with its line from the day before."""
+        """The input with every kind of line in it: day two, two sessions told today, one with its line from the day before, and items of
+        the day before on one session and on two, one of them on a session with no part in today."""
         a, b = DayCase.a_session(self), DayCase.a_session(self, DayCase.B, ts(2), "SAMPLE: the index")
-        c = DayCase.a_session(self, DayCase.IDLE, ts(3), "SAMPLE: the notes")
-        self.fx.refresh("sampleapp", Recording(dict(DayCase.STORY, now="SAMPLE: pricing them."), dict(DayCase.STORY, headline="SAMPLE index in four parts"), dict(DayCase.STORY, headline="SAMPLE notes read"),
-                                               day=dict(DayCase.TELLING, waiting=DayCase.TELLING["waiting"] + [
-                                                   {"text": "SAMPLE: look at the notes", "refs": ["S3.open.1"]}, {"text": "SAMPLE: look at them twice", "refs": ["S3.now"]}])))
+        c, d = DayCase.a_session(self, DayCase.IDLE, ts(3), "SAMPLE: the notes"), DayCase.a_session(self, DayCase.TABLES, ts(4), "SAMPLE: the tables")
+        self.at_work = a
+        self.fx.refresh("sampleapp", Recording(dict(DayCase.STORY, now="SAMPLE: pricing them."), DayCase.INDEX, DayCase.NOTES, dict(DayCase.STORY, headline="SAMPLE tables by month"),
+                                               day=dict(DayCase.TELLING, waiting=DayCase.TELLING["waiting"] + DayCase.ASKS)))
         f = self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % c.sid)
         st = json.loads(f.read_text())
-        st["story"]["now"] = "SAMPLE: done."                         # finished after that day's telling: one line of it changed
-        f.write_text(json.dumps(st))
+        st.update(day="2026-10-18", projects=["sampletool"], story=dict(st["story"], now="SAMPLE: done."))         # it went on today for another project
+        (self.fx.store_root / "stories" / "2026-10-18").mkdir()
+        (self.fx.store_root / "stories" / "2026-10-18" / f.name).write_text(json.dumps(st))
         DayCase.goes_on(self, a, "SAMPLE: go on", ts2(15, 10), NOW2)
+        DayCase.goes_on(self, d, "SAMPLE: go on", ts2(15, 40), NOW2)
         tid = b.tool("Bash", {"command": 'git commit -q -m "SAMPLE part four"'}, ts2(15, 20))
         b.result(tid, "[main 5a3e1f7] SAMPLE part four", ts2(15, 20))
         tid = b.tool("Bash", {"command": "git -C %s add 01_Projects/SampleTool/70.md && git -C %s commit -q -m 'SAMPLE elsewhere'" % (self.fx.vault, self.fx.vault)}, ts2(15, 21))
@@ -2607,7 +2645,7 @@ class DayCase(Base):
         os.utime(b.path, ((NOW2 - timedelta(minutes=30)).timestamp(),) * 2)
         rec = Recording(DayCase.STORY, day=DayCase.TELLING)
         r = self.fx.refresh("sampleapp", rec, now=NOW2)
-        self.assertEqual((r["errors"], len(rec.prompts), len(rec.days)), ([], 1, 1))
+        self.assertEqual((r["errors"], len(rec.prompts), len(rec.days)), ([], 2, 1))
         return rec.days[0]
 
     def test_the_project_s_refresh_tells_the_day_once(self):
@@ -2635,8 +2673,9 @@ class DayCase(Base):
         self.assertTrue(text.startswith("The project's day: SampleApp, 2026-10-18 (KST)."))
         self.assertIn("\nThis project: SampleApp, its vault folders 01_Projects/SampleApp, its repos sampleapp.", text)
         self.assertIn("\nThe last telling before today (2026-10-17): SAMPLE: the export is planned and its run waits for you.\nWaited on Sang then:\n"
-                      "- SAMPLE: say whether the export's run starts (from S1, told today)\n[Y.waiting.2] SAMPLE: look at the notes (from S3)\n"
-                      "- SAMPLE: look at them twice (from S3; its line is gone)\n"
+                      "- SAMPLE: say whether the export's run starts (from S1, told today)\n[Y.waiting.2] SAMPLE: look at the notes (from \"SAMPLE notes read\")\n"
+                      "- SAMPLE: look at them twice (from \"SAMPLE notes read\"; its line is gone)\n"
+                      "[Y.waiting.4] SAMPLE: the index before the notes (from S2, \"SAMPLE notes read\")\n- SAMPLE: the export before the tables (from S1, S3, told today)\n"
                       "Next then:\n- SAMPLE: rule the export's file format (from S1, told today)\n", text)
         self.assertIn("=== S1 · SAMPLE export planned in three options ===\n[S1.big_picture] SAMPLE: option two is picked.\n"
                       "[S1.now] Doing, at its last check: SAMPLE: writing the prompt.\nRoute: [S1.route.1] Options drafted (done) › [S1.route.2] Waits for go (stuck)\n"
@@ -2694,6 +2733,16 @@ class DayCase(Base):
         for v in views:
             self.assertEqual(story.day_input(who, "2026-10-17", story.day_sessions([dict(x, last=ts(4)) if x is v else x for x in views], who))[0], was)
 
+    def test_three_sessions_with_full_open_lists_still_send_their_routes_and_his_decisions(self):
+        """The reviewer's probe, with a decision of his in each: sixteen open items of 195 characters a session, and eight calls of Claude's."""
+        long = dict(self.STORY, open=[("SAMPLE-OPEN-%02d " % n + "open " * 36)[:195] for n in range(story.OPEN_KEPT)],
+                    new_decisions=[{"text": "SAMPLE-CALL-%02d " % n + "call " * 20, "by": "claude", "quote": ""} for n in range(8)] + [{"text": "SAMPLE-RULING: the older table goes first", "by": "you", "quote": ""}])
+        for n in range(1, 4):
+            self.a_session("5e55100%d-aaaa-bbbb-cccc-000000000001" % n, ts(1, n), "SAMPLE: part %d" % n)
+        [text] = self.tell(long)[0].days
+        self.assertEqual((text.count("SAMPLE-OPEN-"), text.count("Route: "), text.count("] Sang: SAMPLE-RULING")), (48, 3, 3))
+        self.assertLessEqual(len(text), story.DAY_CHARS)
+
     def test_over_a_day_past_the_cut_a_tool_only_record_changes_nothing(self):
         """The reviewer's probe: four sessions past the characters a telling reads; the oldest reads a file, and is now the last written to."""
         long = dict(self.STORY, big_picture="SAMPLE " + "big " * 90, open=["SAMPLE-OPEN-%d " % n + "open " * 20 for n in range(8)],
@@ -2719,10 +2768,11 @@ class DayCase(Base):
         self.tell()
         p = self.story_file(t)
         whole = json.loads(p.read_text())
-        words = {"headline": "SAMPLE other", "big_picture": "SAMPLE other.", "now": "SAMPLE other", "open": ["SAMPLE other"], "route": [{"label": "Other", "state": "now"}],
-                 "decisions": whole["story"]["decisions"][:1]}
+        first = whole["story"]["decisions"][:1]
+        words = [("headline", "SAMPLE other"), ("big_picture", "SAMPLE other."), ("now", "SAMPLE other"), ("open", ["SAMPLE other"]), ("route", [{"label": "Other", "state": "now"}]),
+                 ("route", [{"label": "Other", "state": "done"}]), ("decisions", first), ("decisions", [dict(first[0], by="claude")])]      # a stop's state alone; who decided alone
         now = whole
-        for part, other in words.items():                              # one more part changed each time, so each has to count by itself
+        for part, other in words:                                      # one more part changed each time, so each has to count by itself
             now = dict(now, story=dict(now["story"], **{part: other}))
             p.write_text(json.dumps(now))
             self.assertTrue(self.telling()["stale"], part)
@@ -2748,28 +2798,43 @@ class DayCase(Base):
         CarriedCase.tools_only(self, t, ts2(15, 40), NOW2, "5a3e1f2")
         self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
 
+    def test_today_s_telling_that_cannot_be_read_is_told_again_though_no_word_changed(self):
+        t = self.a_session()
+        self.tell()
+        CarriedCase.tools_only(self, t, ts2(15, 30), NOW2, "5a3e1f1")
+        p = self.path("2026-10-18")
+        p.parent.mkdir(parents=True)
+        p.write_text("{ half")                                         # yesterday's telling has read every session as it is
+        self.assertEqual((self.telling(now=NOW2)["day"], "telling_unreadable" in self.fx.view("sampleapp", now=NOW2)), ("2026-10-17", True))
+        rec, r = self.tell(day={"standing": "SAMPLE: as it stood."}, now=NOW2)
+        self.assertEqual((len(rec.prompts), len(rec.days), r["day"]["told"], self.telling(now=NOW2)["standing"]), (0, 1, True, "SAMPLE: as it stood."))
+        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
+
+    def test_one_that_waited_for_another_s_telling_finds_it_and_makes_no_call(self):
+        self.a_session()
+        real, met = story._one_at_a_time, []
+
+        @contextlib.contextmanager
+        def waits(p):
+            if not met:                                                # another press tells the day while this one waits for the lock
+                met.append(p)
+                self.assertTrue(self.tell()[1]["day"]["told"])
+            with real(p):
+                yield
+        story._one_at_a_time = waits
+        try:
+            r = self.fx.refresh("sampleapp", Recording(self.STORY, day={"standing": "SAMPLE: must not be asked."}))
+        finally:
+            story._one_at_a_time = real
+        self.assertEqual((met, r["errors"], r["day"]), ([self.path()], [], {"told": False, "cost_usd": 0.0}))
+        self.assertEqual(self.telling()["standing"], self.TELLING["standing"])
+
     LATER_STORY = dict(STORY, headline="SAMPLE export run started", big_picture="SAMPLE: the run is started.", now="SAMPLE: reading its first report.",
                        open=["SAMPLE: the first report is not read"])
 
     def reads_a_file(self, t, at=None, now=NOW2):
         t.result(t.tool("Read", {"file_path": "a.txt"}, at or ts2(15, 30)), "a", at or ts2(15, 30))
         os.utime(t.path, ((now - timedelta(minutes=2)).timestamp(),) * 2)
-
-    def test_a_day_closed_out_after_its_last_telling_is_told_once_on_the_next_day_s_refresh(self):
-        """The reviewer's probe: he goes on after the day's last telling; the next day only reads a file, and its Refresh finishes the day before."""
-        a = self.a_session()
-        self.tell()
-        a.prompt("SAMPLE: start the run", ts(6))
-        self.reads_a_file(a)
-        self.assertEqual((self.telling(now=NOW2)["day"], self.telling(now=NOW2)["stale"]), ("2026-10-17", False))      # nothing finished yet: no story changed
-        self.assertEqual(self.fx.refresh("sampleapp", Recording(self.LATER_STORY), now=NOW2, session=a.sid)["errors"], [])
-        t = self.telling(now=NOW2)
-        self.assertEqual((t["day"], t["stale"], t["standing"]), ("2026-10-17", True, self.TELLING["standing"]))         # it stands in, and says that a story changed
-        rec, r = self.tell(day={"standing": "SAMPLE: the run is started."}, now=NOW2)
-        self.assertEqual((len(rec.prompts), len(rec.days), r["day"]["told"]), (0, 1, True))
-        self.assertIn("SAMPLE export run started · nothing told today: this is how it stood at the end of 2026-10-17", rec.days[0])
-        self.assertEqual((self.telling(now=NOW2)["day"], self.telling(now=NOW2)["stale"]), ("2026-10-18", False))
-        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
 
     def test_a_session_idle_since_it_was_read_costs_and_marks_nothing_when_it_reads_a_file(self):
         """The reviewer's probe: the day is told from one session; another, read by yesterday's telling and idle since, reads one file."""
@@ -2788,27 +2853,6 @@ class DayCase(Base):
             self.assertEqual(self.telling(now=NOW2)["stale"], part == "open", part)
         self.assertTrue(self.tell(now=NOW2)[1]["day"]["told"])
 
-    def test_a_session_with_no_part_in_today_whose_day_was_closed_out_after_the_last_telling_is_told_too(self):
-        """He goes on in one session after the day's last telling and leaves it: what it left open reaches the next day's telling, all that day."""
-        a, b = self.a_session(), self.a_session(self.B, ts(2), "SAMPLE: the index")
-        index = dict(self.STORY, headline="SAMPLE index in four parts")
-        self.tell(self.STORY, index)
-        a.prompt("SAMPLE: start the run", ts(6))
-        os.utime(a.path, ((NOW + timedelta(hours=1)).timestamp(),) * 2)
-        rec, r = self.tell(self.LATER_STORY, day={"standing": "SAMPLE: the run is started.", "waiting": [{"text": "SAMPLE: read the first report", "refs": ["S1.open.1"]}]}, now=NOW2)
-        self.assertEqual((r["errors"], [c["id"] for c in r["closed"]], r["sessions"], len(rec.days), r["day"]["told"]), ([], [self.A], [], 1, True))      # no session today at all
-        self.assertIn("=== S1 · SAMPLE export run started · nothing told today: this is how it stood at the end of 2026-10-17 ===", rec.days[0])
-        self.assertNotIn("SAMPLE index", rec.days[0].split("=== S1")[1])                         # the other was told as it stands
-        self.assertEqual([(x["sessions"], x["days"]) for x in self.telling(now=NOW2)["waiting"]], [([self.A], ["2026-10-17"])])
-        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
-        self.goes_on(b, "SAMPLE: go on", ts2(15, 10), NOW2)
-        rec, r = self.tell(dict(index, now="SAMPLE: part four."), day={"standing": "SAMPLE: both."}, now=NOW2)
-        self.assertEqual(re.findall(r"(?m)^=== (S\d · SAMPLE \w+)", rec.days[0]), ["S1 · SAMPLE index", "S2 · SAMPLE export"])                             # and it stays in that day's telling
-        later = CarriedCase.LATER
-        self.goes_on(b, "SAMPLE: and on", "2026-10-18T15:10:00.000Z", later)
-        rec, r = self.tell(dict(index, now="SAMPLE: part five."), now=later)
-        self.assertEqual(re.findall(r"(?m)^=== (S\d · SAMPLE \w+)", rec.days[0]), ["S1 · SAMPLE index"])                                                # the day after, that telling has read it
-
     def test_what_today_decided_is_today_s_though_the_session_is_told_as_it_stood(self):
         """A story of today with a decision and neither a headline nor a big picture: its line is from the day before, the decision is not."""
         t = self.a_session()
@@ -2821,32 +2865,6 @@ class DayCase(Base):
         self.assertEqual(x["lines"], [{"session": self.A, "day": day, "text": text} for day, text in
                                       (("2026-10-17", self.STORY["open"][0]), ("2026-10-18", "SAMPLE: both"), ("2026-10-18", "Both (now)"))])
         self.assertFalse(self.telling(now=NOW2)["stale"])
-
-    def test_a_telling_that_stands_in_says_that_such_a_session_changed(self):
-        a = self.a_session()
-        self.tell()
-        self.assertFalse(self.telling(now=NOW2)["stale"])
-        a.prompt("SAMPLE: start the run", ts(3))
-        self.fx.refresh("sampleapp", Recording(self.LATER_STORY), session=a.sid)                   # that day, after its telling, by its own Refresh
-        v = self.fx.view("sampleapp", now=NOW2)
-        self.assertEqual((v["sessions"], v["telling"]["day"], v["telling"]["stale"]), ([], "2026-10-17", True))
-        self.path().unlink()                                                                       # with no telling ever kept, a day with no session is not told
-        self.assertEqual((self.fx.refresh("sampleapp", never, now=NOW2)["day"], self.telling(now=NOW2)), (None, None))
-
-    def test_a_session_no_telling_has_read_is_told_though_every_line_is_from_an_earlier_day(self):
-        a = self.a_session()
-        self.a_session(self.B, ts(2), "SAMPLE: the index")
-        self.tell(self.STORY, dict(self.STORY, headline="SAMPLE index in four parts"))
-        o = json.loads(self.path().read_text())
-        self.assertEqual(sorted(o["read"]), [self.A, self.B])
-        self.reads_a_file(a)
-        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
-        del o["read"][self.B]                                          # as if B had been told after the day's last telling
-        self.path().write_text(json.dumps(o))
-        self.assertTrue(self.telling(now=NOW2)["stale"])
-        rec, r = self.tell(now=NOW2)
-        self.assertEqual((r["day"]["told"], re.findall(r"(?m)^=== (S\d · SAMPLE \w+)", rec.days[0])), (True, ["S1 · SAMPLE export", "S2 · SAMPLE index"]))
-        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
 
     def test_a_reply_of_eleven_open_items_keeps_eleven(self):
         """A continuing session answered eleven and the eleventh, an earlier item rightly kept, was lost without a word."""
@@ -3035,7 +3053,7 @@ class DayCase(Base):
         yesterday = self.path().read_bytes()
         rec, r = self.tell(self.LATER_STORY, day={"standing": "SAMPLE: day two"}, now=NOW2)
         self.assertEqual((self.telling(now=NOW2)["day"], self.telling(now=NOW2)["standing"]), ("2026-10-18", "SAMPLE: day two"))
-        self.assertEqual((self.path().read_bytes(), self.path("2026-10-18").exists()), (yesterday, True))        # a day gone by is not told again
+        self.assertEqual((self.path().read_bytes(), self.path("2026-10-18").exists()), (yesterday, True))        # a day gone by whose words are as they were told is not told again
 
     def test_it_is_kept_with_the_day_goes_with_it_and_is_no_session_s_story(self):
         self.a_session()
@@ -3154,23 +3172,88 @@ class CarriedItemsCase(Base):
         run, form = self.STORY["open"]
 
         def with_(**part):
-            return json.dumps(dict(json.loads(whole), story=dict(json.loads(whole)["story"], **part)))
+            return json.dumps(dict(json.loads(whole), day=self.TWO, projects=["sampletool"], story=dict(json.loads(whole)["story"], **part)))
         moved = [{"label": "Options drafted", "state": "done"}, {"label": "Waits for go", "state": "done"}]
-        name = '"%s"' % self.STORY["headline"]                          # by its title, or by its place when its story moved on and is read again
-        for text, waits, comes, whose in ((None, False, False, name), ("{ half", False, False, name),    # swept, cut short
-                                          (with_(open=[form]), False, True, "S2"),                       # what waited is closed: what is still open stays, in its place
-                                          (with_(open=["SAMPLE: one", "SAMPLE: two"]), False, False, "S2"),        # a list as long, of other lines
-                                          (with_(open=[form, "SAMPLE: new", run]), True, True, "S2"),    # in another order
-                                          (with_(route=moved), False, True, name)):                      # the stop it waited at is passed
-            f.unlink() if text is None else f.write_text(text)
+        name = '"%s"' % self.STORY["headline"]                          # a session with no part in today is named by its title
+        for day, text, waits, comes in ((self.ONE, None, False, False), (self.ONE, "{ half", False, False),       # its day swept, cut short
+                                        (self.TWO, with_(open=[form]), False, True),                      # it went on for another project and closed what waited: what is still open stays, in its place
+                                        (self.TWO, with_(open=["SAMPLE: one", "SAMPLE: two"]), False, False),        # a list as long, of other lines
+                                        (self.TWO, with_(open=[form, "SAMPLE: new", run]), True, True),   # in another order
+                                        (self.TWO, with_(route=moved), False, True),                      # the stop it waited at is passed
+                                        (self.TWO, "{ half", False, False),                               # what it closed since cannot be read
+                                        (self.TWO, with_(headline="", big_picture="", now="", open=[], route=[]), True, True)):       # it only ran tools: nothing told since
+            f.write_text(whole)
+            g = self.story_of(self.A, self.TWO)
+            g.unlink(missing_ok=True)
+            at = f if day == self.ONE else g
+            at.unlink() if text is None else at.write_text(text)
             rec, r = self.again(self.CARRY)
             self.assertEqual((r["errors"], len(rec.days)), ([], 1))
             t = self.telling(now=NOW2)
             self.assertEqual((t["waiting"], t["next"]), ([self.WAITS] if waits else [], [self.COMES] if comes else []), text)
             for key, x, on in (("waiting", self.WAITS, waits), ("next", self.COMES, comes)):       # each is named with its session, and only what may be kept has a ref
-                self.assertIn("%s%s (from %s%s)\n" % ("[Y.%s.1] " % key if on else "- ", x["text"], whose, "" if on else "; its line is gone"), rec.days[0])
+                self.assertIn("%s%s (from %s%s)\n" % ("[Y.%s.1] " % key if on else "- ", x["text"], name, "" if on else "; its line is gone"), rec.days[0])
             self.assertEqual(json.loads(self.path(self.TWO).read_text())["dropped"], 2 - waits - comes)
-        f.write_text(whole)
+
+    def test_what_its_session_closed_on_a_later_day_is_neither_offered_nor_kept(self):
+        """The reviewer's probe: the day after, the session goes on by its own Refresh and closes both; the day after that only the other goes on."""
+        a = self.a_session()
+        b = self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.STORY, dict(self.STORY, headline="SAMPLE index in four parts"))
+        self.goes_on(a, "SAMPLE: the run is started and the format is ruled", ts2(15, 10), NOW2)
+        self.assertEqual(self.tell(dict(self.STORY, now="SAMPLE: nothing.", open=[]), now=NOW2, session=self.A)[1]["errors"], [])
+        self.assertEqual(json.loads(self.story_of(self.A, self.ONE).read_text())["story"]["open"], self.STORY["open"])        # its story of the item's own day has them still
+        self.goes_on(b, "SAMPLE: go on", "2026-10-18T15:10:00.000Z", self.LATER)
+        rec, r = self.tell(dict(self.STORY, headline="SAMPLE index in four parts", now="SAMPLE: part four."), day=self.CARRY, now=self.LATER)
+        self.assertEqual((r["errors"], len(rec.days), "[Y." in rec.days[0], rec.days[0].count("; its line is gone)")), ([], 1, False, 2))
+        self.assertEqual((self.telling(now=self.LATER)["waiting"], self.telling(now=self.LATER)["next"]), ([], []))
+
+    def test_one_let_go_in_the_morning_does_not_come_back_the_same_day(self):
+        """The reviewer's probe: the day's first telling carries one of the two; told again that day, only that one can be kept."""
+        b = self.day_two()
+        self.tell(day={"standing": "SAMPLE", "next": [{"text": "x", "refs": ["Y.next.1"]}]}, now=NOW2)
+        for n, minute in enumerate((20, 30)):                                                # and it stays let go, however often the day is told
+            self.goes_on(b, "SAMPLE: and on", ts2(15, minute), NOW2)
+            both = [{"text": "x", "refs": ["Y.next.1", "Y.waiting.1"]}]                      # one named beside one that can be kept is not kept with it
+            rec, r = self.tell(dict(self.STORY, now="SAMPLE: part %d." % n), day=dict(self.CARRY, next=both) if n else self.CARRY, now=NOW2)
+            self.assertIn("- SAMPLE: say whether the export's run starts (from \"SAMPLE export planned in three options\"; let go earlier today)\nNext then:\n[Y.next.1] ", rec.days[0])
+            self.assertEqual((self.telling(now=NOW2)["waiting"], self.telling(now=NOW2)["next"]), ([], [self.COMES]))
+        self.goes_on(b, "SAMPLE: the morning", "2026-10-18T15:10:00.000Z", self.LATER)
+        rec, r = self.tell(dict(self.STORY, now="SAMPLE: part six."), day=self.CARRY, now=self.LATER)
+        self.assertNotIn("say whether the export's run starts (from \"SAMPLE export", rec.days[0])        # nor the day after: the telling of the day has not got it
+
+    def test_one_line_is_said_once(self):
+        """The reviewer's probe: the session is there with its line, and its item of the last telling stands on the same line."""
+        a, b = self.a_session(), self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.STORY, dict(self.STORY, headline="SAMPLE index in four parts"))
+        self.goes_on(b, "SAMPLE: go on", ts2(15, 10), NOW2)
+        CarriedCase.tools_only(self, a, ts2(15, 5), NOW2, "5a3e1f1")
+        form = {"text": "SAMPLE: decide the export's file format", "refs": ["S1.open.2"]}
+        rec, r = self.tell(dict(self.STORY, now="SAMPLE: part four."), day={"standing": "SAMPLE", "waiting": [form], "next": [{"text": "x", "refs": ["Y.next.1"]}, {"text": "x", "refs": ["Y.waiting.1"]}]}, now=NOW2)
+        self.assertIn("[S1.open.2] SAMPLE: the file format is not ruled", rec.days[0])
+        t = self.telling(now=NOW2)
+        self.assertEqual((t["waiting"], t["next"]), ([dict(form, sessions=[self.A], days=[self.ONE], since=self.ONE), self.WAITS], []))      # today's words for it, since its first day; the other is another line
+
+    def test_it_is_since_its_first_day_when_its_session_goes_on(self):
+        """The reviewer's probe: the line is still open the next day, in the story of a session told today."""
+        a = self.a_session()
+        self.tell()
+        own = {"text": "SAMPLE: say whether it starts", "refs": ["S1.open.1"]}
+        for n, (now, at, refs, since) in enumerate(((NOW2, ts2(15, 10), ["S1.open.1"], self.ONE), (NOW2, ts2(15, 20), ["Y.waiting.1", "S1.open.1"], self.ONE),       # it names the earlier one too, which has no ref
+                                                    (NOW2, ts2(15, 30), ["S1.now"], None), (NOW2, ts2(15, 40), ["S1.now", "Y.waiting.1"], self.ONE), (NOW2, ts2(15, 50), ["S1.open.1"], self.ONE),
+                                                    (self.LATER, "2026-10-18T15:10:00.000Z", ["S1.open.1"], self.ONE))):
+            self.goes_on(a, "SAMPLE: go on", at, now)
+            _rec, r = self.tell(dict(self.STORY, now="SAMPLE: still waiting, %d." % n), day={"standing": "SAMPLE", "waiting": [dict(own, refs=refs)]}, now=now)
+            [x] = self.telling(now=now)["waiting"]
+            self.assertEqual((r["errors"], x["refs"], x.get("since")), ([], [x for x in refs if x[0] == "S"], since), refs)
+
+    def test_a_since_day_a_telling_of_today_gave_is_kept_when_the_day_is_told_again(self):
+        b = self.day_two()
+        both = {"standing": "SAMPLE", "waiting": [{"text": "SAMPLE: say it today", "refs": ["S1.open.1", "Y.waiting.1"]}]}
+        self.tell(day=both, now=NOW2)
+        self.goes_on(b, "SAMPLE: and on", ts2(15, 20), NOW2)
+        self.tell(dict(self.STORY, now="SAMPLE: part four."), day={"standing": "SAMPLE", "waiting": [{"text": "SAMPLE: say it today", "refs": ["S1.open.1"]}]}, now=NOW2)
+        self.assertEqual([(x["sessions"], x.get("since")) for x in self.telling(now=NOW2)["waiting"]], [([self.B], self.ONE)])
 
     def test_the_line_of_each_part_is_what_counts(self):
         self.day_two()
@@ -3179,7 +3262,8 @@ class CarriedItemsCase(Base):
         s = self.STORY
         lines = {"now": s["now"], "big_picture": s["big_picture"], "route.1": "Options drafted (done)", "decision.2": s["new_decisions"][1]["text"], "open.9": s["open"][1]}
         for part, text in lines.items():
-            for said, stands in ((text, True), ("SAMPLE: another line", False)):
+            others = [x for p, x in lines.items() if p != part]
+            for said, stands in [(text, True), ("SAMPLE: another line", False)] + [(x, False) for x in others]:      # nor is it there by standing in another part
                 o["telling"]["waiting"] = [dict(item, refs=["S1.%s" % part], lines=[{"session": self.A, "day": self.ONE, "text": said}])]
                 self.path().write_text(json.dumps(o))
                 self.assertEqual(self.again(self.CARRY)[1]["errors"], [])
@@ -3230,6 +3314,282 @@ class CarriedItemsCase(Base):
         self.assertEqual(self.telling(now=NOW2)["day"], self.ONE)                               # it is read and shown as it was
         rec, _r = self.tell(day=self.CARRY, now=NOW2)
         self.assertEqual((self.telling(now=NOW2)["waiting"], "[Y." in rec.days[0]), ([], False))
+
+
+class MorningAfterCase(Base):
+    """What is done after a day's last telling is told at the day it belongs to: a full Refresh first finishes the sessions of yesterday, and of
+    the day whose telling stands in for today, then tells each of those days again whose words changed, oldest first, then today. The page
+    offers it with no session today."""
+    A, B, C, STORY, TELLING, LATER_STORY = DayCase.A, DayCase.B, DayCase.IDLE, DayCase.STORY, DayCase.TELLING, DayCase.LATER_STORY
+    path, story_file, a_session, tell, goes_on, telling, cli, reads_a_file = (DayCase.path, DayCase.story_file, DayCase.a_session, DayCase.tell, DayCase.goes_on, DayCase.telling,
+                                                                              DayCase.cli, DayCase.reads_a_file)
+    ONE, TWO, THREE, LATER = "2026-10-17", "2026-10-18", "2026-10-19", CarriedCase.LATER
+    INDEX, NONE = DayCase.INDEX, {"told": False, "cost_usd": 0.0}
+
+    @staticmethod
+    def told(rec):
+        """The day of each telling asked for, in order."""
+        return [re.match(r"The project's day: SampleApp, (\S+) \(KST\)\.", x)[1] for x in rec.days]
+
+    def marks(self, now=NOW2, pid="sampleapp"):
+        t = self.fx.view(pid, now=now)["telling"]
+        return t["day"], t["stale"], t["unread"], t["tells_today"]
+
+    def evening(self, t, text="SAMPLE: start the run", at=None, hours=1):
+        t.prompt(text, at or ts(6))
+        os.utime(t.path, ((NOW + timedelta(hours=hours)).timestamp(),) * 2)
+
+    def test_the_morning_after_one_press_finishes_the_session_and_tells_that_day_again(self):
+        """He goes on at 15:00 after the 14:00 telling and leaves; the next day no session has worked on the project."""
+        a = self.a_session()
+        self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.STORY, self.INDEX)
+        self.assertEqual(self.marks(), (self.ONE, False, 0, False))                              # nothing left: nothing is offered
+        self.evening(a)
+        for now in (NOW2, self.LATER):                                                           # the day after, and the one after that
+            self.assertEqual((self.fx.view("sampleapp", now=now)["sessions"], self.marks(now)), ([], (self.ONE, False, 1, False)))
+        self.assertIn("1 session of that day not read to its end: --refresh finishes it", self.cli("sampleapp", now=NOW2))
+        rec, r = self.tell(self.LATER_STORY, day={"standing": "SAMPLE: the run is started.", "waiting": [{"text": "SAMPLE: read the first report", "refs": ["S1.open.1"]}]}, now=self.LATER)
+        self.assertEqual((r["errors"], len(rec.prompts), [(c["id"], c["day"]) for c in r["closed"]], self.told(rec)), ([], 1, [(self.A, self.ONE)], [self.ONE]))
+        self.assertEqual((r["day"], [(d["day"], d["told"]) for d in r["days"]]), (None, [(self.ONE, True)]))
+        self.assertAlmostEqual(r["cost_usd"], r["closed"][0]["cost_usd"] + r["days"][0]["cost_usd"], places=6)
+        self.assertIn('The project\'s day: SampleApp, 2026-10-17 (KST). That day is over: "today" below is that day.\n', rec.days[0])
+        self.assertEqual(re.findall(r"(?m)^=== (S\d · SAMPLE \w+ \w+)", rec.days[0]), ["S1 · SAMPLE export run", "S2 · SAMPLE index in"])      # the whole day, as it ended
+        t = self.telling(now=self.LATER)
+        self.assertEqual((t["day"], t["standing"], t["told_at"], t["stale"], t["unread"]), (self.ONE, "SAMPLE: the run is started.", "2026-10-18T16:00:00Z", False, 0))
+        self.assertEqual([(x["sessions"], x["days"], x.get("since")) for x in t["waiting"]], [([self.A], [self.ONE], None)])
+        r = self.fx.refresh("sampleapp", never, now=self.LATER)                                  # a second press makes no call
+        self.assertEqual((r["errors"], r["cost_usd"], r["closed"], r["days"], r["day"]), ([], 0.0, [], [], None))
+        self.assertFalse(self.path(self.THREE).exists())
+
+    def test_a_telling_that_stands_in_says_that_its_own_day_changed(self):
+        a = self.a_session()
+        self.tell()
+        self.assertEqual(self.marks(), (self.ONE, False, 0, False))
+        a.prompt("SAMPLE: start the run", ts(3))
+        self.fx.refresh("sampleapp", Recording(self.LATER_STORY), session=a.sid)                 # that day, after its telling, by its own Refresh
+        self.assertEqual((self.fx.view("sampleapp", now=NOW2)["sessions"], self.marks()), ([], (self.ONE, True, 0, False)))
+        rec, r = self.tell(day={"standing": "SAMPLE: the run is started."}, now=NOW2)
+        self.assertEqual((len(rec.prompts), self.told(rec), self.marks()), (0, [self.ONE], (self.ONE, False, 0, False)))
+        self.path().unlink()                                                                     # with no telling ever kept, a day with no session is not told
+        r = self.fx.refresh("sampleapp", never, now=NOW2)
+        self.assertEqual((r["day"], r["days"], self.telling(now=NOW2)), (None, [], None))
+
+    def test_a_session_that_only_reads_a_file_today_leaves_the_day_before_told_again_and_standing_in(self):
+        a = self.a_session()
+        self.tell()
+        self.evening(a)
+        self.reads_a_file(a)
+        self.assertEqual(self.marks(), (self.ONE, False, 1, False))
+        rec, r = self.tell(self.LATER_STORY, day={"standing": "SAMPLE: the run is started."}, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), r["sessions"][0]["closed"]["day"], self.told(rec), r["day"]), ([], 1, self.ONE, [self.ONE], self.NONE))
+        self.assertEqual((self.marks(), self.path(self.TWO).exists()), ((self.ONE, False, 0, False), False))
+        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["cost_usd"], 0.0)
+
+    def test_the_days_are_told_oldest_first_and_only_those_a_check_touched_or_that_stand_in(self):
+        t0 = NOW - timedelta(days=3)                                                             # 10-14, 14:00 KST
+        c, d = self.a_session(self.C, "2026-10-14T01:00:00.000Z", "SAMPLE: the notes"), None
+        self.tell(DayCase.NOTES, now=t0)
+        self.evening(c, "SAMPLE: the notes, that evening", "2026-10-14T11:00:00.000Z", -66)
+        d = self.a_session(DayCase.TABLES, "2026-10-15T01:00:00.000Z", "SAMPLE: the tables")     # told by its own Refresh, on a day the project is not told
+        self.fx.refresh("sampleapp", Recording(self.STORY), now=NOW - timedelta(days=2), session=d.sid)
+        a = self.a_session()
+        self.fx.refresh("sampleapp", Recording(self.STORY), session=a.sid)
+        self.evening(a)
+        b = self.a_session(self.B, ts2(15, 10), "SAMPLE: the index")
+        self.goes_on(b, "SAMPLE: go on", ts2(15, 20), NOW2)
+        self.assertEqual(self.marks(), ("2026-10-14", False, 1, False))
+        rec, r = self.tell(dict(DayCase.NOTES, now="SAMPLE: that evening."), self.LATER_STORY, self.INDEX, day={"standing": "SAMPLE: the day."}, now=NOW2)
+        self.assertEqual((r["errors"], [(x["id"], x["day"]) for x in r["closed"]]), ([], [(self.C, "2026-10-14"), (self.A, self.ONE)]))
+        self.assertEqual((self.told(rec), [x["day"] for x in r["days"]], r["day"]["told"]), (["2026-10-14", self.ONE, self.TWO], ["2026-10-14", self.ONE], True))      # 10-15 was not touched: it is not told
+        self.assertIn("The last telling before today (2026-10-14): ", rec.days[1])               # told for the first time, from the one before it
+        self.assertIn("The last telling before today (2026-10-17): ", rec.days[2])               # and today's goes on from it
+        self.assertEqual(re.findall(r"(?m)^=== (S\d · SAMPLE \w+)", rec.days[2]), ["S1 · SAMPLE index"])
+        self.assertAlmostEqual(r["cost_usd"], sum(x["cost_usd"] for x in r["closed"] + r["sessions"] + r["days"] + [r["day"]]), places=6)
+        r = self.fx.refresh("sampleapp", never, now=NOW2)
+        self.assertEqual((r["errors"], r["cost_usd"], r["days"], r["day"]), ([], 0.0, [], self.NONE))
+
+    def test_the_day_a_check_of_today_finished_is_told_again_however_far_back(self):
+        """A session goes on after four days off: its first check finishes the day it stopped on, which is neither yesterday nor the one that stands in."""
+        c = self.a_session(self.C, "2026-10-14T01:00:00.000Z", "SAMPLE: the notes")
+        self.tell(DayCase.NOTES, now=NOW - timedelta(days=3))
+        self.a_session()
+        self.tell()
+        self.evening(c, "SAMPLE: the notes, that evening", "2026-10-14T11:00:00.000Z", -66)
+        self.goes_on(c, "SAMPLE: the notes again", ts2(15, 10), NOW2)
+        self.assertEqual(self.marks(), (self.ONE, False, 0, False))                              # what it left four days ago says nothing of the day that stands in
+        rec, r = self.tell(dict(DayCase.NOTES, now="SAMPLE: that evening."), DayCase.NOTES, now=NOW2)
+        self.assertEqual((r["errors"], r["closed"], r["sessions"][0]["closed"]["day"], self.told(rec)), ([], [], "2026-10-14", ["2026-10-14", self.TWO]))
+        self.assertIn("The last telling before today (2026-10-17): ", rec.days[1])
+
+    def test_a_session_with_no_record_today_is_never_part_of_today_s_input(self):
+        """The third review's probe: a vault session works on SampleApp one day and on SampleTool alone the next; the day after, SampleApp is refreshed."""
+        s = self.fx.session(self.fx.vault, self.A)
+
+        def note(rel, at):
+            p = self.fx.note(rel, "---\nsummary: \"SAMPLE\"\n---\n# S\n")
+            s.result(s.tool("Write", {"file_path": str(p), "content": "SAMPLE"}, at), "File created.", at)
+        s.prompt("SAMPLE: a note for the app", ts(1))
+        note("01_Projects/SampleApp/60 - SAMPLE Here.md", ts(1, 1))
+        self.tell()
+        s.prompt("SAMPLE: now the tool's note", ts2(15, 10))
+        note("01_Projects/SampleTool/60 - SAMPLE There.md", ts2(15, 11))
+        os.utime(s.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        self.assertTrue(self.fx.refresh("sampletool", Recording(DayCase.INDEX), now=NOW2)["day"]["told"])
+        for now in (NOW2, self.LATER):
+            self.assertEqual(self.marks(now), (self.ONE, False, 0, False))                       # its day for the other project is no news here
+            r = self.fx.refresh("sampleapp", never, now=now)
+            self.assertEqual((r["errors"], r["day"], r["days"]), ([], None, []))
+        b = self.a_session(self.B, "2026-10-18T15:10:00.000Z", "SAMPLE: the index")
+        self.goes_on(b, "SAMPLE: go on", "2026-10-18T15:20:00.000Z", self.LATER)
+        rec, _r = self.tell(dict(self.INDEX, headline="SAMPLE index alone"), now=self.LATER)
+        self.assertEqual((self.told(rec), re.findall(r"(?m)^=== (S\d · .+) ===", rec.days[0])), ([self.THREE], ["S1 · SAMPLE index alone"]))
+
+    def test_a_day_another_project_s_refresh_finished_is_told_again_for_each(self):
+        """One vault session on two projects: SampleApp's Refresh finishes the evening, and SampleTool's telling of that day is out of date by it."""
+        s = self.fx.session(self.fx.vault, self.A)
+        s.prompt("SAMPLE: a note here and one there", ts(1))
+        for m, rel in enumerate(("SampleApp/60 - SAMPLE Here.md", "SampleTool/60 - SAMPLE There.md")):
+            p = self.fx.note("01_Projects/" + rel, "---\nsummary: \"SAMPLE\"\n---\n# S\n")
+            s.result(s.tool("Write", {"file_path": str(p), "content": "SAMPLE"}, ts(1, 1 + m)), "File created.", ts(1, 1 + m))
+        self.tell()
+        self.assertTrue(self.fx.refresh("sampletool", Recording(day=self.TELLING))["day"]["told"])
+        self.evening(s)
+        self.assertEqual((self.marks(), self.marks(pid="sampletool")), ((self.ONE, False, 1, False),) * 2)
+        self.assertEqual(self.told(self.tell(self.LATER_STORY, now=NOW2)[0]), [self.ONE])
+        self.assertEqual((self.marks(), self.marks(pid="sampletool")), ((self.ONE, False, 0, False), (self.ONE, True, 0, False)))
+        rec = Recording(day=self.TELLING)
+        r = self.fx.refresh("sampletool", rec, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), len(rec.days), self.marks(pid="sampletool")), ([], 0, 1, (self.ONE, False, 0, False)))
+
+    def test_a_check_s_day_that_was_another_project_s_is_not_told_for_this_one(self):
+        """A session goes on today for SampleApp; its last kept day, which its first check finishes, was SampleTool's alone."""
+        self.a_session(self.B, "2026-10-16T01:00:00.000Z", "SAMPLE: the index")
+        self.fx.refresh("sampleapp", Recording(self.INDEX), now=NOW - timedelta(days=1), session=self.B)        # 10-16: a day of SampleApp's no one told
+        s = self.fx.session(self.fx.vault, self.A)
+        s.prompt("SAMPLE: the tool's note", "2026-10-16T02:00:00.000Z")
+        p = self.fx.note("01_Projects/SampleTool/60 - SAMPLE There.md", "---\nsummary: \"SAMPLE\"\n---\n# S\n")
+        s.result(s.tool("Write", {"file_path": str(p), "content": "SAMPLE"}, "2026-10-16T02:01:00.000Z"), "File created.", "2026-10-16T02:01:00.000Z")
+        self.fx.refresh("sampletool", Recording(self.STORY), now=NOW - timedelta(days=1), session=self.A)
+        s.prompt("SAMPLE: that evening", "2026-10-16T12:00:00.000Z")
+        s.prompt("SAMPLE: a note for the app", ts2(15, 10))
+        p = self.fx.note("01_Projects/SampleApp/60 - SAMPLE Here.md", "---\nsummary: \"SAMPLE\"\n---\n# S\n")
+        s.result(s.tool("Write", {"file_path": str(p), "content": "SAMPLE"}, ts2(15, 11)), "File created.", ts2(15, 11))
+        os.utime(s.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        rec, r = self.tell(self.LATER_STORY, self.STORY, now=NOW2)
+        self.assertEqual((r["errors"], r["sessions"][0]["closed"]["day"], r["days"], self.told(rec)), ([], "2026-10-16", [], [self.TWO]))
+
+    def test_what_counts_as_left_unread_is_a_record_of_that_day(self):
+        a = self.a_session()
+        self.tell()
+        whole = a.path.read_bytes()
+        kept = self.story_file(a).read_bytes()
+
+        def with_(*recs):
+            self.story_file(a).write_bytes(kept)
+            a.path.write_bytes(whole)
+            for r in recs:
+                a.add(r, NOW + timedelta(hours=1))
+        say = lambda at: {"type": "assistant", "timestamp": at, "message": {"role": "assistant", "content": [{"type": "text", "text": "SAMPLE"}]}}
+        for recs, unread in (((), 0), ((say(ts(6)),), 1),
+                             (({"type": "mode", "mode": "SAMPLE"},), 0),                        # a record with no time says nothing of the day
+                             (({"type": "mode", "mode": "SAMPLE"}, say(ts(6))), 1),
+                             ((say(ts2(15, 10)),), 0),                                          # it went on the next day, where no one has checked it
+                             (({"type": "mode", "mode": "SAMPLE"}, say(ts2(15, 10))), 0)):
+            with_(*recs)
+            self.assertEqual(self.marks(self.LATER), (self.ONE, False, unread, False), recs)
+        with_(say(ts(6)))
+        with open(a.path, "r+") as f:
+            f.truncate(a.path.stat().st_size - 5)                                               # a record cut in the middle is not one yet
+        self.assertEqual(self.marks()[2], 0)
+        with_(say(ts(6)))
+        g = self.story_file(a, self.TWO)
+        g.parent.mkdir()
+        g.write_text(json.dumps(dict(json.loads(kept), day=self.TWO, projects=["sampletool"])))  # a later day's first check has finished this one
+        self.assertEqual(self.marks(self.LATER)[2], 0)
+        g.unlink()
+        a.path.write_bytes(whole.replace(b"option two", b"option 2.."))                         # another file under the check: nothing is told of it, so nothing is offered
+        a.add(say(ts(6)), NOW + timedelta(hours=1))
+        a.path.write_bytes(a.path.read_bytes().replace(b'-0001"', b'-0009"'))
+        self.assertEqual((self.marks()[2], self.fx.refresh("sampleapp", never, now=NOW2)["errors"]), (0, []))
+        with_(say(ts(6)))
+        self.assertEqual(self.marks()[2], 1)
+        self.story_file(a).write_text(json.dumps(dict(json.loads(kept), projects=["sampletool"])))     # another project's session of that day
+        self.assertEqual(self.marks()[2], 0)
+        with_(say(ts(6)))
+        a.path.unlink()                                                                         # its transcript is gone
+        self.assertEqual(self.marks()[2], 0)
+
+    def test_what_holds_no_words_is_read_once_and_costs_nothing(self):
+        a = self.a_session()
+        self.tell()
+        a.result(a.tool("Read", {"file_path": "a.txt"}, ts(6)), "a", ts(6))
+        self.assertEqual(self.marks()[2], 1)                                                     # not read: it may hold words
+        r = self.fx.refresh("sampleapp", never, now=NOW2)
+        self.assertEqual((r["errors"], r["cost_usd"], r["days"], self.marks()), ([], 0.0, [], (self.ONE, False, 0, False)))      # read: it held none, and nothing is offered
+
+    def test_the_page_says_what_a_refresh_would_tell(self):
+        """That day again, today, or both: today's sessions are read as they would be once that day is told again."""
+        a, b = self.a_session(), self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.STORY, self.INDEX)
+        a.prompt("SAMPLE: start the run", ts(3))
+        self.fx.refresh("sampleapp", Recording(self.LATER_STORY), session=a.sid)
+        self.reads_a_file(a)
+        self.assertEqual((len(self.fx.view("sampleapp", now=NOW2)["sessions"]), self.marks()), (1, (self.ONE, True, 0, False)))      # its line is that day's to tell
+        self.goes_on(b, "SAMPLE: go on", ts2(15, 10), NOW2)
+        self.fx.refresh("sampleapp", Recording(dict(self.INDEX, now="SAMPLE: part four.")), session=b.sid, now=NOW2)
+        self.assertEqual(self.marks(), (self.ONE, True, 0, True))
+        rec, r = self.tell(now=NOW2)
+        self.assertEqual((self.told(rec), self.marks()[:2]), ([self.ONE, self.TWO], (self.TWO, False)))
+        self.assertNotIn("unread", {k for k, x in self.telling(now=NOW2).items() if x})          # today's own has no day of its own behind it
+
+    def test_a_day_that_could_not_be_told_again_holds_today_s_back_while_it_stands_in(self):
+        """Today's goes on from it, and once today is told it stands in no more: it would never be asked for again."""
+        a = self.a_session()
+        self.tell()
+        self.evening(a)
+        b = self.a_session(self.B, ts2(15, 10), "SAMPLE: the index")
+        self.goes_on(b, "SAMPLE: go on", ts2(15, 20), NOW2)
+        kept, asked = self.path().read_bytes(), []
+
+        def no_day(method, url, headers, body, timeout):
+            if b'"standing"' in body:
+                asked.append(body)
+                return 400, {}, b"{}"
+            return Recording(self.LATER_STORY)(method, url, headers, body, timeout)
+        r = self.fx.refresh("sampleapp", no_day, now=NOW2)
+        self.assertEqual((r["errors"], len(asked), r["day"], r["days"]), (["the day 2026-10-17: HTTP 400: error"], 1, None, []))
+        self.assertEqual((self.path().read_bytes(), self.path(self.TWO).exists(), self.marks()), (kept, False, (self.ONE, True, 0, True)))
+        asked = []
+        r = self.fx.refresh("sampleapp", lambda *a: (asked.append(a[1]), (401, {}, b"{}"))[1], now=NOW2)
+        self.assertEqual((len(asked), r["errors"], self.path().read_bytes()), (1, ["the key was refused (401): paste a new one on the Agent tab"], kept))
+        model_api.save_key(KEY)
+        rec, r = self.tell(now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), self.told(rec)), ([], 0, [self.ONE, self.TWO]))
+
+    def test_what_was_finished_before_a_check_failed_is_told_and_counted(self):
+        a, b = self.a_session(), self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.STORY, self.INDEX)
+        self.evening(a, "SAMPLE-FAILS: start the run")
+        self.evening(b, "SAMPLE: part four")
+
+        def one_fails(method, url, headers, body, timeout):
+            return (400, {}, b"{}") if b"SAMPLE-FAILS" in body else Recording(self.LATER_STORY, day=self.TELLING)(method, url, headers, body, timeout)
+        r = self.fx.refresh("sampleapp", one_fails, now=NOW2)
+        self.assertEqual((r["errors"], [c["id"] for c in r["closed"]], [d["day"] for d in r["days"]]), (["session 5e551000: HTTP 400: error"], [self.B], [self.ONE]))
+        self.assertEqual(self.marks(), (self.ONE, False, 1, False))                              # the other is still there to be finished
+        rec, r = self.tell(dict(self.STORY, now="SAMPLE: part four."), now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), self.told(rec), self.marks()[2]), ([], 1, [self.ONE], 0))
+
+    def test_the_cli_says_each_day_it_told(self):
+        a = self.a_session()
+        self.tell()
+        self.evening(a)
+        ev = [json.loads(x) for x in self.cli("refresh", "sampleapp", "--events", "--fake", now=NOW2).splitlines()]
+        self.assertEqual([(e["day"], e["told"]) for e in ev if e["event"] == "day"], [(self.ONE, True)])
+        self.assertFalse([e for e in ev if e["event"] == "log" and "nothing to check" in e["text"]])
+        self.assertIn("; an earlier day told: 2026-10-17; $", [e["text"] for e in ev if e["event"] == "log"][-1])
+        self.assertIn("The day (of 2026-10-17: today is not told yet, told 2026-10-18 01:00 KST", self.cli("sampleapp", now=NOW2))
 
 
 class OneProjectCase(Base):

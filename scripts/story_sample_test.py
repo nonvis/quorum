@@ -104,7 +104,7 @@ class SampleCase(unittest.TestCase):
         review = story_sample.SID % 12
         self.assertEqual(on - ids, {review})                                                           # and one on a session with no part in today
         self.assertEqual(now["next"][-1], dict(before["next"][0], since=story_sample.EARLIER))         # kept from the day before, as it was
-        self.assertEqual([x.get("since") for x in now["waiting"] + now["next"][:-1]], [None] * 7)
+        self.assertEqual([x.get("since") for x in now["waiting"] + now["next"][:-1]], [None] * 3 + [story_sample.EARLIER] + [None] * 3)      # and one of today's rests on a line the day before told
         self.assertGreater(len(now["standing"].split()), 40)
         for k, day in (("file", story_sample.DAY), ("earlier", story_sample.EARLIER)):
             self.assertEqual(Path(self.info["telling"][k]), story.day_path(self.fx.store_root.resolve() / "stories", story_sample.PROJECT, day))

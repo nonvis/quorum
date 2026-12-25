@@ -347,8 +347,8 @@ class WebCase(unittest.TestCase):
         self.assertEqual([(e["told"], e["cost_usd"]) for e in ev if e["event"] == "day"], [(True, 0.0)])     # the project's day, after its sessions
         self.assertEqual(kinds.index("day"), len(kinds) - 4)                                                 # its line and the job's two ends after it
         t = self.j("GET", "/api/stories?project=sampleapp")[1]["telling"]
-        self.assertEqual(set(t), {"day", "standing", "waiting", "next", "sessions", "told_at", "model", "cost_usd", "stale"})
-        self.assertEqual((t["day"], t["stale"], [x["sessions"] for x in t["waiting"]]), ("2026-10-17", False, [[sess["id"]]]))
+        self.assertEqual(set(t), {"day", "standing", "waiting", "next", "sessions", "told_at", "model", "cost_usd", "stale", "unread", "tells_today"})
+        self.assertEqual((t["day"], t["stale"], t["unread"], t["tells_today"], [x["sessions"] for x in t["waiting"]]), ("2026-10-17", False, 0, False, [[sess["id"]]]))
         self.assertEqual(self.j("GET", "/api/stories?project=sampleapp&day=2026-10-17")[1]["telling"], t)
         self.assertIn("story", [j["kind"] for j in self.j("GET", "/api/jobs")[1]["jobs"]])
         [sess] = self.j("GET", "/api/stories?project=sampleapp")[1]["sessions"]

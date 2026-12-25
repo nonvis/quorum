@@ -407,31 +407,42 @@ class OneProjectCase(Base):
 
 
 class SentLineCase(Base):
-    """The Agent tab tells the owner what Tell the week sends (radio_web.SENT_LINE): every line is of a kind it names, whole. A line
-    under a head is read by that head; one of no kind here is a new one, and the sentence is changed first."""
+    """The Agent tab tells the owner what Tell the week sends (Trend's clause of radio_web.SENT_LINE): every line is of a kind that clause names,
+    whole. A line under a head is read by that head; one of no kind here is a new one, and the sentence is changed first. The words of a line are
+    the ones its story holds ({T}), so a part put before, between or after them is a new one too."""
     D, WEEK, WHO = r"\d{4}-\d\d-\d\d", "the week's kept stories", "the project's name, vault folders and repos"
     N = r"\d+ (?:notes?|commits?|push(?:es)?|servers?)"
-    OUT, HIS, CLAUDES, OPEN = "how much came out for this project and how much elsewhere", "your decisions with your own words beside them", "Claude's", "open items"
-    HEADS = [(r"Project: \S.*", WHO), (r"This project: \S.*, its vault folders \S.*, its repos \S.*\. What came out elsewhere is another project's, or of the vault they share\.", WHO),
-             (r"A line marked \(shared\) is from a session that also worked on other projects; its big picture names them\.", "the names of the other projects it worked on"),
+    OUT, HIS, WORDS, CLAUDES, OPEN = "how much came out for this project and how much elsewhere", "your decisions", "with your own words beside them", "Claude's", "open items"
+    HEADS = [(r"Project: SampleApp", WHO), (r"This project: SampleApp, its vault folders 01_Projects/SampleApp, its repos sampleapp\. What came out elsewhere is another project's, or of the vault they share\.", WHO),
+             (r"A line marked \(shared\) is from a session that also worked on other projects; its big picture names them\.", WEEK),
              (r"The window: the last 7 days, %s to %s \(KST\)\. Today is %s; its stories may still grow\." % (D, D, D), WEEK),
              (r"Days with no story kept \(gaps: nothing is known about them\): (?:none|%s(?:, %s)*)\." % (D, D), WEEK),
              (r"=== %s \(\w{3}\): (?:no story kept|\d+ sessions?) ===" % D, WEEK), (r"Big picture, session by session:", "its big picture"),
              (r"Your decisions:", HIS), (r"Claude's own calls:(?: \d+)?", CLAUDES),
              (r"What came out for this project: (?:nothing|%s(?:, %s)*)(?:; elsewhere: %s(?:, %s)*)?" % (N, N, N, N), OUT), (r"Open at the end of the day:", OPEN)]
     # Under each head: its line, and the parts of it that are of a kind of their own.
-    UNDER = {"Big picture, session by session:": (r"  - (?P<when>\[\d\d:\d\d–\d\d:\d\d KST\] )?(?P<also>\(also worked on: [^)]+\) )?\S.*",
+    UNDER = {"Big picture, session by session:": (r"  - (?P<when>\[\d\d:\d\d–\d\d:\d\d KST\] )?(?P<also>\(also worked on: SampleTool\) )?(?:{T}|\(no big picture\))",
                                                   {"when": "when each session ran", "also": "the names of the other projects it worked on"}),
-             "Your decisions:": (r"  (?:- \S.*?(?P<his> \(your words: \".*\"\))?(?: \(shared\))?|\(none\))", {"his": HIS}),
-             "Claude's own calls:": (r"  (?:- \S.*|\(none\)|\(\+\d+ more\))", {}), "What came out for this project:": (r"  Notes: \S.*", {}),
-             "Open at the end of the day:": (r"  (?:- \S.*|\(none\))", {})}
+             "Your decisions:": (r"  (?:- {T}(?P<his> \(your words: \"{T}\"\))?(?: \(shared\))?|\(none\))", {"his": WORDS}),
+             "Claude's own calls:": (r"  (?:- {T}(?: \(shared\))?|\(none\)|\(\+\d+ more\))", {}), "What came out for this project:": (r"  Notes: {T}(?:; {T})*(?: \(\+\d+ more\))?", {}),
+             "Open at the end of the day:": (r"  (?:- {T}(?: \(shared\))?|\(none\))", {})}
+    CALL = r"SAMPLE-CALL \d+ y+…?"                                       # the long week's: cut where a line is cut
 
-    def kinds_of(self, text):
+    def texts(self):
+        """Every text the kept stories of SampleApp hold, with the titles of their notes: what a line's words can be."""
+        out = {"SAMPLE"}
+        for p in self.fx.sdir.glob("*/*.json"):
+            s = json.loads(p.read_text())["story"]
+            out.update([s["big_picture"]] + s["open"] + [x for d in s["decisions"] for x in (d["text"], d["quote"]) if x] +
+                       [story.note_title(o["ref"]) for o in s["outputs"] if o["kind"] == "note"])
+        return "(?:%s|%s)" % ("|".join(re.escape(x) for x in sorted(out - {""})), self.CALL)
+
+    def kinds_of(self, text, said="SAMPLE"):
         """[(the line, the kinds it is of)], each line read whole."""
         out, under = [], None
         for line in [x for x in text.split("\n") if x]:
             if line.startswith("  ") and under:
-                m = None if line == "  (cut)" else re.fullmatch(self.UNDER[under][0], line)
+                m = None if line == "  (cut)" else re.fullmatch(self.UNDER[under][0].replace("{T}", said), line)
                 kinds = [k for rx, k in self.HEADS if re.fullmatch(rx, under + ("" if under != "What came out for this project:" else " nothing"))] if m or line == "  (cut)" else []
                 kinds += ["note titles"] if m and line.startswith("  Notes: ") else []
                 kinds += [k for part, k in self.UNDER[under][1].items() if m and m[part]]
@@ -441,27 +452,40 @@ class SentLineCase(Base):
             out.append((line, kinds))
         return out
 
+    def clause(self):
+        """What the sentence says of Tell the week, and of nothing else."""
+        clause = radio_web.SENT_LINE[radio_web.SENT_LINE.index("Trend's Tell the week sends "):]
+        return clause[:clause.index(". ") + 1]
+
     def test_every_line_of_the_week_is_of_a_kind_the_owner_was_told(self):
         self.fx.a_week()
         self.fx.put("2026-10-16", "5e551000-0000-0000-0000-000000000161", projects=("sampleapp", "sampletool"), started="2026-10-16T01:00:00Z",
-                    big_picture="SAMPLE-SHARED.", decisions=[decision("SAMPLE-HIS", quote="SAMPLE-WORDS")])
+                    big_picture="SAMPLE-SHARED.", decisions=[decision("SAMPLE-HIS", quote="SAMPLE-WORDS"), decision("SAMPLE-ITS", by="claude")], open_=["SAMPLE-OPEN-SHARED"])
         rec = Recorder()
         self.fx.tell(rec)
+        said = self.texts()
         who, long = story.project_of("sampleapp", PROJECTS["projects"]), {"id": "s", "started": None, "last": None, "big_picture": "SAMPLE", "open": [], "outputs": [],
                                                                           "decisions": [decision("SAMPLE-CALL %d %s" % (n, "y" * 280), by="claude") for n in range(300)]}
-        seen = set()
-        for text in (rec.requests[0]["messages"][0]["content"], trend._render(who, {d: [long] for d in DAYS}, DAYS, 3), trend._render(who, {d: [long] for d in DAYS}, DAYS, 4),
-                     trend._render(who, {d: [long] for d in DAYS}, DAYS, 0, share=500)):
-            for line, kinds in self.kinds_of(text):
+        seen, week = set(), rec.requests[0]["messages"][0]["content"]
+        for text in (week, trend._render(who, {d: [long] for d in DAYS}, DAYS, 3), trend._render(who, {d: [long] for d in DAYS}, DAYS, 4)):
+            for line, kinds in self.kinds_of(text, said):
                 self.assertTrue(kinds, line)
                 seen.update(kinds)
+        for block in trend._render(who, {d: [long] for d in DAYS}, DAYS, 0, share=500).split("\n\n")[1:]:       # a day cut to its share ends inside a line
+            self.assertEqual([x for x, kinds in self.kinds_of(block, said)[:-2] if not kinds], [])
+            self.assertEqual(self.kinds_of(block, said)[-1], ("  (cut)", [self.CLAUDES]))
         for kind in seen:
-            self.assertIn(kind, radio_web.SENT_LINE)
-        self.assertEqual(seen, {self.WHO, self.WEEK, "its big picture", "the names of the other projects it worked on", "when each session ran", self.HIS, self.CLAUDES,
+            self.assertIn(kind, self.clause())
+        self.assertEqual(seen, {self.WHO, self.WEEK, "its big picture", "the names of the other projects it worked on", "when each session ran", self.HIS, self.WORDS, self.CLAUDES,
                                 self.OUT, "note titles", self.OPEN})
         for new in ("SAMPLE: a line of its own", "Your prompts:", "Your decisions: SAMPLE", "=== SAMPLE ===", "What came out for this project: SAMPLE a commit's subject"):
             self.assertEqual(self.kinds_of(new)[0][1], [], new)
         self.assertEqual(self.kinds_of("What came out for this project: 1 note\n  Commits: SAMPLE")[1][1], [])
+        lines = [x for x, _kinds in self.kinds_of(week, said)]                   # nor is a line of the week with a part put in it or after it
+        for k, x in enumerate(lines):
+            text = max(re.findall(r"SAMPLE[^()\[\]\"]*", x), key=len, default=None)
+            for new in [x + " (at 14:00)"] + ([x.replace(text, "(in SAMPLE-DIR) " + text, 1)] if text else []):
+                self.assertEqual(self.kinds_of("\n".join(lines[:k] + [new]), said)[-1][1], [], new)
 
 
 class CondenseCase(unittest.TestCase):

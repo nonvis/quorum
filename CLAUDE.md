@@ -20,8 +20,8 @@ What each command does is in `README.md`; the source is the truth.
   compiled code. `sqlite3` with FTS5 is the storage. The one non-Python piece is
   `radio-web/` (Radio Studio's React app; every dependency pinned exactly, built
   by `quorum web start`, served by the stdlib `scripts/radio_web.py`).
-- **Zero model calls, except `quorum story --refresh` (the sessions' checks, then one telling of the project's day, cached by the
-  sha256 of the words it was given of each session), `quorum trend --tell` (Trend's Tell
+- **Zero model calls, except `quorum story --refresh` (the sessions' checks, then one telling of the project's day, and before it
+  of an earlier day those checks finished, each cached by the sha256 of the words it was given of each session), `quorum trend --tell` (Trend's Tell
   the week: one call, cached by its input's sha256), `quorum overnight` and a term's
   Simple / More detail in Radio Studio** (one short call, cached by its passage; a term's lookup is $0).
   Every other command is deterministic and costs $0. Radio Studio's modules call the Anthropic Messages
