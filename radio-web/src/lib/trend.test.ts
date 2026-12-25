@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  anyStory, dayCounts, dayLabel, daysText, firstSentence, outputsText, sinceText, tellCost, timelineRows, toldText, trendSections,
+  anyStory, dayCounts, dayLabel, daysText, firstSentence, lineOf, openLane, outputsText, strip, tellCost, threadLane, toldText,
 } from './trend';
 import { markTerms } from './terms';
 import type { Trend, TrendDay } from './types';
@@ -43,8 +43,6 @@ describe('the days', () => {
     expect(dayLabel('2026-12-31')).toBe('Thu 31 Dec');
     expect(dayLabel('nope')).toBe('nope');
     expect(daysText(['2026-10-12', '2026-10-17'])).toBe('Mon 12 Oct · Sat 17 Oct');
-    expect(sinceText('2026-10-13')).toBe('since Tue 13 Oct');
-    expect(sinceText(null)).toBeNull();
   });
 
   it('says a day’s counts, and a gap as a gap', () => {
@@ -64,36 +62,73 @@ describe('the days', () => {
     expect(firstSentence(null)).toBe('');
   });
 
-  it('builds the timeline oldest first, today last, with the gaps muted', () => {
-    const days = [gap('2026-10-11'), told('2026-10-12'), gap('2026-10-13'), told('2026-10-17', { big_pictures: [] })];
-    const rows = timelineRows(days);
-    expect(rows.map((r) => [r.label, r.gap, r.today])).toEqual([
-      ['Sun 11 Oct', true, false],
-      ['Mon 12 Oct', false, false],
-      ['Tue 13 Oct', true, false],
-      ['Sat 17 Oct', false, true],
+  it('draws the week as seven columns, today last, a gap hollow', () => {
+    const days = [gap('2026-10-11'), told('2026-10-12'), gap('2026-10-13'), told('2026-10-17', { outputs: { notes: 0, commits: 1, pushes: 0, servers: 2 } })];
+    const s = strip(days);
+    expect(s.map((d) => [d.day, d.label, d.gap, d.today])).toEqual([
+      ['2026-10-11', 'Sun 11 Oct', true, false], // the first column says the month
+      ['2026-10-12', 'Mon 12', false, false],
+      ['2026-10-13', 'Tue 13', true, false],
+      ['2026-10-17', 'Sat 17', false, true],
     ]);
-    expect(rows[1]).toEqual({
-      day: '2026-10-12', label: 'Mon 12 Oct', today: false, gap: false, counts: '2 sessions · 5 decisions (2 yours)',
-      outputs: '4 notes, 2 commits, 1 push', line: 'SAMPLE: the gate is planned.',
-    });
-    expect([rows[0].counts, rows[0].line, rows[0].outputs]).toEqual(['no story kept', '', '']);
-    expect(rows[3].line).toBe('');
+    expect([s[1].sessions, s[1].you, s[1].claude]).toEqual([2, 2, 3]);
+    expect(s[1].kinds).toEqual([['note', 4], ['commit', 2], ['push', 1]]); // Story's kinds, in Story's order, none at zero
+    expect(s[3].kinds).toEqual([['commit', 1], ['server', 2]]);
+    expect(s[0].kinds).toEqual([]);
+    expect(s[0].hover).toBe('Sun 11 Oct: no story kept');
+    expect(s[1].hover).toBe('Mon 12 Oct: 2 sessions · 5 decisions (2 yours) · 4 notes, 2 commits, 1 push. SAMPLE: the gate is planned.');
     expect(anyStory(days)).toBe(true);
     expect(anyStory([gap('2026-10-11')])).toBe(false);
-    expect(timelineRows([])).toEqual([]);
+    expect(strip([])).toEqual([]);
+  });
+
+  it('says the month again on a first', () => {
+    expect(strip([gap('2026-10-31'), gap('2026-11-01'), gap('2026-11-02')]).map((d) => d.label)).toEqual(['Sat 31 Oct', 'Sun 1 Nov', 'Mon 2']);
+  });
+});
+
+const WEEK = ['2026-10-11', '2026-10-12', '2026-10-13', '2026-10-14', '2026-10-15', '2026-10-16', '2026-10-17'];
+
+describe('the lanes under the strip', () => {
+  it('puts a thread on the columns of its days, first to last', () => {
+    expect(threadLane(['2026-10-12', '2026-10-17'], WEEK)).toEqual({ cols: [1, 6], before: false });
+    expect(threadLane(['2026-10-17', '2026-10-12', '2026-10-12'], WEEK)).toEqual({ cols: [1, 6], before: false });
+    expect(threadLane([], WEEK)).toEqual({ cols: [], before: false });
+  });
+
+  it('says a day that has left the strip as before it: a trend told yesterday is drawn on today’s week', () => {
+    expect(threadLane(['2026-10-10', '2026-10-13'], WEEK)).toEqual({ cols: [2], before: true });
+    expect(threadLane(['2026-10-10'], WEEK)).toEqual({ cols: [], before: true });
+  });
+
+  it('runs an open item from its day to today, with its age in days', () => {
+    expect(openLane('2026-10-13', WEEK, WEEK[0])).toEqual({ col: 2, before: false, age: '4d', hover: 'open 4 days, since Tue 13 Oct' });
+    expect(openLane('2026-10-16', WEEK, WEEK[0])).toEqual({ col: 5, before: false, age: '1d', hover: 'open 1 day, since Fri 16 Oct' });
+    expect(openLane('2026-10-17', WEEK, WEEK[0])).toEqual({ col: 6, before: false, age: 'today', hover: 'open since today' });
+  });
+
+  it('starts an item from before the week at the left edge, and never makes up its age', () => {
+    expect(openLane(null, WEEK, WEEK[0])).toEqual({ col: 0, before: true, age: '7d+', hover: 'open from before Sun 11 Oct' });
+    // Told on the 16th (its week began on the 10th): the known day keeps its age, the unknown one is at least that week's.
+    expect(openLane('2026-10-10', WEEK, '2026-10-10')).toEqual({ col: 0, before: true, age: '7d', hover: 'open 7 days, since Sat 10 Oct' });
+    expect(openLane(null, WEEK, '2026-10-10')).toEqual({ col: 0, before: true, age: '8d+', hover: 'open from before Sat 10 Oct' });
+  });
+
+  it('counts days over a month’s end and a clock change', () => {
+    const w = ['2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02'];
+    expect(openLane('2026-10-30', w, w[0]).age).toBe('3d');
+  });
+
+  it('cuts a line at a word and leaves a short one alone', () => {
+    expect(lineOf('SAMPLE: the announcement')).toBe('SAMPLE: the announcement');
+    const long = 'SAMPLE: the export’s file format is not ruled, and the plan names three that would do';
+    expect(lineOf(long).endsWith('…')).toBe(true);
+    expect(lineOf(long).length).toBeLessThanOrEqual(43);
+    expect(long.startsWith(lineOf(long).slice(0, -1))).toBe(true);
   });
 });
 
 describe('the told trend', () => {
-  it('lists the sections in their order, the empty ones left out', () => {
-    expect(trendSections(TREND)).toEqual(['threads', 'finished', 'still_open']);
-    expect(trendSections({ ...TREND, built_on: [{ text: 'x', days: [] }], heading: 'next' })).toEqual([
-      'threads', 'built_on', 'finished', 'still_open', 'heading',
-    ]);
-    expect(trendSections({ ...TREND, threads: [], finished: [], still_open: [], heading: '  ' })).toEqual([]);
-  });
-
   it('says what a press cost and what the kept trend covers', () => {
     expect(tellCost({ cost_usd: 0.0213, cached: false })).toBe('one call · $0.02');
     expect(tellCost({ cost_usd: 0, cached: true })).toBe('kept from before · $0.00 — no story changed since');

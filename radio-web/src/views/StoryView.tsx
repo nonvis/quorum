@@ -49,7 +49,7 @@ const NO_SIGNAL: TileSignal = { cells: Array(14).fill(0), today: { sessions: 0, 
  * band counts the day, each session is one row with its lane on the day's time axis, and a click opens the
  * session's whole story in the order it happened. Earlier days are one step back (#151).
  */
-export function StoryView() {
+export function StoryView({ linked = null }: { linked?: string | null }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
   const active = (projects.data ?? []).filter((p) => p.active);
   const [picked, setPicked] = useState<string | null>(() => readPick());
@@ -57,8 +57,8 @@ export function StoryView() {
   const over = useQuery({ queryKey: ['stories', 'overview'], queryFn: api.storiesOverview, refetchInterval: 60_000 });
   const today = over.data?.today ?? null;
   const days = over.data?.days ?? [];
-  // An earlier day, or null for today. A pick that has left the days kept falls back to today.
-  const [dayPick, setDayPick] = useState<string | null>(null);
+  // An earlier day (a link from Trend opens on one), or null for today. A pick that has left the days kept falls back to today.
+  const [dayPick, setDayPick] = useState<string | null>(linked);
   const day = dayPick && dayPick !== today && days.includes(dayPick) ? dayPick : null;
   const [openId, setOpenId] = useState<string | null>(null);
   const pick = (id: string) => {

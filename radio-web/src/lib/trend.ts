@@ -1,5 +1,5 @@
-import type { Trend, TrendDay, TrendView } from './types';
-import { usd } from './story';
+import type { OutputKind, Trend, TrendDay, TrendView } from './types';
+import { cut, usd } from './story';
 
 // ── days ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -19,12 +19,7 @@ export function daysText(days: readonly string[]): string {
   return days.map(dayLabel).join(' · ');
 }
 
-/** "since Tue 13 Oct", or null when the day it opened is not in the window. */
-export function sinceText(since: string | null | undefined): string | null {
-  return since ? `since ${dayLabel(since)}` : null;
-}
-
-/** The first sentence of a big picture, for the timeline. */
+/** The first sentence of a big picture, for a day's hover. */
 export function firstSentence(s: string | null | undefined): string {
   const t = (s ?? '').replace(/\s+/g, ' ').trim();
   const m = /^(.+?[.!?])(?=\s|$)/.exec(t);
@@ -51,29 +46,40 @@ export function outputsText(o: TrendDay['outputs']): string {
   ].filter(Boolean).join(', ');
 }
 
-export interface TimelineRow {
+/** One column of the week: a KST day, its counts by kind in Story's order; a day with no story kept is hollow. */
+export interface StripDay {
   day: string;
+  /** "Thu 24"; the first column and a 1st say the month too: "Fri 1 Jan". */
   label: string;
   today: boolean;
   gap: boolean;
-  counts: string;
-  outputs: string;
-  /** The first sentence of the day's first big picture ('' for a gap). */
-  line: string;
+  sessions: number;
+  you: number;
+  claude: number;
+  kinds: [OutputKind, number][];
+  /** The day in words: its label, its counts, the first sentence of its first big picture. */
+  hover: string;
 }
 
-/** The timeline as shown: the API's order (oldest first, today last), each day labelled; a gap stays a gap. */
-export function timelineRows(days: readonly TrendDay[]): TimelineRow[] {
-  const last = days.length ? days[days.length - 1].day : null;
-  return days.map((d) => ({
-    day: d.day,
-    label: dayLabel(d.day),
-    today: d.day === last,
-    gap: !d.has_story,
-    counts: dayCounts(d),
-    outputs: d.has_story ? outputsText(d.outputs) : '',
-    line: d.has_story ? firstSentence(d.big_pictures[0]) : '',
-  }));
+/** The week as seven columns, as the API orders them (oldest first, today last). */
+export function strip(days: readonly TrendDay[]): StripDay[] {
+  return days.map((d, i) => {
+    const full = dayLabel(d.day);
+    const kinds: [OutputKind, number][] = [['note', d.outputs.notes], ['commit', d.outputs.commits], ['push', d.outputs.pushes], ['server', d.outputs.servers]];
+    const said = [dayCounts(d), d.has_story ? outputsText(d.outputs) : ''].filter(Boolean).join(' · ');
+    const line = d.has_story ? firstSentence(d.big_pictures[0]) : '';
+    return {
+      day: d.day,
+      label: i === 0 || d.day.endsWith('-01') ? full : full.split(' ').slice(0, 2).join(' '),
+      today: i === days.length - 1,
+      gap: !d.has_story,
+      sessions: d.sessions,
+      you: d.decisions_you,
+      claude: d.decisions_claude,
+      kinds: kinds.filter(([, n]) => n > 0),
+      hover: `${full}: ${said}${line ? `. ${line}` : ''}`,
+    };
+  });
 }
 
 /** Whether any day of the window has a story kept (else there is nothing to tell). */
@@ -81,27 +87,42 @@ export const anyStory = (days: readonly TrendDay[]) => days.some((d) => d.has_st
 
 // ── the told trend ────────────────────────────────────────────────────────────────────────────────────
 
-export type TrendSectionKey = 'threads' | 'built_on' | 'finished' | 'still_open' | 'heading';
+/** Whole days from one KST date to another. */
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 
-export const SECTION_TITLE: Record<TrendSectionKey, string> = {
-  threads: 'Threads',
-  built_on: 'Built on earlier decisions',
-  finished: 'Finished',
-  still_open: 'Still open',
-  heading: 'Where it’s heading',
-};
-
-/** The sections after the overview, in their fixed order; an empty one is left out. */
-export function trendSections(t: Trend): TrendSectionKey[] {
-  const has: Record<TrendSectionKey, boolean> = {
-    threads: t.threads.length > 0,
-    built_on: t.built_on.length > 0,
-    finished: t.finished.length > 0,
-    still_open: t.still_open.length > 0,
-    heading: !!t.heading.trim(),
-  };
-  return (Object.keys(SECTION_TITLE) as TrendSectionKey[]).filter((k) => has[k]);
+/**
+ * The columns a thread (or a built-on item) stands on, first to last. A trend told on an earlier day can name a
+ * day that has left the strip: `before`, drawn at the left edge, never dropped.
+ */
+export function threadLane(days: readonly string[], week: readonly string[]): { cols: number[]; before: boolean } {
+  const cols = [...new Set(days)].map((d) => week.indexOf(d)).filter((c) => c >= 0);
+  return { cols: cols.sort((a, b) => a - b), before: days.some((d) => d < week[0]) };
 }
+
+export interface OpenLane {
+  col: number;
+  /** Open since before the week: it comes in at the left edge. */
+  before: boolean;
+  /** "4d", "today"; "7d+" when the day it opened is not known, only that it was before the told week. */
+  age: string;
+  hover: string;
+}
+
+/** A still-open item: from the day it opened to today. `toldFrom` is the first day of the week the trend was told for. */
+export function openLane(since: string | null, week: readonly string[], toldFrom: string): OpenLane {
+  const today = week[week.length - 1];
+  if (!since) return { col: 0, before: true, age: `${daysBetween(toldFrom, today) + 1}d+`, hover: `open from before ${dayLabel(toldFrom)}` };
+  const age = daysBetween(since, today);
+  return {
+    col: Math.max(0, week.indexOf(since)),
+    before: since < week[0],
+    age: age > 0 ? `${age}d` : 'today',
+    hover: age > 0 ? `open ${n(age, 'day')}, since ${dayLabel(since)}` : 'open since today',
+  };
+}
+
+/** An item's one line before a click, cut at a word. */
+export const lineOf = (text: string) => cut(text, 42);
 
 /** What a press cost: "one call · $0.02", or "kept from before · $0.00" when no story had changed. */
 export function tellCost(r: Pick<TrendView, 'cost_usd' | 'cached'>): string {

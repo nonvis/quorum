@@ -27,7 +27,7 @@ export function App() {
     <div className="min-h-full">
       <TopBar route={route} theme={theme} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />
       <Suspense fallback={<Loading />}>
-        {route.view === 'story' && <StoryView />}
+        {route.view === 'story' && <StoryView key={route.day ?? ''} linked={route.day ?? null} />}
         {route.view === 'trend' && <TrendView />}
         {route.view === 'projects' && <ProjectsView />}
         {route.view === 'agent' && <AgentView />}
