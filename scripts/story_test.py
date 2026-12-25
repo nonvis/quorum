@@ -1004,6 +1004,15 @@ class CompactedCase(Base):
         self.assertEqual([x for it in self.items(t) for x in it["lines"]], ["[10:00] SANG: SAMPLE-FIRST: build the gate", "[11:01] CLAUDE: Going on."])
         self.assertFalse(any(it["text"] for it in self.items(t) if it["ts"] == ts(2)))     # alone it is nothing to tell
 
+    def test_the_day_s_first_prompt_is_what_he_asked_not_a_summary(self):
+        t = self.fx.session(self.fx.repo)
+        summary = {"type": "user", "timestamp": ts(1), "isCompactSummary": True, "message": {"role": "user", "content": "SAMPLE-SUMMARY of it"}}
+        t.add(dict(summary))
+        self.assertIsNone(story.prompt_text(summary))
+        self.assertIsNone(self.fx.view("sampleapp")["sessions"][0]["first_prompt"])         # nothing yet that he asked
+        t.prompt("SAMPLE-ASKED: carry on with the gate", ts(1, 5))
+        self.assertEqual(self.fx.view("sampleapp")["sessions"][0]["first_prompt"], "SAMPLE-ASKED: carry on with the gate")
+
     def test_its_words_are_never_his_quote_and_his_own_keep_their_time(self):
         self.compacted()
         rec = Recording({"big_picture": "bp", "new_decisions": [

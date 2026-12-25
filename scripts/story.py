@@ -457,8 +457,9 @@ def today_sessions(pid, projects, vault, roots=None, now=None, home=None, store_
 # ── reading a span ──────────────────────────────────────────────────────────
 
 def prompt_text(r):
-    """Sang's own prompt in a record (system reminders, hook and command output removed), else None."""
-    if r.get("type") != "user" or r.get("isMeta"):
+    """Sang's own prompt in a record (system reminders, hook and command output removed), else None. The summary Claude
+    Code writes when a session is compacted is a `user` record too, and is not his."""
+    if r.get("type") != "user" or r.get("isMeta") or r.get("isCompactSummary"):
         return None
     if (r.get("origin") or {}).get("kind") not in (None, "human"):
         return None
@@ -722,8 +723,6 @@ def read_span(path, offset, size, tools, vault, home):
         items.append(it)
         it["touches"] = file_touch(r) + commands_run(r)
         t, cwd, ts = r.get("type"), r.get("cwd"), r.get("timestamp")
-        if t == "user" and r.get("isCompactSummary"):       # Claude Code's words: not his prompt, and nothing the owner is told is sent
-            continue
         if t == "user":
             p = prompt_text(r)
             if p:
