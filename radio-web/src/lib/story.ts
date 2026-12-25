@@ -407,9 +407,12 @@ export function foldTelling(t: Pick<Telling, 'waiting' | 'next'>): Fold {
   return { waiting: wide ? fits(t.waiting, 115) : t.waiting.length, next: wide ? 0 : fits(t.next, 62), wide };
 }
 
-/** Whether a Refresh would tell today: there is a key, and a session with words of today, or with something not read yet. */
-export function tellsToday(rows: StorySession[], noKey: boolean): boolean {
-  return !noKey && rows.some((s) => s.pending > 0 || !!about(s.story));
+/**
+ * Whether a Refresh would tell today, given the telling on the page (null: none is kept): there is a key, and a story changed
+ * since that telling, or a session has something not read yet, or none is kept and a session has words to tell it from.
+ */
+export function tellsToday(rows: StorySession[], noKey: boolean, t: Pick<Telling, 'stale'> | null): boolean {
+  return !noKey && ((t ? t.stale : rows.some((s) => !!about(s.story) || !!about(s.carried))) || rows.some((s) => s.pending > 0));
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */

@@ -149,7 +149,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
           {data && <span className="text-xs text-muted-fg">This month: {spentText(data.spend)}</span>}
           {!day && (
             <Button
-              disabled={!pid || blocked || sessions.length === 0}
+              disabled={!pid || blocked || (sessions.length === 0 && !data?.telling?.stale)}
               onClick={() => pid && sj.refresh(pid)}
               title="Check every session of this project: only what is new since the last check is read."
             >
@@ -262,13 +262,13 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
           today={today ?? shown}
           rows={sessions}
           days={days}
-          tells={tellsToday(sessions, noKey)}
+          tells={tellsToday(sessions, noKey, data.telling)}
           marks={marks}
           onOpen={openSession}
         />
       ) : (
         data && !day && !data.telling_unreadable && sessions.length > 0 && (
-          <p className="px-1 text-sm text-muted-fg">The day is not told yet{noKey ? '.' : ': Refresh tells it.'}</p>
+          <p className="px-1 text-sm text-muted-fg">The day is not told yet{tellsToday(sessions, noKey, null) ? ': Refresh tells it.' : '.'}</p>
         )
       )}
 

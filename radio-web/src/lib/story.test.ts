@@ -389,11 +389,15 @@ describe('the day in words', () => {
   it('says that Refresh tells today only when it can', () => {
     const words = session({ story: told() });
     const line = session({ story: told({ big_picture: '' }), carried: { day: '2026-10-16', headline: 'SAMPLE', big_picture: '', now: null, open: [] } });
-    expect(tellsToday([], false)).toBe(false); // no session today: Refresh is off
-    expect(tellsToday([line], false)).toBe(false); // only lines from an earlier day: the last telling stands
-    expect(tellsToday([{ ...line, pending: 9 }], false)).toBe(true); // something unread in it may be words
-    expect(tellsToday([line, words], false)).toBe(true);
-    expect(tellsToday([words], true)).toBe(false); // no key
+    const stands = { stale: false };
+    expect(tellsToday([], false, stands)).toBe(false); // no session today: Refresh is off
+    expect(tellsToday([line, words], false, stands)).toBe(false); // the last telling was told from these very words
+    expect(tellsToday([{ ...line, pending: 9 }], false, stands)).toBe(true); // something unread in it may be words
+    expect(tellsToday([], false, { stale: true })).toBe(true); // a story changed since
+    expect(tellsToday([words], true, { stale: true })).toBe(false); // no key
+    const tools = session({ story: told({ big_picture: '' }) });
+    expect([tellsToday([tools], false, null), tellsToday([], false, null)]).toEqual([false, false]); // none kept, and no words to tell one from
+    expect([tellsToday([line], false, null), tellsToday([words], false, null), tellsToday([{ ...tools, pending: 9 }], false, null)]).toEqual([true, true, true]);
   });
 
   it('goes nowhere for a session whose day is no longer kept, and names one it does not know by its id', () => {

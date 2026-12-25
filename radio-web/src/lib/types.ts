@@ -173,7 +173,7 @@ export interface Telling {
   told_at: string;
   model?: string | null;
   cost_usd: number;
-  /** A story of the day changed since. */
+  /** A story changed since: a Refresh would tell the day. Of one that stands in for today too. */
   stale: boolean;
 }
 

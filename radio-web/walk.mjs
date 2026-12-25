@@ -1325,7 +1325,7 @@ async function main() {
           const o = JSON.parse(kept);
           Object.assign(o.telling, { standing: words(o.telling.standing, 60), waiting: fill(o.telling.waiting, 5), next: fill(o.telling.next, 4) }); // story.py's clean_day() keeps no more
           for (const x of [...o.telling.waiting, ...o.telling.next]) x.since = info.earlier;
-          o.sha = 'SAMPLE: another';
+          o.read = {}; // as if no telling had read these stories
           writeFileSync(info.telling.file, JSON.stringify(o));
           await today();
           const r = await evalPage(glance, FIRST_ROWS);
