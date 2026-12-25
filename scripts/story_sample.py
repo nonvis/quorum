@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """A SAMPLE home, vault, store and config for the page walk (make web-walk): one project, one pinned KST day of
 seven told sessions (one of them live, written to since its last check, under the longest headline) and one not
-told, and one earlier kept day. Built with story_test.py's fixture helpers through the story code itself, each
+told, and one earlier kept day; for Trend, the week around them (three more kept days, two gaps) and that week
+told once. Built with story_test.py's fixture helpers through the story code itself, each
 check answered by a scripted model: never the network, never a real key. Every word in it is made up.
 
   python3 scripts/story_sample.py <dir>     one JSON line: where things are, the pinned clock, the live session
 """
+import contextlib
 import json
 import os
 import sys
@@ -14,11 +16,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import model_api  # noqa: E402
 import story  # noqa: E402
 import story_test  # noqa: E402
+import trend  # noqa: E402
 
 NOW = datetime(2026, 10, 17, 13, 30, tzinfo=timezone.utc)      # Sat 17 Oct, 22:30 KST: the walk's clock
 DAY, EARLIER = "2026-10-17", "2026-10-16"
+WEEK = trend.window(NOW)                                       # Sun 11 to Sat 17 Oct
 PROJECT = "sampleapp"
 LONG_HEADLINE = "Migrating SAMPLE order ledgers onto monthly tables, staged"   # 8 words, 58 characters
 SID = "5a3b1e%02d-0000-4000-8000-000000000000"
@@ -313,19 +318,150 @@ def _day(fx):
     out.append(s)
     return out
 
+def _week(fx):
+    """Trend's week before the pinned day and the kept one: three more kept days (11, 13 and 15 Oct), 12 and 14 Oct gaps."""
+    out = []
+
+    def told(n, day, cwd, start, prompt, end, reply, headline, route, big, decisions, work, open_=()):
+        """A whole session told by one check: his prompt, what came out (each a call on the session), its last words."""
+        s = Session(fx, n, cwd, day)
+        s.you(start, prompt)
+        for name, hm, *args in work:
+            getattr(s, name)(hm, *args)
+        s.claude(end, reply)
+        s.check((end[0], end[1] + 5), headline, stops(*route), big, decisions, open_=open_)
+        out.append(s)
+
+    d1, _, d3, _, d5 = WEEK[:5]
+    told(21, d1, fx.repo, (10, 0), "sketch the SAMPLE checkout page on one screen before anyone builds it", (11, 40), "The sketch is committed.",
+         "SAMPLE checkout page sketched on one screen", ("Page read", "Sketch drawn", "Sketch agreed"),
+         "SAMPLE: the checkout page was sketched on one screen, picture first.",
+         [you("The checkout page is sketched before it is built", "sketch the SAMPLE checkout page on one screen"),
+          claude("Drew the sketch from last month's orders")],
+         [("commit", (11, 20), "SAMPLE checkout: the sketch", "1a2b301"),
+          ("note", (11, 30), "15 - SAMPLE Checkout Sketch.md", "SAMPLE: the checkout page on one screen, sketched", "SAMPLE: one lane per order.")],
+         ["SAMPLE: a phone-width pass on the checkout page"])
+    told(22, d1, fx.vault, (14, 0), "list what the SAMPLE export needs, nothing more", (14, 50), "The list is written.",
+         "Listing what the SAMPLE export needs first", ("Asks read", "List written"),
+         "SAMPLE: what the export needs was listed, with nothing planned yet.",
+         [you("Only a list for the export, no plan yet", "list what the SAMPLE export needs, nothing more"),
+          claude("Left the file format out: nobody has asked for one")],
+         [("note", (14, 40), "16 - SAMPLE Export Needs.md", "SAMPLE: what the export needs", "SAMPLE: four needs.")],
+         ["SAMPLE: the export's file format is not ruled"])
+    told(23, d3, fx.repo, (9, 0), "count the SAMPLE order ledgers and say how big a month is", (11, 15), "A month fits one table.",
+         "Counting the SAMPLE order ledgers month by month", ("Ledgers counted", "Month sized", "Note written"),
+         "SAMPLE: the order ledgers were counted. A month of them fits one table.",
+         [you("Count the ledgers before moving them", "count the SAMPLE order ledgers"),
+          claude("Counted by month, because a day is too small to matter"), claude("Kept the daily tables until the move is done")],
+         [("commit", (10, 10), "SAMPLE ledgers: the count", "2b3c401"), ("commit", (10, 50), "SAMPLE ledgers: the count by month", "2b3c402"),
+          ("note", (11, 5), "17 - SAMPLE Order Ledgers, Counted.md", "SAMPLE: how big a month of ledgers is", "SAMPLE: one table a month."),
+          ("push", (11, 10))],
+         ["SAMPLE: the ledgers move is not planned yet"])
+    told(24, d3, fx.repo, (13, 0), "start the SAMPLE checkout page from the sketch", (16, 30), "The page draws its first lanes.",
+         "SAMPLE checkout page started from its sketch", ("Sketch read", "Grid started", "First lanes"),
+         "SAMPLE: the checkout page was started from its sketch and draws its first lanes.",
+         [you("Build the checkout page from the sketch as it is", "start the SAMPLE checkout page from the sketch"),
+          claude("Built the grid before the lanes")],
+         [("commit", (14, 0), "SAMPLE checkout: the first grid", "2b3c403"), ("commit", (16, 0), "SAMPLE checkout: the first lanes", "2b3c404"),
+          ("server", (16, 10))],
+         ["SAMPLE: the dark theme's lane contrast on the checkout page"])
+    told(25, d5, fx.repo, (10, 0), "the SAMPLE night gate is red one night in three. find out which walk", (12, 20), "It is the settings walk.",
+         "Finding which SAMPLE walk turns the gate red", ("Logs read", "Walk named", "Case logged"),
+         "SAMPLE: the night gate is red one night in three because of one walk on the settings page.",
+         [you("Find the flaky walk before fixing anything", "find out which walk"), claude("Read ten nights of logs instead of rerunning")],
+         [("commit", (11, 50), "SAMPLE walk: say which row it waits on", "3c4d501"),
+          ("note", (12, 10), "18 - SAMPLE Night Gate, Ten Nights Read.md", "SAMPLE: which walk is flaky and when", "SAMPLE: three nights in ten."),
+          ("push", (12, 15))],
+         ["SAMPLE: the settings walk waits on a timer"])
+    told(26, d5, fx.vault, (15, 0), "write the SAMPLE ledgers move down in three stages, each one small enough to undo", (16, 40), "Three stages are written.",
+         "Planning the SAMPLE ledgers move in three stages", ("Count read", "Stages written", "Undo checked"),
+         "SAMPLE: the ledgers move is planned in three stages, each small enough to undo.",
+         [you("Three stages, each one small enough to undo", "three stages, each one small enough to undo"),
+          claude("The writer moves second, after its reader is proven")],
+         [("note", (16, 20), "19 - SAMPLE Ledgers Move, Three Stages (Design).md", "SAMPLE design: the ledgers move in three stages", "SAMPLE: reader, writer, clean-up."),
+          ("commit", (16, 30), "SampleApp 19: the SAMPLE ledgers move in three stages", "3c4d502")],
+         ["SAMPLE: stage three of the ledgers move has no date"])
+    return out
+
+
+# The week as one call would tell it: four threads (one of one day, one over the whole week), two built-on, three
+# finished, seven open (one from before the week, two from today).
+TREND = {
+    "overview": "SAMPLE: the week moved the order ledgers onto monthly tables and put the checkout page on one screen. It began with a sketch and a "
+                "count, and both became built work by the weekend. The night gate, red one night in three, was traced to one walk and is green "
+                "again. The export has its plan and waits for your word. Two of the ledger move's three stages are merged, and the third is next.",
+    "threads": [
+        {"title": "SAMPLE order ledgers onto monthly tables", "days": [WEEK[2], WEEK[4], DAY],
+         "text": "On Tuesday the SAMPLE ledgers were counted and a month turned out to fit one table. On Thursday you asked for a move in three "
+                 "stages, \"each one small enough to undo\", and the plan was written down. On Saturday the first two stages were built, read by two "
+                 "reviewers and merged, each after a full gate. Stage three, the clean-up, waits for tomorrow."},
+        {"title": "SAMPLE checkout page on one screen", "days": [WEEK[0], WEEK[2], DAY],
+         "text": "The SAMPLE page began on Sunday as a sketch you wanted before anyone built it. On Tuesday the grid and the first lanes went up from "
+                 "that sketch. On Saturday the page was finished: seven rows on a screen, picture first and text on a click. Its colours are as "
+                 "they were, and a phone-width pass is still to do."},
+        {"title": "SAMPLE night gate: the flaky walk found, fixed and logged", "days": [WEEK[4], DAY],
+         "text": "The SAMPLE gate was red one night in three. On Thursday ten nights of logs were read and one walk was named: it waited on a timer, "
+                 "not on the page. On Saturday the wait was fixed, the gate was rerun once and came back green, 24 of 24, and the case was logged."},
+        {"title": "SAMPLE settings page tidied", "days": [EARLIER],
+         "text": "On Friday evening the SAMPLE settings page went from two columns to one and its tests were updated. Nothing else hangs on it."}],
+    "built_on": [
+        {"text": "SAMPLE: you asked for a sketch of the checkout page before anyone built it. The page that was finished on Saturday follows that "
+                 "sketch, lane for lane.", "days": [WEEK[0], DAY]},
+        {"text": "SAMPLE: the count showed that a month of ledgers fits one table, so the plan in three stages was written around monthly tables.",
+         "days": [WEEK[2], WEEK[4]]}],
+    "finished": ["SAMPLE checkout page fits one screen with seven rows", "SAMPLE night gate green again, 24 of 24 walks",
+                 "SAMPLE release notes edited, tagged v0.42 and pushed"],
+    "still_open": [
+        {"text": "SAMPLE: the vendor contract is not signed", "since": "2026-10-03"},
+        {"text": "SAMPLE: a phone-width pass on the checkout page", "since": WEEK[0]},
+        {"text": "SAMPLE: the export's file format is not ruled, and the plan for option two names three that would do, each with its own cost", "since": WEEK[0]},
+        {"text": "SAMPLE: the dark theme's lane contrast on the checkout page", "since": WEEK[2]},
+        {"text": "SAMPLE: stage three of the ledgers move, the clean-up", "since": WEEK[4]},
+        {"text": "SAMPLE: the export's run prompt waits for his word before anything is started", "since": DAY},
+        {"text": "SAMPLE: the announcement of v0.42", "since": DAY}],
+    "heading": "SAMPLE: stage three of the ledgers move comes next, then the export by option two once you say go. The phone-width pass and the "
+               "announcement are small and can go in between.",
+}
+
+
+def _tell(fx):
+    """The week told once by the scripted model and kept in the store, as a press on Tell the week keeps it."""
+    pr = {k: dict(v, active=True) for k, v in fx.projects().items()}
+    v = trend.tell_trend(PROJECT, pr, fx.vault, store_root=fx.store_root, now=NOW, roots=fx.roots, home=str(fx.home),
+                         transport=story_test.Recording(TREND))
+    return {"file": str(trend.trend_path(PROJECT, fx.store_root).resolve()), "gaps": [d["day"] for d in v["days"] if not d["has_story"]],
+            **{k: len(v["trend"][k]) for k in ("threads", "built_on", "finished", "still_open")}}
+
+
+@contextlib.contextmanager
+def _off_the_ledger(fx):
+    """What Trend's part of the SAMPLE spends is put back: Story's page shows the month's spend, as the day made it."""
+    p = fx.config / model_api.SPEND_FILE
+    was = p.read_bytes() if p.exists() else None
+    yield
+    if was is None:
+        p.unlink()
+    else:
+        p.write_bytes(was)
+
 
 def build(root):
     """Build the SAMPLE under `root` (an empty directory). Returns (the fixture, what main prints); the caller
     restores the environment with fixture.restore()."""
     fx = SampleFixture(root)
+    with _off_the_ledger(fx):
+        for s in _week(fx):
+            s.close()
     for s in _earlier(fx) + _day(fx):
         s.close()
     live = SID % 7
     t = (NOW - timedelta(minutes=2)).timestamp()
     os.utime(fx.session(fx.repo, sid=live).path, (t, t))
+    with _off_the_ledger(fx):
+        told = _tell(fx)
     return fx, {"home": str(fx.home), "vault": str(fx.vault), "store": str(fx.store_root), "config": str(fx.config),
                 "now": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "project": PROJECT, "day": DAY, "earlier": EARLIER, "live": live,
-                "long_headline": LONG_HEADLINE, "rows": 8, "earlier_rows": 2}
+                "long_headline": LONG_HEADLINE, "rows": 8, "earlier_rows": 2, "trend": told}
 
 
 def main(argv):

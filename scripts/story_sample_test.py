@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import story  # noqa: E402
 import story_sample  # noqa: E402
+import trend  # noqa: E402
 
 
 class SampleCase(unittest.TestCase):
@@ -87,6 +88,46 @@ class SampleCase(unittest.TestCase):
         self.assertEqual(len(d["sessions"]), 2)
         self.assertTrue(all("SAMPLE" in s["story"]["headline"] for s in d["sessions"]))
 
+    def week(self):
+        return trend.trend_view(story_sample.PROJECT, self.projects, self.fx.vault, store_root=self.fx.store_root,
+                                now=story_sample.NOW, roots=self.fx.roots, home=str(self.fx.home))
+
+    def test_a_week_of_stories_with_two_gap_days(self):
+        days = self.week()["days"]
+        self.assertEqual((days[0]["day"], days[-1]["day"], len(days)), ("2026-10-11", story_sample.DAY, 7))
+        self.assertEqual([d["day"] for d in days if not d["has_story"]], self.info["trend"]["gaps"])
+        self.assertEqual(self.info["trend"]["gaps"], ["2026-10-12", "2026-10-14"])
+        for d in days:
+            if d["has_story"]:
+                self.assertGreater(min(d["sessions"], d["decisions_you"], d["decisions_claude"], d["outputs"]["commits"]), 0, d["day"])
+                self.assertTrue(all(x.startswith("SAMPLE") for x in d["big_pictures"] + d["open"]), d["day"])
+
+    def test_a_told_trend_the_walk_draws(self):
+        v = self.week()
+        t = v["trend"]
+        self.assertFalse(v["stale"])
+        self.assertEqual({k: len(t[k]) for k in ("threads", "built_on", "finished", "still_open")},
+                         {"threads": 4, "built_on": 2, "finished": 3, "still_open": 7})
+        kept = {d["day"] for d in v["days"] if d["has_story"]}
+        for x in t["threads"] + t["built_on"]:
+            self.assertTrue(x["days"] and set(x["days"]) <= kept, x)      # a gap day carries no work
+        self.assertIn(1, [len(x["days"]) for x in t["threads"]])          # a thread of one day, and one over the whole week
+        self.assertIn([story_sample.WEEK[0], story_sample.DAY], [[x["days"][0], x["days"][-1]] for x in t["threads"]])
+        since = [x["since"] for x in t["still_open"]]
+        self.assertEqual((since.count(None), since.count(story_sample.DAY)), (1, 2))      # one from before the week, two from today
+        said = [t["overview"], t["heading"]] + [x["title"] for x in t["threads"]] + [x["text"] for k in ("threads", "built_on", "still_open") for x in t[k]]
+        self.assertTrue(all("SAMPLE" in x for x in said + t["finished"]))
+        self.assertGreater(max(len(x["text"]) for x in t["still_open"]), 100)             # one longer than its line
+        self.assertEqual(Path(self.info["trend"]["file"]), trend.trend_path(story_sample.PROJECT, self.fx.store_root).resolve())
+
+    def test_the_week_is_not_on_the_day_s_ledger(self):
+        # Story's page says the month's spend: the day must read as it did before the week was added.
+        checks = [c for d in (story_sample.DAY, story_sample.EARLIER) for f in story.day_files(self.fx.store_root / "stories", d)
+                  for c in json.loads(f.read_text())["checks"]]
+        spent = json.loads((self.fx.config / "anthropic-spend.json").read_text())["months"]["2026-10"]
+        self.assertEqual(spent["calls"], len(checks))
+        self.assertAlmostEqual(spent["usd"], sum(c["cost_usd"] for c in checks), places=4)
+
     def test_every_check_was_answered_by_the_scripted_model_and_the_key_is_the_fixture_s(self):
         checks = [c for f in (self.fx.store_root / "stories").rglob("5a3b1e*.json") for c in json.loads(f.read_text())["checks"]]
         self.assertGreaterEqual(len(checks), 9)
@@ -99,7 +140,7 @@ class SampleCase(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             info = json.loads(p.stdout)
             self.assertEqual(set(info), {"home", "vault", "store", "config", "now", "project", "day", "earlier", "live",
-                                         "long_headline", "rows", "earlier_rows"})
+                                         "long_headline", "rows", "earlier_rows", "trend"})
             self.assertEqual((info["project"], info["rows"], info["earlier_rows"]), ("sampleapp", 8, 2))
             for k in ("home", "vault", "store", "config"):
                 self.assertTrue(Path(info[k]).is_dir(), k)
