@@ -17,45 +17,6 @@ import type {
   TrendView,
 } from './types';
 
-/**
- * What stops every model call now: the key on file refused since `at`, the month's cap until `until` (YYYY-MM-DD), or the
- * spend ledger at `path`, which cannot be read whole (`usd`: the least it still shows).
- */
-export type Stopped =
-  | { why: 'key'; at: string; until: null }
-  | { why: 'cap'; at: string; until: string }
-  | { why: 'ledger'; at: null; until: null; path: string; usd: number | null };
-
-// The fields a failing state adds to what the server answers; absent when nothing is wrong.
-declare module './types' {
-  interface Health {
-    stopped?: Stopped | null;
-  }
-  interface Agent {
-    stopped?: Stopped | null;
-  }
-  interface Spend {
-    /** The ledger cannot be read whole: `usd` is the least it still shows. */
-    broken?: boolean;
-  }
-  interface StorySession {
-    /** Its kept story is there and cannot be read: `story` is null. */
-    unreadable?: boolean;
-  }
-  interface Stories {
-    /** An earlier day's files that cannot be read, whosever they are. */
-    unreadable?: string[];
-  }
-  interface TermList {
-    /** Its file, when it is there and cannot be read: `terms` is empty. */
-    unreadable?: string;
-  }
-  interface TrendView {
-    /** The told week's file, and the window's story files, that cannot be read. */
-    unreadable?: { trend: string | null; stories: string[] };
-  }
-}
-
 export class ApiError extends Error {
   constructor(
     public status: number,

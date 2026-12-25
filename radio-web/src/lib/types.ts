@@ -30,7 +30,18 @@ export interface Health {
   vault: string;
   store: string;
   running: JobView[];
+  /** What stops every model call now; null or not there when nothing does. */
+  stopped?: Stopped | null;
 }
+
+/**
+ * What stops every model call now: the key on file refused since `at`, the month's cap until `until` (YYYY-MM-DD), or the
+ * spend ledger at `path`, which cannot be read whole (`usd`: the least it still shows).
+ */
+export type Stopped =
+  | { why: 'key'; at: string; until: null }
+  | { why: 'cap'; at: string; until: string }
+  | { why: 'ledger'; at: null; until: null; path: string; usd: number | null };
 
 /** A job on the server: a story refresh. */
 export interface JobView {
@@ -115,12 +126,16 @@ export interface StorySession {
   /** Bytes written since the last check: content not yet told. */
   pending: number;
   story: Story | null;
+  /** Its kept story is there and cannot be read: `story` is null. */
+  unreadable?: boolean;
 }
 
 export interface Spend {
   month: string;
   usd: number;
   cap_usd: number;
+  /** The ledger cannot be read whole: `usd` is the least it still shows. */
+  broken?: boolean;
 }
 
 export interface Stories {
@@ -130,6 +145,8 @@ export interface Stories {
   sessions: StorySession[];
   spend: Spend;
   agent: { present: boolean };
+  /** An earlier day's files that cannot be read, whosever they are. */
+  unreadable?: string[];
 }
 
 /** What Story's tiles draw (#149): the days the store keeps, and each active project's count of stories a day. */
@@ -179,6 +196,7 @@ export interface Agent {
   models: AgentModel[];
   spend: Spend & { calls: number };
   sent_line: string;
+  stopped?: Stopped | null;
 }
 
 export interface AgentCheck {
@@ -241,6 +259,8 @@ export interface Term extends Omit<TermLookup, 'project' | 'project_name' | 'sou
 export interface TermList {
   project: string;
   terms: Term[];
+  /** Its file, when it is there and cannot be read: `terms` is empty. */
+  unreadable?: string;
 }
 
 export interface TermExplained {

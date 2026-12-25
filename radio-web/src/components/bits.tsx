@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { cellOpacity, money, spendText, usd } from '@/lib/story';
 import { when } from '@/lib/format';
-import type { Stopped } from '@/lib/api';
-import type { Project, Spend, StoryOverview } from '@/lib/types';
+import type { Project, Spend, Stopped, StoryOverview } from '@/lib/types';
 
 export function OnAir({ live = false, className }: { live?: boolean; className?: string }) {
   return (
