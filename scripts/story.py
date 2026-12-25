@@ -64,12 +64,13 @@ import spend_readout  # noqa: E402
 
 KST = radio_common.KST
 LIVE_SECONDS = 600
-PROMPT_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 2000, 1500, 200, 200, 1500
+# His prompts go whole (the cap is for a pasted file), and so does a reply that ends a turn: it says what is done and what waits.
+PROMPT_CHARS, TURN_END_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 20_000, 8000, 1500, 200, 200, 1500
 QUESTION_CHARS = 300         # a question Claude asked him, beside his answer
-CHUNK_CHARS = 120_000        # ~30K tokens of transcript at ~4 characters a token; with the notes and the
-                             # story so far a call stays within ~40K
-NOTE_ADDED_CHARS = 6_000     # ~1,500 tokens of added lines per note
-NOTES_CHARS = 32_000         # ~8K tokens of added lines per check
+# Sizes in tokens are at 1.76 characters a token, measured over 48 real calls (paths, ids and Korean: not the ~4 of prose).
+CHUNK_CHARS = 120_000        # ~68K tokens of transcript; with the notes and the story so far a call stays within ~95K
+NOTE_ADDED_CHARS = 6_000     # ~3,400 tokens of added lines per note
+NOTES_CHARS = 32_000         # ~18K tokens of added lines per check
 MAX_TOKENS = 3000
 EFFORT = "low"
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -785,7 +786,8 @@ def read_span(path, offset, size, tools, vault, home):
                     continue
                 if b.get("type") == "text" and (b.get("text") or "").strip():
                     it["text"] = True
-                    it["lines"].append("[%s] CLAUDE: %s" % (_kst_hm(ts), _clip(b["text"], REPLY_CHARS)))
+                    ends = r["message"].get("stop_reason") == "end_turn"
+                    it["lines"].append("[%s] CLAUDE: %s" % (_kst_hm(ts), _clip(b["text"], TURN_END_CHARS if ends else REPLY_CHARS)))
                 elif b.get("type") == "tool_use":
                     it["lines"] += [x for x in (tool_line(b, vault, home),) if x]
                     it["writes"] += written_paths(b, cwd)

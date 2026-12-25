@@ -80,9 +80,10 @@ class Transcript:
         a.update(extra)
         return self.add({"type": "attachment", "timestamp": typed, "attachment": a})
 
-    def say(self, text, at):
+    def say(self, text, at, stop=None):
         return self.add({"type": "assistant", "timestamp": at,
-                         "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+                         "message": dict({"role": "assistant", "content": [{"type": "text", "text": text}]},
+                                         **({"stop_reason": stop} if stop else {}))})
 
     def think(self, at):
         return self.add({"type": "assistant", "timestamp": at,
@@ -1144,6 +1145,26 @@ class SubagentCase(Base):
 # ── one story per (session, day), the flat files moved, 14 days by the day (#140) ──
 
 NOW2 = datetime(2026, 10, 17, 16, 0, tzinfo=timezone.utc)      # 01:00 KST on 10-18: past midnight
+
+
+class ClipCase(Base):
+    items = MidTurnCase.items
+
+    def test_his_prompt_and_the_reply_that_ends_a_turn_are_told_whole(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE ask. " + "word " * 1500 + "SAMPLE-SECOND-ORDER", ts(1))
+        t.say("SAMPLE on the way. " + "word " * 500 + "SAMPLE-MIDWAY-END", ts(1, 1))
+        t.tool("Bash", {"command": "true"}, ts(1, 1))
+        t.say("SAMPLE done. " + "word " * 1000 + "SAMPLE-WAITS-ON-YOU", ts(1, 5), stop="end_turn")
+        t.prompt("SAMPLE huge. " + "word " * 9000, ts(1, 9))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertIn("SAMPLE-SECOND-ORDER", rec.prompts[0])
+        self.assertIn("SAMPLE-WAITS-ON-YOU", rec.prompts[0])              # what is done and what waits is at its end
+        self.assertNotIn("SAMPLE-MIDWAY-END", rec.prompts[0])             # a reply on the way is cut as before
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertAlmostEqual(len([x for x in lines if "SAMPLE on the way" in x][0]), len("[10:01] CLAUDE: ") + story.REPLY_CHARS, delta=2)
+        self.assertAlmostEqual(len([x for x in lines if "SAMPLE huge" in x][0]), len("[10:09] SANG: ") + story.PROMPT_CHARS, delta=2)
 
 
 def ts2(h, m=0, s=0):
