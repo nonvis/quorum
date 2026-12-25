@@ -69,9 +69,9 @@ def decision(text, by="you", quote=None):
     return {"text": text, "by": by, "quote": quote, "at": None, "check": 1}
 
 
-def output(kind, text, ref=None):
-    return {"kind": kind, "text": text, "ref": ref, "key": ref or "%s:%s" % (kind, text), "at": None, "created": True,
-            "auto": True, "check": 1}
+def output(kind, text, ref=None, repo=None):
+    return dict({"kind": kind, "text": text, "ref": ref, "key": ref or "%s:%s" % (kind, text), "at": None, "created": True,
+                 "auto": True, "check": 1}, **({"repo": repo} if repo else {}))
 
 
 class Fixture:
@@ -127,7 +127,7 @@ class Fixture:
                             decision("SAMPLE-CALL-ONE", by="claude")],
                  outputs=[output("note", "a plan", "01_Projects/SampleApp/20 - SAMPLE Plan.md"),
                           output("note", "Auto-generated index", "01_Projects/SampleApp/201 - Note Map.md"),
-                          output("commit", "SAMPLE commit", "abc1234"), output("push", "pushed sampleapp"),
+                          output("commit", "SAMPLE commit", "abc1234", "sampleapp"), output("push", "pushed sampleapp", None, "sampleapp"),
                           output("server", "started a sample server")],
                  open_=["SAMPLE-OPEN-A", "SAMPLE-OPEN-B"])
         self.put("2026-10-13", "5e551000-0000-0000-0000-000000000131")                  # checked, nothing told
@@ -210,7 +210,7 @@ class TellCase(Base):
         for want in ("=== 2026-10-11 (Sun): no story kept ===", "=== 2026-10-12 (Mon): 2 sessions ===",
                      "Days with no story kept (gaps: nothing is known about them): 2026-10-11, 2026-10-13, 2026-10-14, 2026-10-16.",
                      'SAMPLE-DECISION-ONE (your words: "SAMPLE-QUOTE put the gate first")', "SAMPLE-CALL-ONE",
-                     "What came out: 1 notes, 1 commits, 1 pushes, 1 servers", "Notes: 20 - SAMPLE Plan", "SAMPLE-OPEN-B"):
+                     "What came out for this project: 1 note, 1 commit, 1 push; elsewhere: 1 server", "Notes: 20 - SAMPLE Plan", "SAMPLE-OPEN-B"):
             self.assertIn(want, sent)
         for gone in ("SAMPLETOOL", "SAMPLE-BEFORE-THE-WINDOW", "Note Map"):
             self.assertNotIn(gone, sent)
@@ -367,7 +367,47 @@ class TellCase(Base):
         self.assertEqual(v["trend"]["threads"][0]["days"], ["2026-10-12", "2026-10-15", "2026-10-17"])
 
 
+class OneProjectCase(Base):
+    """A session of two projects is in both their weeks: each week names the other, tells what came out for it apart from the rest, and
+    the model is told to leave the other's work out."""
+
+    def test_the_week_names_a_session_s_other_projects_and_what_came_out_for_this_one_apart(self):
+        self.fx.put("2026-10-15", "5e551000-0000-0000-0000-000000000151", projects=("sampleapp", "sampletool"), started="2026-10-15T01:00:00Z",
+                    big_picture="SAMPLE-BP-SHARED.", decisions=[decision("SAMPLE-RULING", quote="SAMPLE-HIS"), decision("SAMPLE-CALL", by="claude")],
+                    outputs=[output("note", "x", "01_Projects/SampleApp/21 - SAMPLE Here.md"), output("note", "x", "01_Projects/SampleTool/31 - SAMPLE There.md"),
+                             output("commit", "SAMPLE a", "abc1234", "sampleapp"), output("commit", "SAMPLE b", "abc1235", "vault"),
+                             output("push", "pushed sampletool", None, "sampletool")], open_=["SAMPLE-OPEN-SHARED"])
+        self.fx.put("2026-10-15", "5e551000-0000-0000-0000-000000000152", started="2026-10-15T02:00:00Z", big_picture="SAMPLE-BP-ALONE.", open_=["SAMPLE-OPEN-ALONE"])
+        self.fx.put("2026-10-16", "5e551000-0000-0000-0000-000000000151", big_picture="SAMPLE-BP-NEXT-DAY.", open_=["SAMPLE-OPEN-SHARED"])   # on this one alone
+        rec = Recorder()
+        self.fx.tell(rec)
+        sent = rec.requests[0]["messages"][0]["content"]
+        self.assertTrue(sent.startswith("Project: SampleApp\n"))
+        self.assertIn("\nThis project: SampleApp, its vault folders 01_Projects/SampleApp, its repos sampleapp.", sent)
+        self.assertRegex(sent, r"(?m)^  - \[10:00–10:00 KST\] \(also worked on: SampleTool\) SAMPLE-BP-SHARED\.$")
+        self.assertRegex(sent, r"(?m)^  - \[11:00–11:00 KST\] SAMPLE-BP-ALONE\.$")
+        self.assertIn("  - (also worked on: SampleTool) SAMPLE-BP-NEXT-DAY.\n", sent)   # what it left open before may be the other's
+        self.assertIn("What came out for this project: 1 note, 1 commit; elsewhere: 1 note, 1 commit, 1 push\n  Notes: 21 - SAMPLE Here\n", sent)
+        self.assertNotIn("31 - SAMPLE There", sent)                      # another project's note is counted, not named
+        for shared in ('SAMPLE-RULING (your words: "SAMPLE-HIS") (shared)', "SAMPLE-CALL (shared)", "SAMPLE-OPEN-SHARED (shared)"):
+            self.assertIn("  - %s\n" % shared, sent)                     # its lines say which session kind they are from
+        self.assertIn("  - SAMPLE-OPEN-ALONE\n", sent)
+        self.assertEqual(self.fx.days()[4]["outputs"], {"notes": 2, "commits": 2, "pushes": 1, "servers": 0})       # the page's counts are as they were
+        self.fx.tell(must_not_send)
+        other = Recorder()
+        self.fx.tell(other, pid="sampletool")
+        self.assertIn("What came out for this project: 1 note, 1 push; elsewhere: 1 note, 2 commits\n  Notes: 31 - SAMPLE There\n", other.requests[0]["messages"][0]["content"])
+
+    def test_the_rule_is_the_day_s(self):
+        for rule in ("Tell only this project's part", "leave out every line that is about another one, even when its session also worked here",
+                     "When you cannot tell whose a line is, leave it out of threads, built_on, finished and still_open", "misleads more than a missing one"):
+            self.assertIn(rule, trend.SYSTEM)
+
+
 class CondenseCase(unittest.TestCase):
+    def setUp(self):
+        self.WHO = story.project_of("sampleapp", PROJECTS["projects"])
+
     def week(self, sessions):
         return {d: sessions for d in DAYS}
 
@@ -376,26 +416,26 @@ class CondenseCase(unittest.TestCase):
         s = {"id": "s", "started": None, "last": None, "big_picture": "SAMPLE-BP.", "open": ["SAMPLE-OPEN"],
              "decisions": [decision("SAMPLE-YOURS", quote="SAMPLE-HIS-WORDS"), decision("SAMPLE-CALL", by="claude")],
              "outputs": notes}
-        text = trend.condense("SampleApp", self.week([s, dict(s, id="t")]), DAYS)
+        text = trend.condense(self.WHO, self.week([s, dict(s, id="t")]), DAYS)
         self.assertLessEqual(len(text), trend.INPUT_CHARS)
         self.assertIn("(+392 more)", text)                    # 8 titles a day kept of 400 (both sessions wrote the same)
-        self.assertIn("What came out: 400 notes", text)
+        self.assertIn("What came out for this project: 400 notes", text)
         self.assertIn('SAMPLE-YOURS (your words: "SAMPLE-HIS-WORDS")', text)
         self.assertIn("  - SAMPLE-CALL", text)
         calls = [decision("SAMPLE-CALL-%04d %s" % (i, "y" * 250), by="claude") for i in range(300)]
         big = dict(s, decisions=s["decisions"] + calls)
-        text = trend.condense("SampleApp", self.week([big, dict(big, id="t")]), DAYS)
+        text = trend.condense(self.WHO, self.week([big, dict(big, id="t")]), DAYS)
         self.assertLessEqual(len(text), trend.INPUT_CHARS)
         self.assertNotIn("Notes:", text)
         self.assertIn('SAMPLE-YOURS (your words: "SAMPLE-HIS-WORDS")', text)   # his decisions stay
         self.assertTrue("Claude's own calls: 602" in text or "(+597 more)" in text)
-        self.assertEqual(text, trend.condense("SampleApp", self.week([big, dict(big, id="t")]), DAYS))  # deterministic
+        self.assertEqual(text, trend.condense(self.WHO, self.week([big, dict(big, id="t")]), DAYS))  # deterministic
 
     def test_a_week_still_too_long_is_cut_by_day(self):
         yours = [decision("SAMPLE-MINE-%04d %s" % (i, "z" * 280), quote="q") for i in range(200)]
         s = {"id": "s", "started": None, "last": None, "big_picture": "SAMPLE-BP.", "open": [], "decisions": yours,
              "outputs": []}
-        text = trend.condense("SampleApp", self.week([s]), DAYS)
+        text = trend.condense(self.WHO, self.week([s]), DAYS)
         self.assertLessEqual(len(text), trend.INPUT_CHARS)
         self.assertEqual(text.count("(cut)"), 7)
         for d in DAYS:
