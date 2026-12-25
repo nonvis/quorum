@@ -482,7 +482,8 @@ TELLING = {
     "next": [
         {"text": "SAMPLE: stage three of the ledgers move, kept for tomorrow", "refs": ["S8.open.1", "S8.route.6"]},
         {"text": "SAMPLE: the announcement of v0.42, now that the tag is pushed", "refs": ["S7.open.1"]},
-        {"text": "SAMPLE: the checkout page's dark theme and its phone-width pass", "refs": ["S5.open.1", "S5.open.2"]}]}
+        {"text": "SAMPLE: the checkout page's dark theme and its phone-width pass", "refs": ["S5.open.1", "S5.open.2"]},
+        {"text": "SAMPLE: next week's first item, named in the review", "refs": ["Y.next.1"]}]}      # of a session with no part in today: kept from the day before
 TELLING_BEFORE = {
     "standing": "SAMPLE: the settings page is one column and closed. The search index is being rebuilt in four parts and runs on past midnight. "
                 "The week's review is written.",
@@ -493,8 +494,8 @@ TELLING_BEFORE = {
 def _tell_day(fx, day, hm, telling):
     """A day told once by the scripted model at `hm`, from its stories as they are then: what a project's Refresh does after its checks."""
     pr, now = {k: dict(v, active=True) for k, v in fx.projects().items()}, at(day, *hm)
-    v = story.project_story(PROJECT, pr, fx.vault, store_root=fx.store_root, now=now, roots=fx.roots, home=str(fx.home))
-    r = story.tell_day(PROJECT, v["name"], story.stories_dir(fx.store_root), day, v["sessions"], now, story_test.Recording(day=telling))
+    v = story.project_story(PROJECT, pr, fx.vault, store_root=fx.store_root, now=now, roots=fx.roots, home=str(fx.home), detail=True)
+    r = story.tell_day(PROJECT, pr, story.stories_dir(fx.store_root), day, v["sessions"], now, story_test.Recording(day=telling))
     if v["day"] != day or not r["told"]:
         raise RuntimeError("the SAMPLE telling of %s did not land: %r" % (day, r))
     return str(story.day_path(story.stories_dir(fx.store_root).resolve(), PROJECT, day))

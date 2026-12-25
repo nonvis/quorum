@@ -53,11 +53,13 @@ SENT_LINE = ("Story sends these to Anthropic, on this key: your prompts, Claude'
              "with each note's title and summary. With them go the story so far; for a session that began before today, "
              "one line saying when it began and where its last kept story stood: its headline, its big picture, what it "
              "was doing and what it left open; and the names of notes that are gone from the vault. After a project's "
-             "Refresh its day goes once more, from its stories: for each of today's sessions its headline, whether it is "
-             "live, its big picture, what it is doing, its route, its decisions, its open items and how much came out "
-             "(for one with nothing told today, where it stood), and yesterday's telling of the project. A term's Simple / More detail sends the passage "
+             "Refresh its day goes once more, from its stories: for each of today's sessions its headline, its big picture, "
+             "what it is doing, its route, its decisions and its open items (for one with nothing told today, where it "
+             "stood), and the last telling of the project kept before today. A term's Simple / More detail sends the passage "
              "that defines it and the lines of up to three notes that use it. Trend's Tell the week sends the week's kept "
-             "stories: their big pictures, decisions, note titles and open items. Source code and whole files are not sent.")
+             "stories: their big pictures, decisions, note titles and open items. With the day and with the week go "
+             "the project's name, vault folders and repos, the names of the other projects a session worked on, and how "
+             "much came out for this project and how much elsewhere. Source code and whole files are not sent.")
 
 
 class HttpError(Exception):

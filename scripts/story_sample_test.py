@@ -92,7 +92,7 @@ class SampleCase(unittest.TestCase):
         now, before = self.day["telling"], story.day_story(story_sample.PROJECT, self.projects, self.fx.vault, story_sample.EARLIER,
                                                            store_root=self.fx.store_root, now=story_sample.NOW)["telling"]
         self.assertEqual([(t["day"], t["stale"], len(t["waiting"]), len(t["next"])) for t in (now, before)],
-                         [(story_sample.DAY, False, 4, 3), (story_sample.EARLIER, False, 1, 1)])
+                         [(story_sample.DAY, False, 4, 4), (story_sample.EARLIER, False, 1, 1)])
         ids = {s["id"] for s in self.day["sessions"]}
         for t, scripted in ((now, story_sample.TELLING), (before, story_sample.TELLING_BEFORE)):
             for key in ("waiting", "next"):
@@ -100,7 +100,11 @@ class SampleCase(unittest.TestCase):
             self.assertEqual(t["standing"], scripted["standing"])                                      # nor cut: within its words
             self.assertTrue(all("SAMPLE" in x for x in [t["standing"]] + [x["text"] for x in t["waiting"] + t["next"]] + [s["title"] for s in t["sessions"]]))
         on = {i for x in now["waiting"] + now["next"] for i in x["sessions"]}
-        self.assertTrue(on <= ids and self.info["carried"]["id"] in on)                                # one rests on the session that has only its line
+        self.assertIn(self.info["carried"]["id"], on)                                                  # one rests on the session that has only its line
+        review = story_sample.SID % 12
+        self.assertEqual(on - ids, {review})                                                           # and one on a session with no part in today
+        self.assertEqual(now["next"][-1], dict(before["next"][0], since=story_sample.EARLIER))         # kept from the day before, as it was
+        self.assertEqual([x.get("since") for x in now["waiting"] + now["next"][:-1]], [None] * 7)
         self.assertGreater(len(now["standing"].split()), 40)
         for k, day in (("file", story_sample.DAY), ("earlier", story_sample.EARLIER)):
             self.assertEqual(Path(self.info["telling"][k]), story.day_path(self.fx.store_root.resolve() / "stories", story_sample.PROJECT, day))
