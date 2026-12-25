@@ -116,7 +116,9 @@ class SampleCase(unittest.TestCase):
         since = [x["since"] for x in t["still_open"]]
         self.assertEqual((since.count(None), since.count(story_sample.DAY)), (1, 2))      # one from before the week, two from today
         said = [t["overview"], t["heading"]] + [x["title"] for x in t["threads"]] + [x["text"] for k in ("threads", "built_on", "still_open") for x in t[k]]
-        self.assertTrue(all("SAMPLE" in x for x in said + t["finished"]))
+        self.assertTrue(all("SAMPLE" in x for x in said + [x["text"] for x in t["finished"]]))
+        self.assertEqual([(x["day"], x["thread"]) for x in t["finished"]], [(story_sample.DAY, 1), (story_sample.EARLIER, 3), (story_sample.DAY, None)])
+        self.assertEqual([x["thread"] for x in t["still_open"]], [None, 1, None, 1, 0, None, None])
         self.assertGreater(max(len(x["text"]) for x in t["still_open"]), 100)             # one longer than its line
         self.assertEqual(Path(self.info["trend"]["file"]), trend.trend_path(story_sample.PROJECT, self.fx.store_root).resolve())
 

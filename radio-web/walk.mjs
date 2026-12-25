@@ -24,7 +24,9 @@
 //   (n) with no trend told: the week from the stories alone, one press to tell it, nothing asked of a model
 //   (o) the narrow window: no sideways scroll, every title whole, every lane and its age inside the week's columns
 //   (p) a day's column opens Story on that day, and Story's tab is today again
-// (j) to (p) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+//   (q) a finished item is a tick on its thread's lane on its day and an open item is under its thread; the same week
+//       kept without those fields, as it was before them, has every item in its own list, on one screen
+// (j) to (q) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -51,7 +53,7 @@ const TREND_WORDS = 250;
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -222,7 +224,15 @@ function lib() {
         days: [...e.querySelectorAll('[data-mark]')].map((m) => { const x = m.getBoundingClientRect(); const c = (x.left + x.right) / 2; return (cols.find((d) => c > d.box.left && c < d.box.right) || {}).day || 'no day'; }),
       };
     });
-    return { cols, lines };
+    // A tick: the day it stands on and the line it is drawn in, by where it is on the screen.
+    const ticks = [...document.querySelectorAll('[data-tick]')].map((e) => {
+      const b = e.getBoundingClientRect();
+      const x = (b.left + b.right) / 2;
+      const y = (b.top + b.bottom) / 2;
+      const on = [...document.querySelectorAll('[data-row]')].find((r) => y > r.getBoundingClientRect().top && y < r.getBoundingClientRect().bottom);
+      return { i: Number(e.dataset.tick), day: (cols.find((d) => x > d.box.left && x < d.box.right) || {}).day || 'no day', line: on ? on.dataset.row : 'no line', shown: shown(e) };
+    });
+    return { cols, lines, ticks };
   };
   return { rows, leaves, shown, px, media, byHead, buttons, words, week };
 }
@@ -390,7 +400,8 @@ async function main() {
       await settle();
     };
     const told = JSON.parse(readFileSync(info.trend.file, 'utf8'));
-    const lines = info.trend.threads + info.trend.built_on + info.trend.still_open + info.trend.finished;
+    const onLane = told.trend.finished.map((x, i) => ({ ...x, i })).filter((x) => x.day && x.thread !== null);
+    const lines = info.trend.threads + info.trend.built_on + info.trend.still_open + info.trend.finished - onLane.length;
     const trend = async (what) => {
       await load(base + '/#/trend', (L) => L.week().cols.length === 7 && (L.week().lines.length > 0 || L.buttons(/^Tell the week$/).length > 0), what || 'the week');
       await settle((L) => L.week().lines.length + ':' + document.body.innerText.length + ':' + document.documentElement.scrollHeight);
@@ -804,6 +815,43 @@ async function main() {
           ok: r.label && r.kept && r.rows === info.earlier_rows, media: r.media,
           text: 'the column of ' + label + ' opens Story on ' + (r.label ? 'that day' : 'ANOTHER DAY') + ', ' + r.rows + ' rows of ' + info.earlier_rows + "; Story's tab is today again, " + info.rows + ' rows',
         };
+      });
+
+      await check('q', theme, async () => {
+        const kept = readFileSync(info.trend.file);
+        try {
+          await trend();
+          const a = await evalPage((L) => ({ ...L.week(), media: L.media() }));
+          const wrong = [];
+          for (const x of onLane) {
+            const k = a.ticks.find((y) => y.i === x.i);
+            if (!k || k.day !== x.day || k.line !== 'thread-' + x.thread || !k.shown)
+              wrong.push('finished ' + (x.i + 1) + ' is ' + (k ? 'on ' + k.day + ' of ' + k.line + (k.shown ? '' : ', NOT shown') : 'not a tick') + ', not on ' + x.day + ' of thread-' + x.thread);
+          }
+          if (a.ticks.length !== onLane.length) wrong.push(a.ticks.length + ' ticks');
+          // An open item's thread is the last thread line above it; one of no thread stands under the built-on lines.
+          const over = (id) => a.lines.slice(0, a.lines.findIndex((l) => l.id === id)).map((l) => l.id).filter((l) => /^(thread|built)-/.test(l)).pop();
+          told.trend.still_open.forEach((x, i) => {
+            const want = x.thread === null ? 'built-' + (info.trend.built_on - 1) : 'thread-' + x.thread;
+            if (over('open-' + i) !== want) wrong.push('open ' + (i + 1) + ' is under ' + over('open-' + i) + ', not ' + want);
+          });
+          const old = JSON.parse(kept);
+          old.trend.finished = old.trend.finished.map((x) => x.text);
+          for (const x of old.trend.still_open) delete x.thread;
+          writeFileSync(info.trend.file, JSON.stringify(old));
+          await trend('the week as it was kept before');
+          const b = await evalPage((L) => ({ ...L.week(), doc: document.documentElement.scrollHeight, h: innerHeight }));
+          await shot(theme + '-week-before');
+          const order = b.lines.map((l) => l.id.replace(/-\d+$/, '')).filter((x, i, l) => x !== l[i - 1]).join(' ');
+          const listed = b.lines.length === lines + onLane.length && b.ticks.length === 0 && order === 'thread built open finished';
+          return {
+            ok: onLane.length > 0 && wrong.length === 0 && listed && b.doc <= b.h, media: a.media,
+            text: (wrong.length ? 'WRONG: ' + wrong.join('; ') : onLane.length + ' finished are ticks on their thread and day, ' + told.trend.still_open.filter((x) => x.thread !== null).length + ' open are under their thread and the rest on their own') +
+              '; kept without the fields: ' + b.lines.length + ' lines, ' + b.ticks.length + ' ticks, ' + (listed ? 'every item in its own list' : 'NOT every item in its own list (' + order + ')') + ', the document is ' + b.doc + ' px',
+          };
+        } finally {
+          writeFileSync(info.trend.file, kept);
+        }
       });
 
       await check('h', theme, async () => {

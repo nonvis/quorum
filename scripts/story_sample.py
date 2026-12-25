@@ -385,7 +385,7 @@ def _week(fx):
 
 
 # The week as one call would tell it: four threads (one of one day, one over the whole week), two built-on, three
-# finished, seven open (one from before the week, two from today).
+# finished, seven open (one from before the week, two from today); two of the finished and three of the open on a thread.
 TREND = {
     "overview": "SAMPLE: the week moved the order ledgers onto monthly tables and put the checkout page on one screen. It began with a sketch and a "
                 "count, and both became built work by the weekend. The night gate, red one night in three, was traced to one walk and is green "
@@ -409,14 +409,16 @@ TREND = {
                  "sketch, lane for lane.", "days": [WEEK[0], DAY]},
         {"text": "SAMPLE: the count showed that a month of ledgers fits one table, so the plan in three stages was written around monthly tables.",
          "days": [WEEK[2], WEEK[4]]}],
-    "finished": ["SAMPLE checkout page fits one screen with seven rows", "SAMPLE night gate green again, 24 of 24 walks",
-                 "SAMPLE release notes edited, tagged v0.42 and pushed"],
+    "finished": [
+        {"text": "SAMPLE checkout page fits one screen with seven rows", "day": DAY, "thread": 1},
+        {"text": "SAMPLE settings page in one column, its tests updated", "day": EARLIER, "thread": 3},
+        {"text": "SAMPLE release notes edited, tagged v0.42 and pushed", "day": DAY}],      # of no thread
     "still_open": [
         {"text": "SAMPLE: the vendor contract is not signed", "since": "2026-10-03"},
-        {"text": "SAMPLE: a phone-width pass on the checkout page", "since": WEEK[0]},
+        {"text": "SAMPLE: a phone-width pass on the checkout page", "since": WEEK[0], "thread": 1},
         {"text": "SAMPLE: the export's file format is not ruled, and the plan for option two names three that would do, each with its own cost", "since": WEEK[0]},
-        {"text": "SAMPLE: the dark theme's lane contrast on the checkout page", "since": WEEK[2]},
-        {"text": "SAMPLE: stage three of the ledgers move, the clean-up", "since": WEEK[4]},
+        {"text": "SAMPLE: the dark theme's lane contrast on the checkout page", "since": WEEK[2], "thread": 1},
+        {"text": "SAMPLE: stage three of the ledgers move, the clean-up", "since": WEEK[4], "thread": 0},
         {"text": "SAMPLE: the export's run prompt waits for his word before anything is started", "since": DAY},
         {"text": "SAMPLE: the announcement of v0.42", "since": DAY}],
     "heading": "SAMPLE: stage three of the ledgers move comes next, then the export by option two once you say go. The phone-width pass and the "
