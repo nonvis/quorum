@@ -65,6 +65,7 @@ import spend_readout  # noqa: E402
 KST = radio_common.KST
 LIVE_SECONDS = 600
 PROMPT_CHARS, REPLY_CHARS, TOOL_CHARS, RESULT_CHARS, AGENT_CHARS = 2000, 1500, 200, 200, 1500
+QUESTION_CHARS = 300         # a question Claude asked him, beside his answer
 CHUNK_CHARS = 120_000        # ~30K tokens of transcript at ~4 characters a token; with the notes and the
                              # story so far a call stays within ~40K
 NOTE_ADDED_CHARS = 6_000     # ~1,500 tokens of added lines per note
@@ -488,6 +489,19 @@ def queued_prompt(r):
     return prompt_text({"type": "user", "isMeta": r.get("isMeta"), "message": {"content": a.get("prompt")}})
 
 
+def option_answers(r):
+    """[(Claude's question, Sang's answer)] when a record is what he answered to AskUserQuestion: that tool's result, with the
+    questions and the answers by question beside it (an option's label, or words of his own); [] for any other record
+    and for a question he left or declined."""
+    u = r.get("toolUseResult")
+    if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("answers"), dict) \
+            or not isinstance(u.get("questions"), list):
+        return []
+    asked = [q.get("question") for q in u["questions"] if isinstance(q, dict)]
+    got = [(q, u["answers"].get(q)) for q in asked if isinstance(q, str)]
+    return [(q, a.strip()) for q, a in got if isinstance(a, str) and a.strip()]
+
+
 def peer_report(r):
     """A subagent's hand-back, delivered as a message from another session (this setup's Agent result)."""
     if r.get("type") != "user" or (r.get("origin") or {}).get("kind") != "peer":
@@ -678,6 +692,13 @@ def read_span(path, offset, size, tools, vault, home):
             if rep:
                 it["text"] = True
                 it["lines"].append("[%s] AGENT REPORT: %s" % (_kst_hm(ts), _clip(rep, AGENT_CHARS)))
+                continue
+            answers = option_answers(r)
+            if answers:                            # told as his words, not as the tool's output
+                it["prompt"] = "\n".join(a for _q, a in answers)
+                it["text"] = True
+                it["lines"] += ['[%s] SANG (answering Claude\'s question "%s"): %s' % (_kst_hm(ts), _clip(q, QUESTION_CHARS),
+                                                                                     _clip(a, PROMPT_CHARS)) for q, a in answers]
                 continue
             c = (r.get("message") or {}).get("content")
             if r.get("isMeta") or not isinstance(c, list):

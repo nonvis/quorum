@@ -98,6 +98,22 @@ class Transcript:
         return self.add({"type": "user", "timestamp": at, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": is_error}]}})
 
+    def ask(self, questions, at):
+        """Claude asks him with the question tool: [(question, [option labels])]."""
+        return self.tool("AskUserQuestion", {"questions": self.asked(questions)}, at)
+
+    @staticmethod
+    def asked(questions):
+        return [{"question": q, "header": "SAMPLE", "multiSelect": False,
+                 "options": [{"label": x, "description": "SAMPLE-WHY " + x} for x in labels]} for q, labels in questions]
+
+    def answer(self, tid, questions, answers, at):
+        """His answer: the tool's result, with the answers by question beside it."""
+        said = " ".join('"%s"="%s"' % (q, a) for q, a in answers.items())
+        return self.add({"type": "user", "timestamp": at, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "Your questions have been answered: %s." % said}]},
+            "toolUseResult": {"questions": self.asked(questions), "answers": answers, "annotations": {}}})
+
     def noise(self, at):
         self.add({"type": "attachment", "timestamp": at, "attachment": {"type": "x", "content": "ATTACHMENT-NOISE"}})
         self.add({"type": "api-request", "timestamp": at, "params": {"x": "API-NOISE"}})
@@ -441,6 +457,77 @@ class MidTurnCase(Base):
         t.absorb(self.MID, ts(1, 4), ts(1, 7))
         [s] = self.fx.sessions("sampleapp")
         self.assertEqual((s["prompt"], s["started"], s["last"]), ("SAMPLE-FIRST: build the gate", ts(1), ts(1, 4)))
+
+
+class AnswerCase(Base):
+    """What he picks when Claude asks him with AskUserQuestion comes back as that tool's result, never as a `user` prompt."""
+    Q = [("SAMPLE-ASK: open the gate now, or after the walk?", ["SAMPLE-PICK After the walk", "SAMPLE-PICK Now"])]
+
+    items, prompts = MidTurnCase.items, MidTurnCase.prompts
+
+    def asked(self, answers, questions=None):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        tid = t.ask(questions or self.Q, ts(1, 2))
+        t.answer(tid, questions or self.Q, answers, ts(1, 5))
+        return t
+
+    def test_his_answer_is_his_prompt_with_the_question_it_answers(self):
+        t = self.asked({self.Q[0][0]: "SAMPLE-PICK After the walk"})
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate"), (ts(1, 5), "SAMPLE-PICK After the walk")])
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertEqual(lines[2:], ['[10:05] SANG (answering Claude\'s question "SAMPLE-ASK: open the gate now, or after the walk?"): '
+                                     'SAMPLE-PICK After the walk'])        # told once: not as the tool's output too
+
+    def test_his_answer_can_be_quoted_and_claude_s_question_cannot(self):
+        self.asked({self.Q[0][0]: "SAMPLE-PICK After the walk"})
+        rec = Recording({"big_picture": "bp", "new_decisions": [
+            {"text": "The gate opens after the walk", "by": "you", "quote": "After the walk"},
+            {"text": "The gate opens now", "by": "you", "quote": "open the gate now"}]})
+        self.fx.refresh("sampleapp", rec)
+        got = [(d["quote"], d["at"]) for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]]
+        self.assertEqual(got[0], ("After the walk", ts(1, 5)))
+        self.assertIsNone(got[1][0])
+
+    def test_each_question_of_one_ask_has_its_line_and_words_of_his_own_count(self):
+        qs = self.Q + [("SAMPLE-ASK-TWO: " + "q" * 900, ["a", "b"]), ("SAMPLE-ASK-THREE?", ["a", "b"])]
+        t = self.asked({qs[0][0]: "SAMPLE-PICK Now", qs[1][0]: "SAMPLE-OWN neither, wait for me " + "x" * 3000, qs[2][0]: " "}, qs)
+        [_first, (at, said)] = self.prompts(t)
+        self.assertEqual((at, said[:47]), (ts(1, 5), "SAMPLE-PICK Now\nSAMPLE-OWN neither, wait for me"))
+        lines = [x for it in self.items(t) for x in it["lines"] if " SANG (answering " in x]
+        self.assertEqual(len(lines), 2)                                   # the third was left without an answer
+        self.assertIn("SAMPLE-OWN neither", lines[1])
+        self.assertLessEqual(len(lines[1]), story.QUESTION_CHARS + story.PROMPT_CHARS + 60)
+
+    def test_a_part_that_holds_only_an_answer_is_told(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        tid = t.ask(self.Q, ts(1, 2))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        t.answer(tid, self.Q, {self.Q[0][0]: "SAMPLE-PICK Now"}, ts(1, 5))
+        rec = Recording({"big_picture": "bp two"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(len(rec.prompts), 1)
+        self.assertIn("SAMPLE-ASK: open the gate now, or after the walk?\"): SAMPLE-PICK Now", rec.prompts[0])
+        self.fx.refresh("sampleapp", never)
+
+    def test_a_question_he_did_not_answer_and_another_tool_s_result_are_not_his(self):
+        t = self.asked({})
+        tid = t.ask(self.Q, ts(1, 6))
+        t.add({"type": "user", "timestamp": ts(1, 7), "toolUseResult": "SAMPLE-DECLINED", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "SAMPLE-DECLINED", "is_error": True}]}})
+        for r in ({"answers": {"SAMPLE-ODD": "SAMPLE-ODD"}}, {"questions": None, "answers": {"x": "SAMPLE-ODD"}},
+                  {"questions": 3, "answers": {"x": "SAMPLE-ODD"}},
+                  {"questions": ["x", {"question": ["x"]}], "answers": {"x": "SAMPLE-ODD"}},
+                  {"questions": [{"question": "x"}], "answers": "SAMPLE-ODD"}, {"questions": [{"question": "x"}], "answers": {"x": ["SAMPLE-ODD"]}},
+                  ["SAMPLE-ODD"]):
+            tid = t.tool("Read", {"file_path": "/x"}, ts(1, 8))
+            t.add({"type": "user", "timestamp": ts(1, 9), "toolUseResult": r, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": "SAMPLE-OUTPUT"}]}})
+        self.assertEqual(self.prompts(t), [(ts(1), "SAMPLE-FIRST: build the gate")])
+        lines = [x for it in self.items(t) for x in it["lines"]]
+        self.assertEqual([x for x in lines if " SANG (" in x], [])
+        self.assertEqual((lines.count("RESULT: SAMPLE-DECLINED"), lines.count("RESULT: SAMPLE-OUTPUT")), (1, 7))
 
 
 class CheckCase(Base):
