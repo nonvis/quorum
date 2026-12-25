@@ -114,6 +114,24 @@ class Transcript:
             {"type": "tool_result", "tool_use_id": tid, "content": "Your questions have been answered: %s." % said}]},
             "toolUseResult": {"questions": self.asked(questions), "answers": answers, "annotations": {}}})
 
+    def repl(self, code, at, description=None, n=1):
+        """A script Claude runs in the REPL, dispatched at once: its own result says no more than that. Returns its id."""
+        outer = self.tool("REPL", dict({"code": code}, **({"description": description} if description else {})), at)
+        self.result(outer, "(dispatched #%d)" % n, at)
+        return outer
+
+    def inner(self, outer, name, inp, out, at, is_error=False, host=True, **result):
+        """One call the script made: a pair of virtual records. The result's own content is empty unless the call failed; what
+        it printed is in the same record's hostContent and in toolUseResult."""
+        tid = "repl_00000000-0000-4000-8000-%012d" % (self.n + 1)
+        self.add({"type": "assistant", "timestamp": at, "isVirtual": True, "ranByToolUseId": outer, "message": {
+            "role": "assistant", "model": "<synthetic>", "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+        block = {"type": "tool_result", "tool_use_id": tid, "content": out if is_error else "", "is_error": is_error}
+        self.add(dict({"type": "user", "timestamp": at, "isVirtual": True, "turnCompanion": True, "message": {"role": "user", "content": [block]}},
+                      toolUseResult=result or {"stdout": out, "stderr": ""},
+                      **({"hostContent": [{"type": "tool_result", "tool_use_id": tid, "content": out}]} if host else {})))
+        return tid
+
     def noise(self, at):
         self.add({"type": "attachment", "timestamp": at, "attachment": {"type": "x", "content": "ATTACHMENT-NOISE"}})
         self.add({"type": "api-request", "timestamp": at, "params": {"x": "API-NOISE"}})
@@ -528,6 +546,72 @@ class AnswerCase(Base):
         lines = [x for it in self.items(t) for x in it["lines"]]
         self.assertEqual([x for x in lines if " SANG (" in x], [])
         self.assertEqual((lines.count("RESULT: SAMPLE-DECLINED"), lines.count("RESULT: SAMPLE-OUTPUT")), (1, 7))
+
+
+class ReplCase(Base):
+    """A session that works through the REPL: one script, a pair of virtual records for each call it made."""
+    items = MidTurnCase.items
+
+    def outputs(self, t, kind):
+        return [o for it in self.items(t) for o in it["outputs"] if o["kind"] == kind]
+
+    def scripted(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-FIRST: build the gate", ts(1))
+        return t, t.repl("await $`SAMPLE-SCRIPT`", ts(1, 1), "Commit the SAMPLE change")
+
+    def bash(self, t, outer, cmd, out, at=ts(1, 2), **kw):
+        return t.inner(outer, "Bash", {"command": cmd}, out, at, **kw)
+
+    def test_each_commit_of_a_command_has_its_own_sha(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -m 'SAMPLE: one' && git commit -m 'SAMPLE: two'",
+                  "[main 0a1b2c3] SAMPLE: one\n 1 file changed\n[main 0a1b2c4] SAMPLE: two\n 1 file changed")
+        self.assertEqual([(c["text"], c["sha"], c["key"]) for c in self.outputs(t, "commit")],
+                         [("SAMPLE: one", "0a1b2c3", "commit:0a1b2c3"), ("SAMPLE: two", "0a1b2c4", "commit:0a1b2c4")])
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
+        out = self.fx.view("sampleapp")["sessions"][0]["story"]["outputs"]
+        self.assertEqual([x["text"] for x in out if x["kind"] == "commit"], ["SAMPLE: one", "SAMPLE: two"])
+
+    def test_a_quiet_commit_does_not_take_the_next_one_s_sha_and_two_quiet_ones_stay_two(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -q -m 'SAMPLE: quiet' && git commit -m 'SAMPLE: loud'", "[main 0a1b2c4] SAMPLE: loud")
+        self.bash(t, o, "git commit -q -m 'SAMPLE: three' && git commit -q -m 'SAMPLE: four'", "(Bash completed with no output)")
+        got = self.outputs(t, "commit")
+        self.assertEqual([(c["text"], c["sha"]) for c in got],
+                         [("SAMPLE: quiet", None), ("SAMPLE: loud", "0a1b2c4"), ("SAMPLE: three", None), ("SAMPLE: four", None)])
+        self.assertEqual(len({c["key"] for c in got}), 4)
+
+    def test_what_a_result_says_went_wrong_is_seen(self):
+        t, o = self.scripted()
+        self.bash(t, o, "git commit -m 'SAMPLE: again'", "On branch main\nnothing to commit, working tree clean")
+        self.bash(t, o, "git push origin main", "error: failed to push some refs to 'SAMPLE'")
+        self.assertEqual(self.outputs(t, "commit") + self.outputs(t, "push"), [])
+        self.bash(t, o, "git push origin main", "", stdout="", stderr="   1a2b3c4..2b3c4d5  main -> main", host=False)   # no hostContent
+        self.bash(t, o, "python3 -m http.server", "Serving on http://127.0.0.1:4839/ ...")
+        self.assertEqual([p["ref"] for p in self.outputs(t, "push")], ["origin/main"])
+        self.assertEqual([p["ref"] for p in self.outputs(t, "server")], ["http://127.0.0.1:4839"])
+
+    def test_a_subagent_s_commit_and_one_that_lands_after_midnight_have_theirs(self):
+        t, o = self.scripted()
+        sub = Transcript(t.path.with_suffix("") / "subagents" / "agent-1.jsonl", self.fx.repo)
+        self.bash(sub, "toolu_x", "git commit -m 'SAMPLE: sub'", "[main 0a1b2c5] SAMPLE: sub")
+        r = story.read_sub_span(sub.path, 0, sub.path.stat().st_size, {}, "2026-10-16T15:00:00")
+        self.assertEqual([x["sha"] for x in r["outputs"]], ["0a1b2c5"])
+        tid = self.bash(t, o, "git commit -m 'SAMPLE: late'", "[main 0a1b2c6] SAMPLE: late", at=ts(14, 59, 59))
+        end = t.path.read_bytes().rstrip(b"\n").rfind(b"\n") + 1                # the call in the day, its result past the end
+        tools = {}
+        story.read_span(t.path, 0, end, tools, "", "")
+        got, done = story.late_results(t.path, end, t.path.stat().st_size, tools, "2026-10-17T16:00:00")
+        self.assertEqual(([x["sha"] for x in got], done), (["0a1b2c6"], [tid]))
+
+    def test_a_result_with_nothing_beside_it_reads_as_it_did(self):
+        r = {"type": "user", "toolUseResult": "SAMPLE-ERROR", "hostContent": "SAMPLE"}
+        b = {"type": "tool_result", "tool_use_id": "x", "content": ""}
+        self.assertEqual(story.result_text(r, b), "")
+        self.assertEqual(story.result_text(dict(r, hostContent=[{"tool_use_id": "other", "content": "SAMPLE"}]), b), "")
+        self.assertEqual(story.result_text(r, dict(b, content="SAMPLE-OWN")), "SAMPLE-OWN")
+        self.assertEqual(story.result_text(r, dict(b, content="(Bash completed with no output)")), "")
 
 
 class CheckCase(Base):

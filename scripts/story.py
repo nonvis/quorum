@@ -521,6 +521,23 @@ def _result_text(b):
     return ""
 
 
+NO_OUTPUT = "(Bash completed with no output)"
+
+
+def result_text(r, b):
+    """A tool result's whole text, as code reads it. A call made by a REPL script has nothing in its block unless it failed:
+    what it printed is the same call's block in the record's hostContent, else toolUseResult's stdout and stderr. A
+    silent command's notice is no text."""
+    t = _result_text(b)
+    if not t.strip():
+        host = r.get("hostContent")
+        t = next((x for x in (_result_text(h) for h in (host if isinstance(host, list) else [])
+                              if isinstance(h, dict) and h.get("tool_use_id") == b.get("tool_use_id")) if x.strip()), "")
+    if not t.strip() and isinstance(r.get("toolUseResult"), dict):
+        t = "\n".join(x for x in (r["toolUseResult"].get(k) for k in ("stdout", "stderr")) if isinstance(x, str) and x)
+    return "" if t.strip() == NO_OUTPUT else t
+
+
 SHELL_SEP = (";", "&&", "||", "|", "&")
 
 
@@ -706,7 +723,7 @@ def read_span(path, offset, size, tools, vault, home):
             for b in c:
                 if not (isinstance(b, dict) and b.get("type") == "tool_result"):
                     continue
-                text = _result_text(b)
+                text, full = _result_text(b), result_text(r, b)
                 info = tools.pop(b.get("tool_use_id"), None)
                 if info:
                     it["tpop"].append(b.get("tool_use_id"))
@@ -716,7 +733,7 @@ def read_span(path, offset, size, tools, vault, home):
                     continue
                 it["lines"].append("RESULT: %s" % _clip(text, RESULT_CHARS))
                 if info:
-                    it["outputs"] += _outputs_from_result(info, text, bool(b.get("is_error")), ts)
+                    it["outputs"] += _outputs_from_result(info, full, bool(b.get("is_error")), ts)
         elif t == "attachment":
             p = queued_prompt(r)
             if p:
@@ -798,7 +815,7 @@ def read_sub_span(path, offset, size, tools, midnight, until=None):
                 if isinstance(b, dict) and b.get("type") == "tool_result":
                     info = tools.pop(b.get("tool_use_id"), None)
                     if info:
-                        outputs += _outputs_from_result(info, _result_text(b), bool(b.get("is_error")), ts)
+                        outputs += _outputs_from_result(info, result_text(r, b), bool(b.get("is_error")), ts)
     return {"end": offset + cut, "writes": writes, "outputs": outputs}
 
 
@@ -819,17 +836,34 @@ def _address(cmd, text):
     return None
 
 
+def _sha_lines(text, subjects):
+    """The "[branch sha] subject" line each of a command's commits printed, in order (None for one that printed none):
+    the line with its subject, else the next line left when there is one for every commit or it has no subject."""
+    left = list(SHA_LINE.finditer(text))
+    enough = len(left) >= len(subjects)
+    out = [None] * len(subjects)
+    for k, s in enumerate(subjects):
+        out[k] = next((m for m in left if s and _clip(m.group(2), 200).startswith(s[:24])), None)
+        if out[k]:
+            left.remove(out[k])
+    for k, s in enumerate(subjects):
+        if not out[k] and left and (enough or not s):
+            out[k] = left.pop(0)
+    return out
+
+
 def _outputs_from_result(info, text, is_error, ts):
     """Outputs a tool's result confirms. `key` is the story's own id for an item (what the model names it by);
     `ref` is what the web shows: a commit's sha (None when unknown), a push's remote/branch, a server's address."""
-    out = []
+    out, n = [], 0
+    lines = _sha_lines(text, [a.get("subject") or "" for a in info.get("acts") or [] if a["git"] == "commit"])
     for a in info.get("acts") or []:
         repo = _repo_name(a.get("dir"))
         if a["git"] == "commit":
-            sha, subj = None, a.get("subject") or ""
-            for m in SHA_LINE.finditer(text):
+            sha, subj, m = None, a.get("subject") or "", lines[n]
+            n += 1                                  # this is the command's n-th commit
+            if m:
                 sha, subj = m.group(1), subj or _clip(m.group(2), 200)
-                break
             if not sha and subj:
                 for line in text.splitlines():
                     m = re.match(r"^\s*([0-9a-f]{7,40})\s+(.+)$", line)
@@ -838,7 +872,7 @@ def _outputs_from_result(info, text, is_error, ts):
                         break
             if not subj or (not sha and (is_error or "nothing to commit" in text)):
                 continue
-            out.append({"kind": "commit", "text": subj, "ref": sha, "key": "commit:%s" % (sha or info["id"][-12:]),
+            out.append({"kind": "commit", "text": subj, "ref": sha, "key": "commit:%s" % (sha or info["id"][-12:] + (":%d" % n if n > 1 else "")),
                         "at": ts, "repo": repo, "sha": sha})
         elif a["git"] == "push" and not is_error and not re.search(r"\brejected\b|^fatal:|^error:", text, re.M):
             # One item per repo: its time is the last push (a push after every commit is one fact, not twenty).
@@ -1376,7 +1410,7 @@ def late_results(path, offset, size, tools, until):
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in want:
                     tid = b["tool_use_id"]
-                    out += _outputs_from_result(want.pop(tid), _result_text(b), bool(b.get("is_error")), ts)
+                    out += _outputs_from_result(want.pop(tid), result_text(r, b), bool(b.get("is_error")), ts)
                     done.append(tid)
             if not want:
                 break
