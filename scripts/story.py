@@ -1761,6 +1761,26 @@ def previous_day(sdir, sid, day):
     return None
 
 
+def has_words(st):
+    """A kept story says what the session is about: a headline or a big picture. A day of tools alone has neither."""
+    s = st.get("story") if isinstance(st, dict) else None
+    return isinstance(s, dict) and bool(s.get("headline") or s.get("big_picture"))
+
+
+def carried(sdir, sid, day):
+    """Where a session stood on the latest kept day before `day` whose story has words: {day, headline, big_picture, now,
+    open}, or None. Read from that day's file; nothing is written for it ($0)."""
+    d = date.fromisoformat(day)
+    for k in range(1, radio_store.STORY_KEEP_DAYS):
+        on = (d - timedelta(days=k)).isoformat()
+        st = load_state(state_path(sdir, sid, on))
+        if has_words(st):
+            s = st["story"]
+            return {"day": on, "headline": s.get("headline") or None, "big_picture": s.get("big_picture") or "", "now": s.get("now") or None,
+                    "open": [x for x in s.get("open") or [] if isinstance(x, str) and x.strip()]}
+    return None
+
+
 def close_day(sp, path, vault, now, transport=None, log=None, catalog=None, roots=None, home=None):
     """Finish a kept day of a session (#140): ONE check over exactly [its offset, the first record at or after its
     end), its subagents' records of that day the same, into that day's file, by the same incremental rules
@@ -2024,7 +2044,8 @@ def overview(projects, vault, store_root=None, now=None, roots=None, home=None):
 def project_story(pid, projects, vault, store_root=None, now=None, roots=None, home=None, detail=False, day=None):
     """The project's story today, as the web reads it ($0): {project, name, day, sessions: [...]}. With an
     earlier `day`, that day from the store alone (day_story). A session whose kept story cannot be read has no story
-    and says `unreadable`."""
+    and says `unreadable`. One with no words today that has them on an earlier kept day also has `carried`: where it
+    stood at the end of that day (carried)."""
     now = now or datetime.now(timezone.utc)
     if day is not None and day != day_of(now):
         return day_story(pid, projects, vault, day, store_root, now, detail)
@@ -2036,8 +2057,14 @@ def project_story(pid, projects, vault, store_root=None, now=None, roots=None, h
     for s in sess:
         p = state_path(sdir, s["id"], day)
         st = load_state(p)
-        view = session_view(s, st if st and st.get("day") == day else None, detail, vault=_real(vault))
-        views.append(dict(view, unreadable=True) if unreadable(p) else view)
+        st = st if st and st.get("day") == day else None
+        view = session_view(s, st, detail, vault=_real(vault))
+        if unreadable(p):
+            view["unreadable"] = True
+        stood = None if has_words(st) else carried(sdir, s["id"], day)
+        if stood:
+            view["carried"] = stood
+        views.append(view)
     return {"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views}
 
 
@@ -2134,7 +2161,15 @@ def print_story(v):
         print("● %s  %s" % (s["short"], "  ".join(bits)))
         if s["first_prompt"]:
             print('  first prompt: "%s"' % _clip(s["first_prompt"], 160))
-        st = s["story"]
+        st, was = s["story"], s.get("carried")
+        if was:
+            print("  %s  (as it stood on %s: nothing told today yet)" % (was["headline"] or "(no headline)", was["day"]))
+            if was["big_picture"]:
+                print("  Big picture then: %s" % was["big_picture"])
+            if was["open"]:
+                print("  Open then:")
+                for x in was["open"]:
+                    print("    - %s" % x)
         if not st:
             print("  (no story yet: quorum story %s --refresh)" % v["project"])
             continue
@@ -2142,7 +2177,8 @@ def print_story(v):
             print("  %s" % st["headline"])
         if st.get("route"):
             print("  Route: %s" % " › ".join("%s (%s)" % (x["label"], x["state"]) for x in st["route"]))
-        print("  Big picture: %s" % (st["big_picture"] or "(none yet)"))
+        if st["big_picture"] or not was:
+            print("  Big picture: %s" % (st["big_picture"] or "(none yet)"))
         if st["now"]:
             print("  Right now: %s" % st["now"])
         if st["decisions"]:

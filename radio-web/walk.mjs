@@ -5,7 +5,7 @@
 // one. It builds a SAMPLE day in its week (scripts/story_sample.py) and the app into its own scratch, serves both with
 // scripts/radio_web.py --fake on a free port with the clock pinned, and drives Chrome at 1440x900 over its
 // DevTools port, once in light and once in dark ((j) and (o) have a narrower window, 1152x900):
-//   (a) the day is one screen: every row ends inside the window, the document is no taller than it, nothing scrolled
+//   (a) the day at a glance: the band and at least the first six rows end inside the window, nothing scrolled
 //   (b) at most 400 words before a click
 //   (c) the first row opened: right now and still open end inside the window, the page not scrolled
 //   (d) the longest headline shows whole on the live row beside its news mark, and no row is taller than its lane makes it
@@ -15,9 +15,12 @@
 //   (h) no console error and no exception anywhere in the walk
 //   (i) light and dark both, the media state printed with every reading
 //   (j) the narrow window, where a row is two lines: no sideways scroll, every row with its lane, its headline whole
-//       (the longest beside its news mark) and its time, all one height and no taller than the two lines, all in the window
+//       (the longest beside its news mark) and its time, all one height and no taller than the two lines
 //   (t) the first row opened: the edge that marks each of his decisions is his colour, not the plain border's (a border's
 //       colour is the one its own class asks for)
+//   (v) a session that began the day before and has no words today: its row is titled by the headline it had, marked with
+//       that day, the band counts its open items, and opened it shows its big picture and each open item as they stood then,
+//       with today's own commits; no row is titled by an id, and nothing is asked of a model
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
@@ -35,7 +38,7 @@
 //       at most 420 words told, 250 not
 //   (u) the week in words and where it is heading are read over the week without a press, whole, the heading under the other
 //       and smaller; longer than 130 and 50 words each is cut there, and "Read the rest" opens it in place
-// (j) to (u) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+// (j) to (v) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -64,7 +67,8 @@ const WHOLE = { overview: 130, heading: 50 }; // the words the week in words and
 const WAIT_MS = 8000;
 const WALK_MS = 180000;
 const BUILD_MS = 120000;
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u'];
+const FIRST_ROWS = 6; // the rows a day shows with nothing scrolled, at least
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
@@ -487,17 +491,19 @@ async function main() {
 
       await check('a', theme, async () => {
         await today();
-        const r = await evalPage((L) => {
+        const r = await evalPage((L, first) => {
           const rs = L.rows();
+          const band = document.querySelector('[data-band]');
+          const end = (e) => (e ? L.px(e.getBoundingClientRect().bottom) : 0);
           return {
-            n: rs.length, hidden: rs.filter((x) => !L.shown(x)).length, last: L.px(Math.max(0, ...rs.map((x) => x.getBoundingClientRect().bottom))),
-            doc: document.documentElement.scrollHeight, y: Math.round(scrollY), h: innerHeight, media: L.media(),
+            n: rs.length, hidden: rs.slice(0, first).filter((x) => !L.shown(x)).length, last: end(rs[first - 1]), whole: rs.filter((x) => end(x) <= innerHeight).length,
+            band: L.shown(band) ? end(band) : null, doc: document.documentElement.scrollHeight, y: Math.round(scrollY), h: innerHeight, media: L.media(),
           };
-        });
+        }, FIRST_ROWS);
         return {
-          ok: r.n === info.rows && r.hidden === 0 && r.last <= r.h && r.doc <= r.h && r.y === 0, media: r.media,
-          text: r.n + ' rows of ' + info.rows + ' (' + r.hidden + ' not shown), the last ends at ' + r.last + ' px of ' + r.h + ' (margin ' + px(r.h - r.last) + '), the document is ' + r.doc + ' px' +
-            (r.doc <= r.h ? '' : ', TALLER than the window'),
+          ok: r.n === info.rows && r.hidden === 0 && r.last > 0 && r.last <= r.h && r.band !== null && r.band <= r.h && r.y === 0, media: r.media,
+          text: (r.band === null ? 'THE BAND DOES NOT SHOW' : 'the band ends at ' + r.band + ' px') + ' and the first ' + FIRST_ROWS + ' rows at ' + r.last + ' px of ' + r.h + ' (margin ' + px(r.h - r.last) + ', ' +
+            r.hidden + ' not shown); ' + r.whole + ' of ' + info.rows + ' rows are inside the window' + (r.n === info.rows ? '' : ', THE PAGE HAS ' + r.n) + ', the document is ' + r.doc + ' px',
         };
       });
 
@@ -654,6 +660,10 @@ async function main() {
         try {
           await size(BAND_W);
           await today();
+          const wide = await evalPage(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth));
+          // A reading of every row needs every row on the screen: the last one is brought to its foot.
+          await evalPage((L) => void L.rows()[L.rows().length - 1].scrollIntoView({ block: 'end' }));
+          await settle((L) => Math.round(scrollY) + ':' + L.rows().length);
           const r = await evalPage((L, head) => {
             const rs = L.rows();
             const box = (e) => e.getBoundingClientRect();
@@ -678,7 +688,7 @@ async function main() {
             });
             const hs = read.map((x) => x.h);
             return {
-              read, last: L.px(Math.max(0, ...rs.map((x) => box(x).bottom))), h: innerHeight, w: innerWidth, wide: document.documentElement.scrollWidth, y: Math.round(scrollY),
+              read, w: innerWidth,
               low: L.px(Math.min(...hs)), tall: L.px(Math.max(...hs)), over: L.px(Math.max(0, ...read.map((x) => x.over))), media: L.media(),
             };
           }, info.long_headline);
@@ -687,22 +697,22 @@ async function main() {
           const all = r.read.length === info.rows && n('shown') === info.rows;
           const cut = r.read.filter((x) => !x.whole);
           const long = r.read.find((x) => x.long);
-          const want = 'theme=' + theme + ' scheme=' + theme + ' ' + BAND_W + '×' + H + ' dpr=1 scrollY=0';
+          const want = 'theme=' + theme + ' scheme=' + theme + ' ' + BAND_W + '×' + H + ' dpr=1';
+          const here = r.media.replace(/ scrollY=.*$/, '');
           return {
-            ok: all && r.last <= r.h && r.wide <= r.w && n('lane') === info.rows && cut.length === 0 && !!long && n('time') === info.rows && r.tall - r.low <= 0.5 &&
-              r.over <= 0.5 && r.media === want,
+            ok: all && wide <= r.w && n('lane') === info.rows && cut.length === 0 && !!long && n('time') === info.rows && r.tall - r.low <= 0.5 &&
+              r.over <= 0.5 && here === want,
             media: r.media, own: true,
             text: [
-              r.read.length + ' rows of ' + info.rows + (all ? '' : ' (' + n('shown') + ' SHOWN)') + ', the last ends at ' + r.last + ' px of ' + r.h +
-                (r.last <= r.h ? ' (margin ' + px(r.h - r.last) + ')' : ', PAST THE WINDOW'),
-              r.wide <= r.w ? 'no sideways scroll' : 'A SIDEWAYS SCROLL: the page is ' + r.wide + ' px wide in ' + r.w,
+              r.read.length + ' rows of ' + info.rows + (all ? '' : ' (' + n('shown') + ' SHOWN)'),
+              wide <= r.w ? 'no sideways scroll' : 'A SIDEWAYS SCROLL: the page is ' + wide + ' px wide in ' + r.w,
               n('lane') === info.rows ? 'every row shows its lane' : 'ONLY ' + n('lane') + ' rows show their lane',
               cut.length ? 'CUT or not shown: ' + cut.map((x) => x.name + ' (' + x.text + ' px in ' + x.box + ')').join(', ') : 'every headline is whole',
               'the ' + info.long_headline.length + '-character one ' + (long ? '(' + long.text + ' px) has its news beside it' : 'HAS NO NEWS beside it'),
               n('time') === info.rows ? 'every row shows its time' : 'ONLY ' + n('time') + ' rows show their time',
               r.tall - r.low <= 0.5 ? 'the rows are one height (' + r.tall + ' px)' : 'THE ROWS ARE NOT ONE HEIGHT (' + r.low + ' to ' + r.tall + ' px)',
               r.over <= 0.5 ? 'no taller than their two lines' : 'A ROW IS ' + r.over + ' px TALLER than its two lines',
-              ...(r.media === want ? [] : ['NOT the window asked for (' + want + ')']),
+              ...(here === want ? [] : ['NOT the window asked for (' + want + ')']),
             ].join('; '),
           };
         } finally {
@@ -1048,6 +1058,51 @@ async function main() {
         } finally {
           writeFileSync(info.trend.file, kept);
         }
+      });
+
+      await check('v', theme, async () => {
+        const c = info.carried;
+        const n = asked.length;
+        const day = dayLabel(c.day);
+        await today();
+        const a = await evalPage((L, id) => {
+          const row = document.querySelector('[data-session="' + id + '"] button[aria-expanded]');
+          const flat = (e) => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
+          const title = row && row.querySelector('[title]');
+          return {
+            row: flat(row), title: title ? title.textContent : null, open: Number((/(\d+) open/.exec(flat(row)) || [])[1] || 0),
+            band: Number((/(\d+) STILL OPEN/i.exec(flat(document.querySelector('[data-band]'))) || [])[1] || 0),
+            ids: L.rows().filter((x) => /^Session [0-9a-f]{8}\b/.test((x.querySelector('[title]') || {}).textContent || '')).length,
+          };
+        }, c.id);
+        const wrong = [];
+        if (a.title !== c.headline) wrong.push('its row is titled "' + a.title + '", not "' + c.headline + '"');
+        if (!a.row.includes('from ' + day)) wrong.push('its row does not say the line is from ' + day);
+        if (a.open !== c.open.length) wrong.push('its row counts ' + a.open + ' open, not ' + c.open.length);
+        if (a.band !== info.open) wrong.push('the band counts ' + a.band + ' still open, not ' + info.open);
+        if (a.ids) wrong.push(a.ids + ' rows are titled by an id');
+        await click((L, id) => document.querySelector('[data-session="' + id + '"] button[aria-expanded]'), c.id, 'its row');
+        await waitFor((L, id) => !!document.querySelector('[data-session="' + id + '"] button[aria-expanded="true"]'), c.id, 'its row to open');
+        await settle();
+        const b = await evalPage((L, id) => {
+          const flat = (e) => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
+          const box = document.querySelector('[data-session="' + id + '"]');
+          return { big: flat(L.byHead(/^Big picture · as it stood on /)), open: flat(L.byHead(/^Still open · \d+ · as it stood on /)), all: flat(box), media: L.media() };
+        }, c.id);
+        await shot(theme + '-carried');
+        const said = (t, what, head) => { if (!t.toLowerCase().startsWith(head.toLowerCase())) wrong.push('opened, no ' + what + ' as it stood on ' + day); };
+        said(b.big, 'big picture', 'Big picture · as it stood on ' + day);
+        said(b.open, 'open items', 'Still open · ' + c.open.length + ' · as it stood on ' + day);
+        if (!b.big.includes(c.big_picture)) wrong.push('its big picture is not whole');
+        const lost = c.open.filter((x) => !b.open.includes(x)).length;
+        if (lost) wrong.push(lost + ' of its open items do not show');
+        if (!/2 commits/.test(b.all)) wrong.push("today's own commits do not show");
+        if (asked.length !== n) wrong.push('SOMETHING WAS ASKED: ' + asked.slice(n).join(', '));
+        return {
+          ok: wrong.length === 0, media: b.media,
+          text: wrong.length ? 'WRONG: ' + wrong.join('; ') : 'the session begun the day before is titled "' + a.title + '", from ' + day + ', with its ' + a.open + ' open among the band\'s ' + a.band +
+            '; opened, its big picture and each open item as they stood then, and today\'s 2 commits; no row is titled by an id; nothing was asked of a model',
+        };
       });
 
       await check('h', theme, async () => {

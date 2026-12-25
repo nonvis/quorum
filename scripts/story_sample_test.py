@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/story_sample.py — the SAMPLE day the page walk renders (make web-walk): what the walk's
-checks lean on is there (eight rows on the pinned day, seven told and one not, one live with news and the
-longest headline, every kind of output, an earlier kept day), and every word of it is made up.
+checks lean on is there (nine rows on the pinned day: seven told, one begun the day before with no words today and one
+not told; one live with news and the longest headline, every kind of output, an earlier kept day), and every word of it is
+made up.
 Run: python3 scripts/story_sample_test.py
 """
 import json
@@ -27,7 +28,7 @@ class SampleCase(unittest.TestCase):
         cls.projects = pr
         cls.day = story.project_story(story_sample.PROJECT, pr, cls.fx.vault, store_root=cls.fx.store_root,
                                       now=story_sample.NOW, roots=cls.fx.roots, home=str(cls.fx.home))
-        cls.told = [s for s in cls.day["sessions"] if s["story"]]
+        cls.told = [s for s in cls.day["sessions"] if s["story"] and s["story"]["big_picture"]]
 
     @classmethod
     def tearDownClass(cls):
@@ -39,14 +40,25 @@ class SampleCase(unittest.TestCase):
         self.assertEqual(self.day["day"], story_sample.DAY)
         self.assertEqual(self.info["now"], "2026-10-17T13:30:00Z")           # 22:30 KST, whatever the host's zone
 
-    def test_eight_rows_seven_told_one_not_one_live_with_news(self):
-        self.assertEqual((len(self.day["sessions"]), len(self.told)), (8, 7))
+    def test_nine_rows_seven_told_one_carried_one_not_one_live_with_news(self):
+        self.assertEqual((len(self.day["sessions"]), len(self.told)), (9, 7))
         live = [s for s in self.day["sessions"] if s["live"]]
         self.assertEqual(len(live), 1)
         self.assertTrue(live[0]["story"] and live[0]["pending"] > 0)          # told, and written to since: news
         self.assertEqual(live[0]["id"], self.info["live"])
         [untold] = [s for s in self.day["sessions"] if not s["story"]]
         self.assertIn("SAMPLE", untold["first_prompt"])
+        self.assertNotIn("carried", untold)                                  # it began today: there is no line to carry
+
+    def test_one_session_began_the_day_before_and_has_no_words_today(self):
+        [s] = [s for s in self.day["sessions"] if s.get("carried")]
+        want = self.info["carried"]
+        self.assertEqual((s["id"], s["carried"]["headline"], s["carried"]["day"]), (want["id"], want["headline"], story_sample.EARLIER))
+        self.assertEqual((s["carried"]["big_picture"], s["carried"]["open"]), (want["big_picture"], want["open"]))
+        self.assertEqual((len(s["carried"]["open"]), s["first_prompt"]), (3, None))         # nothing of his today: its row had only its id
+        self.assertEqual((s["story"]["big_picture"], s["story"]["decisions"], [o["kind"] for o in s["story"]["outputs"]]), ("", [], ["commit"] * 2))
+        self.assertEqual(s["last_check_usd"], 0.0)
+        self.assertEqual(self.info["open"], sum(len(x["story"]["open"]) for x in self.told) + 3)
 
     def test_each_told_session_has_a_headline_and_a_route_at_their_limits(self):
         for s in self.told:
@@ -81,11 +93,11 @@ class SampleCase(unittest.TestCase):
                            roots=self.fx.roots, home=str(self.fx.home))
         [p] = v["projects"]
         cells = dict(zip(v["days"], p["cells"]))
-        self.assertEqual((cells[story_sample.DAY], cells[story_sample.EARLIER]), (7, 2))
-        self.assertEqual(p["today"], {"sessions": 8, "live": 1})
+        self.assertEqual((cells[story_sample.DAY], cells[story_sample.EARLIER]), (8, 3))
+        self.assertEqual(p["today"], {"sessions": 9, "live": 1})
         d = story.day_story(story_sample.PROJECT, self.projects, self.fx.vault, story_sample.EARLIER,
                             store_root=self.fx.store_root, now=story_sample.NOW)
-        self.assertEqual(len(d["sessions"]), 2)
+        self.assertEqual(len(d["sessions"]), 3)
         self.assertTrue(all("SAMPLE" in s["story"]["headline"] for s in d["sessions"]))
 
     def week(self):
@@ -129,13 +141,13 @@ class SampleCase(unittest.TestCase):
         checks = [c for d in (story_sample.DAY, story_sample.EARLIER) for f in story.day_files(self.fx.store_root / "stories", d)
                   for c in json.loads(f.read_text())["checks"]]
         spent = json.loads((self.fx.config / "anthropic-spend.json").read_text())["months"]["2026-10"]
-        self.assertEqual(spent["calls"], len(checks))
+        self.assertEqual(spent["calls"], len([c for c in checks if c["tokens"]]))
         self.assertAlmostEqual(spent["usd"], sum(c["cost_usd"] for c in checks), places=4)
 
     def test_every_check_was_answered_by_the_scripted_model_and_the_key_is_the_fixture_s(self):
         checks = [c for f in (self.fx.store_root / "stories").rglob("5a3b1e*.json") for c in json.loads(f.read_text())["checks"]]
         self.assertGreaterEqual(len(checks), 9)
-        self.assertTrue(all(c["tokens"] for c in checks))
+        self.assertEqual(len([c for c in checks if not c["tokens"]]), 1)      # the day of tools alone was checked with no call
         self.assertTrue((self.fx.config / "anthropic.key").read_text().strip().endswith("abcd"))
 
     def test_the_cli_prints_where_things_are(self):
@@ -144,8 +156,8 @@ class SampleCase(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             info = json.loads(p.stdout)
             self.assertEqual(set(info), {"home", "vault", "store", "config", "now", "project", "day", "earlier", "live",
-                                         "long_headline", "rows", "earlier_rows", "trend"})
-            self.assertEqual((info["project"], info["rows"], info["earlier_rows"]), ("sampleapp", 8, 2))
+                                         "long_headline", "rows", "earlier_rows", "trend", "carried", "open"})
+            self.assertEqual((info["project"], info["rows"], info["earlier_rows"]), ("sampleapp", 9, 3))
             for k in ("home", "vault", "store", "config"):
                 self.assertTrue(Path(info[k]).is_dir(), k)
             for argv, code in (([], 2), ([d, d], 2), ([d], 2), (["--help"], 0)):      # no directory, two, one in use, help

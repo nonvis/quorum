@@ -266,17 +266,23 @@ export function storyCounts(story: Story | null | undefined): Pick<DayTotals, 'y
   return { you, claude: (story?.decisions.length ?? 0) - you, open: story?.open.length ?? 0, kinds };
 }
 
+/** What is open in a session: its story's list or, with no words today, what it left open on the day its line is from. */
+export function openItems(s: Pick<StorySession, 'story' | 'carried'>): string[] {
+  const own = s.story?.open ?? [];
+  return own.length ? own : (s.carried?.open ?? []);
+}
+
 /** The day's band: every session's counts, added. */
 export function dayTotals(sessions: StorySession[]): DayTotals {
   const t: DayTotals = { sessions: sessions.length, live: 0, told: 0, you: 0, claude: 0, open: 0, kinds: noKinds() };
   for (const s of sessions) {
     if (s.live) t.live += 1;
+    t.open += openItems(s).length;
     if (!s.story) continue;
     t.told += 1;
     const c = storyCounts(s.story);
     t.you += c.you;
     t.claude += c.claude;
-    t.open += c.open;
     for (const k of OUTPUT_ORDER) t.kinds[k] += c.kinds[k];
   }
   return t;
@@ -337,15 +343,17 @@ export function cut(s: string, max = 72): string {
   return `${(at > 0 ? head.slice(0, at) : s.slice(0, max)).replace(/[\s,;:.]+$/, '')}…`;
 }
 
-/** A row's one line: the headline (#150), else the big picture's first sentence, else the prompt, else the short id. */
-export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story'>, max = 72): string {
-  const t = (s.story?.headline ?? '').trim() || firstSentence(s.story?.big_picture) || cleanPrompt(s.first_prompt) || `Session ${s.short}`;
-  return cut(t, max);
+/** What a session is about, in its own words: the headline (#150), else the big picture's first sentence; '' with neither. */
+const about = (s?: Pick<Story, 'headline' | 'big_picture'> | null) => (s?.headline ?? '').trim() || firstSentence(s?.big_picture);
+
+/** A row's one line: what today's story says it is about, else what an earlier day's did (carried), else the prompt, else the short id. */
+export function rowTitle(s: Pick<StorySession, 'short' | 'first_prompt' | 'story' | 'carried'>, max = 72): string {
+  return cut(about(s.story) || about(s.carried) || cleanPrompt(s.first_prompt) || `Session ${s.short}`, max);
 }
 
 /** What a row's title says on hover: its whole headline when it has one, when the session ran (KST), then its first prompt. */
-export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_prompt' | 'story'>): string {
-  return [(s.story?.headline ?? '').trim(), span(s.started, s.last), cleanPrompt(s.first_prompt)].filter(Boolean).join(' · ');
+export function rowHover(s: Pick<StorySession, 'started' | 'last' | 'first_prompt' | 'story' | 'carried'>): string {
+  return [(s.story?.headline ?? s.carried?.headline ?? '').trim(), span(s.started, s.last), cleanPrompt(s.first_prompt)].filter(Boolean).join(' · ');
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */

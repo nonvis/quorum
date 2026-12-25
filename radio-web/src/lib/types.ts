@@ -111,6 +111,15 @@ export interface Story {
   open: string[];
 }
 
+/** Where a session stood at the end of an earlier kept day, the latest whose story has words. */
+export interface Carried {
+  day: string;
+  headline: string | null;
+  big_picture: string;
+  now: string | null;
+  open: string[];
+}
+
 export interface StorySession {
   id: string;
   short: string;
@@ -128,6 +137,8 @@ export interface StorySession {
   story: Story | null;
   /** Its kept story is there and cannot be read: `story` is null. */
   unreadable?: boolean;
+  /** Today's page only: it began before today and today's story has no words yet. Not there once it has. */
+  carried?: Carried;
 }
 
 export interface Spend {

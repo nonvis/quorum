@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A SAMPLE home, vault, store and config for the page walk (make web-walk): one project, one pinned KST day of
-seven told sessions (one of them live, written to since its last check, under the longest headline) and one not
-told, and one earlier kept day; for Trend, the week around them (three more kept days, two gaps) and that week
+seven told sessions (one of them live, written to since its last check, under the longest headline), one that began
+the day before and has only run tools since midnight, and one not told, and one earlier kept day; for Trend, the week around them (three more kept days, two gaps) and that week
 told once. Built with story_test.py's fixture helpers through the story code itself, each
 check answered by a scripted model: never the network, never a real key. Every word in it is made up.
 
@@ -26,6 +26,11 @@ DAY, EARLIER = "2026-10-17", "2026-10-16"
 WEEK = trend.window(NOW)                                       # Sun 11 to Sat 17 Oct
 PROJECT = "sampleapp"
 LONG_HEADLINE = "Migrating SAMPLE order ledgers onto monthly tables, staged"   # 8 words, 58 characters
+# The session begun the day before: what its row carries into today, as its last kept story left it.
+CARRIED = {"headline": "SAMPLE search index rebuilt in four parts", "big_picture": "SAMPLE: the search index is being rebuilt in four parts. "
+           "Three are built and counted against the old index, and the fourth is running.",
+           "open": ["SAMPLE: part four is still building", "SAMPLE: the old index goes only when he says so",
+                    "SAMPLE: the search page still reads the old index"]}
 SID = "5a3b1e%02d-0000-4000-8000-000000000000"
 NOTES = "01_Projects/SampleApp/"
 
@@ -94,6 +99,12 @@ class Session:
         if r["errors"] or len(r["sessions"]) != 1 or r["sessions"][0]["calls"] != 1:
             raise RuntimeError("the SAMPLE check of %s did not land: %r" % (self.t.sid, r))
 
+    def quiet_check(self, hm):
+        """One Refresh of this session at `hm` that finds no words in its new part: no call."""
+        r = self.fx.refresh(PROJECT, story_test.never, now=at(self.day, *hm), session=self.t.sid)
+        if r["errors"] or len(r["sessions"]) != 1 or r["sessions"][0]["calls"]:
+            raise RuntimeError("the SAMPLE check of %s was to find nothing new: %r" % (self.t.sid, r))
+
     def close(self, when=None):
         """The file was last written at its last record (or `when`): what the scan reads as live or quiet."""
         t = (when or self.last).timestamp()
@@ -121,11 +132,25 @@ def _earlier(fx):
              claude("Listed three items and left the small fixes out")],
             lines={"20 - SAMPLE Week 41 in Review.md": "SAMPLE: the three things week 41 shipped."},
             open_=["SAMPLE: next week's first item"])
-    return [a, b]
+    c = Session(fx, 13, fx.repo, EARLIER)                         # goes on past midnight, with tools alone (_day)
+    c.you((22, 5), "rebuild the SAMPLE search index in four parts, and keep the old one until I say so")
+    c.claude((22, 10), "Building the parts one after another; each is counted against the old index.")
+    c.commit((22, 40), "SAMPLE index: parts one and two", "0a1b301")
+    c.claude((23, 40), "Three parts are built and counted. The fourth runs past midnight.")
+    c.check((23, 45), CARRIED["headline"], stops("Old index read", "Parts one, two", "Part three", "Part four", last="now"),
+            CARRIED["big_picture"],
+            [you("The old index stays until he says so", "keep the old one until I say so"), claude("Counted each part against the old index")],
+            now="Building the fourth part.", open_=CARRIED["open"])
+    return [a, b, c]
 
 
-def _day(fx):
+def _day(fx, night):
     out = []
+
+    night.day = DAY                                               # 00:20–16:05: two commits and no word since midnight
+    night.commit((0, 20), "SAMPLE index: part four", "0a1b302")
+    night.commit((16, 5), "SAMPLE index: the four parts counted", "0a1b303")
+    night.quiet_check((16, 10))
 
     s = Session(fx, 1, fx.repo)                                   # 00:10–02:40, two checks
     head = "SAMPLE parser rebuilt around the new token table"
@@ -428,6 +453,12 @@ TREND = {
 }
 
 
+def _open(fx):
+    """What is still open today, read from the files: each story told today, and the one that has only its line from the day before."""
+    kept = [json.loads(f.read_text())["story"] for f in story.day_files(fx.store_root / "stories", DAY)]
+    return sum(len(s["open"]) for s in kept) + len(CARRIED["open"])
+
+
 def _tell(fx):
     """The week told once by the scripted model and kept in the store, as a press on Tell the week keeps it."""
     pr = {k: dict(v, active=True) for k, v in fx.projects().items()}
@@ -456,7 +487,8 @@ def build(root):
     with _off_the_ledger(fx):
         for s in _week(fx):
             s.close()
-    for s in _earlier(fx) + _day(fx):
+    earlier = _earlier(fx)
+    for s in earlier + _day(fx, earlier[-1]):
         s.close()
     live = SID % 7
     t = (NOW - timedelta(minutes=2)).timestamp()
@@ -465,7 +497,8 @@ def build(root):
         told = _tell(fx)
     return fx, {"home": str(fx.home), "vault": str(fx.vault), "store": str(fx.store_root), "config": str(fx.config),
                 "now": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "project": PROJECT, "day": DAY, "earlier": EARLIER, "live": live,
-                "long_headline": LONG_HEADLINE, "rows": 8, "earlier_rows": 2, "trend": told}
+                "long_headline": LONG_HEADLINE, "rows": 9, "earlier_rows": 3, "trend": told, "open": _open(fx),
+                "carried": dict(CARRIED, id=SID % 13, day=EARLIER)}
 
 
 def main(argv):

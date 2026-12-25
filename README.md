@@ -295,6 +295,10 @@ sessions, for an owner who wants the high-level view, not the code.
   decided, below it what came out). A click opens the session: right now and what is still open
   first, then every decision and output in the order it happened, commits folded into runs. A step
   back reads an earlier kept day from the store alone: read only, no transcript needed, no Refresh.
+- **A session that began before today keeps its line.** While today's story of it has no words (not checked yet, or
+  tools alone since midnight), its row and the readout carry where it stood on the latest kept day that has them: the
+  headline, the big picture and the open items, marked with that day, and the band counts what it left open. Read from
+  the earlier day's file: no call, nothing written; gone once today's story has words of its own.
 - **The headline and the route.** The same check also returns what the session is about in at most 8
   words, and its stages in order as at most 6 stops of at most 3 words, each done, now, todo or stuck.
   The program holds those limits whatever the model writes (a line it cuts does not end on a joining
@@ -427,19 +431,21 @@ model. It is never a login item and never restarts itself.
   key, the cap, a spend ledger that cannot be read (`stopped` in `GET /api/health`), or the studio's own
   server gone; the page comes back by itself when the server does.
 - **The page walk** (`make web-walk`, after a change under `radio-web/src`; `make test` does not run it):
-  `radio-web/walk.mjs` builds a SAMPLE day (`scripts/story_sample.py`: one project, seven told sessions
-  and one not, one live, an earlier kept day) and the app into a scratch directory of its own, serves
+  `radio-web/walk.mjs` builds a SAMPLE day (`scripts/story_sample.py`: one project, seven told sessions,
+  one begun the day before with no words today and one not told, one live, an earlier kept day) and the app into a scratch directory of its own, serves
   them with `radio_web.py --fake --dist <scratch>/dist` on a free port with the clock pinned, and drives
   headless Chrome at 1440×900 over its DevTools port (node 22 or later, no dependency), in light and
-  in dark. It holds the bars the page was built to: the day is one screen (every row inside the window,
-  the document no taller than it), at most 400 words before a click, the opened session's first boxes
+  in dark. It holds the bars the page was built to: the day at a glance (the band and at least the first six
+  rows inside the window, nothing scrolled), at most 400 words before a click, the opened session's first boxes
   inside the window, the longest headline whole on the live row beside its news mark with no row taller
   than its lane makes it, one step back to an earlier day with no Refresh, the four tabs and a removed
   tab's link landing on Story, the Terms dialog, no console error, and his decisions' edge in his colour
-  (a border takes the colour its own class asks for). One of Story's eleven checks takes a narrower
+  (a border takes the colour its own class asks for); and that the session begun the day before is titled by the
+  headline it had, with its day, its open items in the band's count and, opened, all of it as it stood then. One of
+  Story's twelve checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
-  and there every row shows its lane, its whole headline and its time, all one height, all inside the
-  window, with no sideways scroll; only the document may be taller than the window there. Ten more hold Trend's
+  and there every row shows its lane, its whole headline and its time, all one height, with no sideways
+  scroll. Ten more hold Trend's
   page, on the week around that day (`story_sample.py` keeps three more days, leaves two gaps and has the week told by
   the scripted model: four threads, two built-on, three finished, seven still open): one screen with every title whole
   and every mark on its day, at most 420 words before a click, each thread opened inside the window, the week with no

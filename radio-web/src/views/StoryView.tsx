@@ -7,7 +7,7 @@ import { hm, span, when } from '@/lib/format';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, usd, writePick,
+  notePath, openItems, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, usd, writePick,
   type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
 import { useStoryJob } from '@/lib/storyjob';
@@ -318,7 +318,7 @@ function SplitBar({ you, total, className }: { you: number; total: number; class
 function DayBand({ t }: { t: DayTotals }) {
   const kinds = OUTPUT_ORDER.filter((k) => t.kinds[k] > 0);
   return (
-    <Card className="flex flex-wrap items-center gap-x-8 gap-y-3 px-5 py-3">
+    <Card data-band className="flex flex-wrap items-center gap-x-8 gap-y-3 px-5 py-3">
       <div>
         <div className="text-2xl font-semibold leading-none tabular-nums">{t.sessions}</div>
         <div className={LABEL}>
@@ -332,7 +332,10 @@ function DayBand({ t }: { t: DayTotals }) {
         </div>
       </div>
       {t.told === 0 ? (
-        <p className="text-sm text-muted-fg">Not told yet — Refresh tells them.</p>
+        <>
+          <p className="text-sm text-muted-fg">Not told yet — Refresh tells them.</p>
+          {t.open > 0 && <StillOpen n={t.open} />}
+        </>
       ) : (
         <>
           <div className="w-56">
@@ -352,13 +355,19 @@ function DayBand({ t }: { t: DayTotals }) {
             </div>
             <div className={LABEL}>{kinds.map((k) => OUTPUT_LABEL[k].toLowerCase()).join(' · ') || 'nothing came out yet'}</div>
           </div>
-          <div className="ml-auto text-right">
-            <div className="text-2xl font-semibold leading-none tabular-nums text-warn">{t.open}</div>
-            <div className={LABEL}>still open</div>
-          </div>
+          <StillOpen n={t.open} />
         </>
       )}
     </Card>
+  );
+}
+
+function StillOpen({ n }: { n: number }) {
+  return (
+    <div className="ml-auto text-right">
+      <div className="text-2xl font-semibold leading-none tabular-nums text-warn">{n}</div>
+      <div className={LABEL}>still open</div>
+    </div>
   );
 }
 
@@ -417,10 +426,11 @@ function SessionRow({
   children: React.ReactNode;
 }) {
   const c = storyCounts(s.story);
+  const stillOpen = openItems(s).length;
   const decided = c.you + c.claude;
   const kinds = OUTPUT_ORDER.filter((k) => c.kinds[k] > 0);
   return (
-    <div className={cn('border-b last:border-b-0', s.live && 'bg-ok/[0.06]')}>
+    <div data-session={s.id} className={cn('border-b last:border-b-0', s.live && 'bg-ok/[0.06]')}>
       <button
         type="button"
         onClick={onToggle}
@@ -449,6 +459,14 @@ function SessionRow({
               <span className="truncate text-[14.5px] font-semibold leading-tight" title={rowHover(s)}>
                 {rowTitle(s, 60)}
               </span>
+              {s.carried && (
+                <span
+                  className="shrink-0 rounded-full border px-1.5 text-[10px] text-muted-fg"
+                  title="Nothing is told of this session today yet: this is the line it had on that day."
+                >
+                  from {dayLabel(s.carried.day, day)}
+                </span>
+              )}
               {s.pending > 0 && (
                 <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
                   news
@@ -458,10 +476,12 @@ function SessionRow({
             <span className="shrink-0 text-xs tabular-nums text-muted-fg">{span(s.started, s.last)}</span>
           </span>
           <span className={cn('mt-1 flex h-[18px] items-center overflow-hidden whitespace-nowrap text-[11px] text-muted-fg lg:max-xl:col-start-2 lg:max-xl:mt-0', BAND.under)}>
-            {s.story ? (
-              <RouteLine route={shownRoute(s.story.route, s.live)} />
-            ) : s.unreadable ? (
+            {s.unreadable ? (
               <span className="text-danger">Its kept story cannot be read</span>
+            ) : s.carried ? (
+              'Nothing told today yet'
+            ) : s.story ? (
+              <RouteLine route={shownRoute(s.story.route, s.live)} />
             ) : (
               'Not told yet'
             )}
@@ -489,9 +509,9 @@ function SessionRow({
           ))}
         </span>
         <span className={cn('lg:max-xl:col-start-6', BAND.both)}>
-          {c.open > 0 && (
+          {stillOpen > 0 && (
             <span className="whitespace-nowrap rounded-full border border-warn/50 px-2 py-0.5 text-xs font-semibold text-warn">
-              {c.open} open
+              {stillOpen} open
             </span>
           )}
         </span>
@@ -506,7 +526,10 @@ function SessionRow({
   );
 }
 
-/** The session's whole story: right now and what is still open first, then everything in the order it happened. */
+/**
+ * The session's whole story: right now and what is still open first, then everything in the order it happened. With no
+ * words today, the first two are where it stood at the end of an earlier day, and say so.
+ */
 function SessionOpen({
   s, result, marks, readOnly, disabled, spinning, noKey, onRefresh,
 }: {
@@ -522,11 +545,14 @@ function SessionOpen({
   const story = s.story;
   const cost = checkText(s, result);
   const now = s.live && story?.now ? story.now : null;
+  const was = s.carried ?? null;
+  const stood = was ? ` · as it stood on ${dayLabel(was.day, '')}` : '';
+  const open = openItems(s);
   return (
     <div className="space-y-4 border-t bg-muted/20 px-4 pb-4 pt-3 lg:pl-[3.25rem]">
-      {story ? (
+      {(story || was) && (
         <>
-          {shownRoute(story.route, s.live).before > 0 && <RouteLine route={shownRoute(story.route, s.live, Infinity)} />}
+          {shownRoute(story?.route, s.live).before > 0 && <RouteLine route={shownRoute(story?.route, s.live, Infinity)} />}
           <div className="grid gap-3 md:grid-cols-2">
             <div className={cn('rounded-lg px-3.5 py-2.5', now ? 'bg-ok/10' : 'bg-muted/50')}>
               {now ? (
@@ -536,25 +562,25 @@ function SessionOpen({
                     <Marked text={now} marks={marks} />
                   </p>
                   <p className="mt-1.5 text-[13px] leading-relaxed text-muted-fg">
-                    <Marked text={story.big_picture} marks={marks} />
+                    <Marked text={story?.big_picture} marks={marks} />
                   </p>
                 </>
               ) : (
                 <>
-                  <div className={cn(BOX_HEAD, 'text-muted-fg')}>Big picture</div>
+                  <div className={cn(BOX_HEAD, 'text-muted-fg')}>{`Big picture${stood}`}</div>
                   <p className="text-sm leading-relaxed">
-                    <Marked text={story.big_picture} marks={marks} />
+                    <Marked text={was ? was.big_picture : story?.big_picture} marks={marks} />
                   </p>
                 </>
               )}
             </div>
             <div className="rounded-lg bg-warn/10 px-3.5 py-2.5">
-              <div className={cn(BOX_HEAD, 'text-warn')}>Still open · {story.open.length}</div>
-              {story.open.length === 0 ? (
+              <div className={cn(BOX_HEAD, 'text-warn')}>{`Still open · ${open.length}${stood}`}</div>
+              {open.length === 0 ? (
                 <p className="text-sm text-muted-fg">Nothing.</p>
               ) : (
                 <ul className="list-disc space-y-1 pl-4 text-[13px] leading-snug">
-                  {story.open.map((t, k) => (
+                  {open.map((t, k) => (
                     <li key={k}>
                       <Marked text={t} marks={marks} />
                     </li>
@@ -563,9 +589,10 @@ function SessionOpen({
               )}
             </div>
           </div>
-          <FlowList entries={flow(story)} showNew={marksNew(story)} marks={marks} />
+          {story && <FlowList entries={flow(story)} showNew={marksNew(story)} marks={marks} />}
         </>
-      ) : (
+      )}
+      {!story && (
         <p className="rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-fg">
           {s.unreadable
             ? `The story kept for this session cannot be read: its file is broken. ${noKey ? 'Add your key on Agent to tell it' : 'Refresh tells it'} again from the start of the day (a new call); the broken file is kept beside it.`

@@ -2269,5 +2269,104 @@ class AnsweredCase(Base):
         self.assertNotIn("headline_words", p.stdout)
 
 
+class CarriedCase(Base):
+    """A session that began before today and has no words today keeps the line it had: its headline, big picture and open
+    items from the latest kept day that has them, marked with that day. $0: no call, and nothing is written for it."""
+    TOLD = {"headline": "SAMPLE ledgers onto monthly tables", "big_picture": "SAMPLE: stage one is built.", "now": "SAMPLE: writing it up.",
+            "open": ["SAMPLE: stage two waits for a yes", "SAMPLE: the note is not linked"],
+            "new_decisions": [{"text": "SAMPLE: three stages", "by": "claude", "quote": ""}]}
+    LATER = NOW2 + timedelta(days=1)                              # 01:00 KST on 10-19
+
+    def first_day(self, told=None):
+        """Told on 10-17, in the repo."""
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE: move the ledgers", ts(1))
+        self.assertEqual(self.fx.refresh("sampleapp", Recording(told or self.TOLD))["errors"], [])
+        return t
+
+    def tools_only(self, t, at, now, sha):
+        """A part with no words in it: one commit."""
+        tid = t.tool("Bash", {"command": 'git commit -q -m "SAMPLE commit %s"' % sha}, at)
+        t.result(tid, "[main %s] SAMPLE commit %s" % (sha, sha), at)
+        os.utime(t.path, ((now - timedelta(minutes=2)).timestamp(),) * 2)
+
+    def stored(self):
+        return sorted((str(p), p.read_bytes()) for p in (self.fx.store_root / "stories").rglob("*.json") if p.name != ".scan.json")
+
+    def row(self, now):
+        [s] = self.fx.view("sampleapp", now=now)["sessions"]
+        return s
+
+    CARRIED = {"day": "2026-10-17", "headline": TOLD["headline"], "big_picture": TOLD["big_picture"], "now": TOLD["now"], "open": TOLD["open"]}
+
+    def test_a_session_with_no_words_today_carries_where_it_stood(self):
+        t = self.first_day()
+        self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
+        before = self.stored()
+        s = self.row(NOW2)                                       # not checked today yet
+        self.assertEqual((s["story"], s.get("carried")), (None, self.CARRIED))
+        self.assertEqual(self.stored(), before)                  # nothing written for it
+        r = self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"], r["cost_usd"]), ([], 0, 0.0))
+        s = self.row(NOW2)                                       # checked: tools only, so no words and still its line
+        self.assertEqual(s["carried"], self.CARRIED)
+        self.assertEqual((s["story"]["headline"], s["story"]["big_picture"], s["story"]["open"], s["story"]["decisions"]), (None, "", [], []))
+        self.assertEqual([o["text"] for o in s["story"]["outputs"]], ["SAMPLE commit 5a3e1f1"])       # today's own stay today's
+        self.assertFalse(any(b"carried" in b for _p, b in self.stored()))
+
+    def test_once_today_has_words_nothing_is_carried(self):
+        t = self.first_day()
+        self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
+        t.prompt("SAMPLE: go on", ts2(15, 40))
+        os.utime(t.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        self.assertIn("carried", self.row(NOW2))
+        self.fx.refresh("sampleapp", Recording({"big_picture": "SAMPLE: stage two has begun."}), now=NOW2)
+        s = self.row(NOW2)
+        self.assertEqual((s["story"]["big_picture"], "carried" in s), ("SAMPLE: stage two has begun.", False))
+        self.assertNotIn("carried", self.fx.view("sampleapp", now=NOW2, day="2026-10-17")["sessions"][0])
+
+    def test_it_is_carried_from_the_latest_kept_day_that_has_words(self):
+        t = self.first_day()
+        self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
+        self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)         # 10-18: a file with no words
+        self.tools_only(t, "2026-10-18T15:30:00.000Z", self.LATER, "5a3e1f2")
+        self.assertEqual(self.row(self.LATER)["carried"], self.CARRIED)      # so 10-19 has its line from 10-17
+        p = self.fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)
+        p.write_text("{ half")                                               # one that cannot be read has no line to give
+        self.assertEqual(self.row(self.LATER)["carried"]["day"], "2026-10-17")
+        st = json.loads((p.parent.parent / "2026-10-17" / p.name).read_text())
+        st["day"], st["story"]["headline"] = "2026-10-18", "SAMPLE stage two of the ledgers"
+        p.write_text(json.dumps(st))
+        self.assertEqual({k: self.row(self.LATER)["carried"][k] for k in ("day", "headline")},
+                         {"day": "2026-10-18", "headline": "SAMPLE stage two of the ledgers"})
+
+    def test_today_s_story_that_cannot_be_read_still_says_so_beside_the_line(self):
+        t = self.first_day()
+        self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
+        self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        (self.fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)).write_text("{ half")
+        s = self.row(NOW2)
+        self.assertEqual((s["unreadable"], s["story"], s["carried"]["headline"]), (True, None, self.TOLD["headline"]))
+
+    def test_a_session_with_nothing_kept_before_carries_nothing(self):
+        self.fx.session(self.fx.repo).prompt("SAMPLE: first words", ts(1))
+        self.assertNotIn("carried", self.row(NOW))
+
+    def test_the_cli_says_the_line_and_its_day(self):
+        t = self.first_day()
+        self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
+        env = dict(os.environ, HOME=str(self.fx.home), QUORUM_VAULT=str(self.fx.vault), QUORUM_RADIO_NOW=NOW2.isoformat(),
+                   QUORUM_RADIO_STORE=str(self.fx.store_root), QUORUM_CONFIG_DIR=str(self.fx.config))
+        for _ in range(2):                                       # before its first check today, and after one that made no call
+            p = subprocess.run([sys.executable, str(HERE / "story.py"), "sampleapp"], env=env, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("  SAMPLE ledgers onto monthly tables  (as it stood on 2026-10-17: nothing told today yet)\n", p.stdout)
+            self.assertIn("  Big picture then: SAMPLE: stage one is built.\n", p.stdout)
+            self.assertIn("  Open then:\n    - SAMPLE: stage two waits for a yes\n    - SAMPLE: the note is not linked\n", p.stdout)
+            self.assertNotIn("(none yet)", p.stdout)
+            self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        self.assertIn("commit SAMPLE commit 5a3e1f1", p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

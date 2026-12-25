@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, groupOutputs, kstHours,
-  lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, orderSessions, priceText, readPick, reduceRun,
+  lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, openItems, orderSessions, priceText, readPick, reduceRun,
   rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
 import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession } from './types';
@@ -338,6 +338,27 @@ describe('the day at a glance', () => {
 });
 
 // ── the headline and the route (#150) ─────────────────────────────────────────────────────────────────
+
+describe('a session that began before today and has no words today', () => {
+  const carried = { day: '2026-10-16', headline: 'SAMPLE index in four parts', big_picture: 'SAMPLE: three parts are built.', now: null, open: ['SAMPLE a', 'SAMPLE b'] };
+  const none: Story = { big_picture: '', decisions: [], outputs: [{ kind: 'commit', text: 'SAMPLE part four' }], open: [] };
+
+  it('is titled by the line it had, never by its id', () => {
+    expect(rowTitle(session({ short: '5a3b1e13', carried }))).toBe('SAMPLE index in four parts');
+    expect(rowTitle(session({ short: '5a3b1e13', carried, story: none, first_prompt: 'SAMPLE: go on' }))).toBe('SAMPLE index in four parts');
+    expect(rowTitle(session({ short: '5a3b1e13', carried: { ...carried, headline: null } }))).toBe('SAMPLE: three parts are built');
+    expect(rowHover(session({ carried }))).toMatch(/^SAMPLE index in four parts · /);
+  });
+
+  it('counts what it left open in the row and in the band, told today or not', () => {
+    expect(openItems(session({ carried }))).toEqual(['SAMPLE a', 'SAMPLE b']);
+    expect(openItems(session({ carried, story: none }))).toEqual(['SAMPLE a', 'SAMPLE b']);
+    expect(openItems(session({ story: { ...none, open: ['SAMPLE c'] } }))).toEqual(['SAMPLE c']);
+    expect(openItems(session({}))).toEqual([]);
+    const t = dayTotals([session({ carried }), session({ story: { ...none, open: ['SAMPLE c'] } })]);
+    expect([t.sessions, t.told, t.open]).toEqual([2, 1, 3]);
+  });
+});
 
 describe('the headline and the route', () => {
   it('says on hover when a session ran and its first prompt: a time that gave way to a long headline is one hover away', () => {
