@@ -132,8 +132,8 @@ export interface Opened {
 export function TrendLanes({ t, week, opened, marks }: { t: Trend; week: StripDay[]; opened: Opened; marks: TermMarks }) {
   const days = week.map((d) => d.day);
   const n = days.length;
-  // A full week's lines draw closer together, so that it is one screen too.
   const p = placed(t, days);
+  // A full week's lines draw closer together, so that it is one screen too.
   const lines = t.threads.length + t.built_on.length + t.still_open.length + Math.ceil(p.finished.length / 3);
   const row = lines > 18 ? 20 : 23;
   const openRow = (x: OpenItem, name: string, first: boolean, under = false) => {
@@ -317,9 +317,9 @@ function Before() {
 const EDGE = '20px';
 
 /** The ring a lane starts from, drawn like Story's: the stroke, nothing inside. */
-function Ring({ left, size, className }: { left: string; size: number; className?: string }) {
+function Ring({ left, size }: { left: string; size: number }) {
   return (
-    <svg data-mark className={cn('absolute top-1/2 -translate-x-1/2 -translate-y-1/2', className)} style={{ left }} width={size} height={size} viewBox="0 0 10 10" aria-hidden>
+    <svg data-mark className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ left }} width={size} height={size} viewBox="0 0 10 10" aria-hidden>
       <circle cx="5" cy="5" r="3.9" className="fill-none stroke-current" strokeWidth="2" />
     </svg>
   );
@@ -399,11 +399,7 @@ function OpenMarks({ l, n }: { l: ReturnType<typeof openLane>; n: number }) {
   const end = at(n - 1, n);
   return (
     <span className={cn(DAYS, LANE, 'text-warn')}>
-      {l.before ? (
-        <Before />
-      ) : (
-        <Ring left={at(l.col, n)} size={10} />
-      )}
+      {l.before ? <Before /> : <Ring left={at(l.col, n)} size={10} />}
       <span
         className="absolute top-1/2 h-[2px] -translate-y-1/2 bg-current opacity-60"
         style={{ left: l.before ? EDGE : `calc(${at(l.col, n)} + 5px)`, right: `calc(100% - ${end} - 10px)` }}
