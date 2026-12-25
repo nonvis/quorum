@@ -26,10 +26,11 @@ The story has three parts: the big picture (+ what it is doing now), the decisio
 Sang, quoted from his own prompt, or Claude on its own) and what came out. What came out is found
 by code, not the model: vault notes the session wrote (that exist now), `git commit -m` subjects,
 `git push`, servers started; the model only writes an item's plain line when it needs one. The
-second input is the vault notes the session wrote, each as title + summary + only the lines added
-since the last check (first check: `git diff` from the vault commit before the session's day began
-to the working tree; later: difflib against the text stored at the last check). No repo git log,
-no source diffs.
+second input is the vault notes the session wrote, each as title + summary + only the lines the session
+itself added since the last check (from the patches of its own Writes and Edits; a note it changed only with
+a command: `git diff` from the vault commit before the session's day began to the working tree, later difflib
+against the text stored at the last check). No repo git log, no source diffs. What is sent is what the Agent
+tab says is sent (radio_web.SENT_LINE).
 
 State per (session, KST day): <store>/stories/<YYYY-MM-DD>/<session id>.json (offset, the record at it,
 the story, the note snapshots, the checks, and the projects the session belonged to that day). A session's
