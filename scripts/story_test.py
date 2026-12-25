@@ -602,26 +602,45 @@ class SentLineCase(Base):
                "Big picture then: ": "its big picture", "Doing then: ": "what it was doing", "Open then:": "what it left open",
                "  - ": "what it left open"}
 
-    BEFORE = "the last telling of the project kept before today"
-    DAY = {"The project's day: ": "its day goes once more", "This project: ": "the project's name, vault folders and repos", "The last telling before today": BEFORE,
-           "Waited on Sang then": BEFORE, "Next then": BEFORE, "[Y.waiting.0] ": BEFORE, "[Y.next.0] ": BEFORE, "=== S": "its headline",
-           "[S0.big_picture] ": "its big picture", "[S0.now] ": "what it is doing", "Route: ": "its route", "Decisions today:": "its decisions",
-           "[S0.decision.0] ": "its decisions", "Open": "its open items", "[S0.open.0] ": "its open items",
-           "Came out today for this project: ": "how much came out for this project and how much elsewhere"}
+    # What a telling of the day reads: every line whole, by its kind, and what the sentence calls it. A line of no kind here is a new one.
+    WHO, BEFORE, OUT = "the project's name, vault folders and repos", "the last telling of the project kept before today", \
+        "how much came out for this project and how much elsewhere"
+    N = r"\d+ (?:notes?|commits?|push(?:es)?|servers?)"
+    DAY = [(r"The project's day: \S.*, \d{4}-\d\d-\d\d \(KST\)\. It is still going on\.", WHO),
+           (r"This project: \S.*, its vault folders \S.*, its repos \S.*\. What came out elsewhere is another project's, or of the vault they share\.", WHO),
+           (r"The last telling before today \(\d{4}-\d\d-\d\d\): \S.*", BEFORE), (r"(?:Waited on Sang|Next) then:", BEFORE),
+           (r"\[Y\.(?:waiting|next)\.\d+\] \S.*", BEFORE),
+           (r"=== S\d+ · [^·]+( · also worked on: [^·]+)?( · nothing told today: this is how it stood at the end of \d{4}-\d\d-\d\d)? ===", "its headline"),
+           (r"=== S\d+ · [^·]+ · also worked on: .+ ===", "the names of the other projects it worked on"),
+           (r"=== S\d+ · .+ · nothing told today: .+ ===", "for one with nothing told today, where it stood"),
+           (r"\[S\d+\.big_picture\] \S.*", "its big picture"), (r"\[S\d+\.now\] (?:Doing, at its last check|Doing then): \S.*", "what it is doing"),
+           (r"Route: \[S\d+\.route\.1\] [^›]+ \((?:done|now|todo|stuck)\)(?: › \[S\d+\.route\.\d+\] [^›]+ \((?:done|now|todo|stuck)\))*", "its route"),
+           (r"Decisions today:", "its decisions"), (r"\[S\d+\.decision\.\d+\] (?:Sang|Claude): \S.*", "its decisions"),
+           (r"Open(?: then)?:(?: nothing)?", "its open items"), (r"\[S\d+\.open\.\d+\] \S.*", "its open items"),
+           (r"Came out today for this project: (?:nothing|%s(?:, %s)*)(?:; elsewhere: %s(?:, %s)*)?" % (N, N, N, N), OUT),
+           (r"\(\+\d+ more (?:decisions|open|sessions) not shown\)", "its day goes once more")]
+
+    def kinds_of(self, line):
+        return [kind for rx, kind in self.DAY if re.fullmatch(rx, line)]
 
     def test_every_line_of_the_day_s_telling_is_of_a_kind_the_owner_was_told(self):
-        for kind in ("After a project's Refresh its day goes once more, from its stories", "for each of today's sessions its headline, its big picture, what "
-                     "it is doing, its route, its decisions and its open items", "for one with nothing told today, where it stood", self.BEFORE,
-                     "With the day and with the week go the project's name, vault folders and repos, the names of the other projects a session worked on, "
-                     "and how much came out for this project and how much elsewhere"):
+        for _rx, kind in self.DAY:
             self.assertIn(kind, radio_web.SENT_LINE)
         self.assertNotIn("live", radio_web.SENT_LINE)                   # whether a session is live is not sent
-        text = DayCase.whole(self)
-        for x in [x for x in text.split("\n") if x]:
-            x = re.sub(r"^\[([SY])\d*\.([a-z_]+)(\.\d+)?\]", lambda m: "[%s.%s%s]" % ("S0" if m[1] == "S" else "Y", m[2], ".0" if m[3] else ""), x)
-            [kind] = [k for head, k in self.DAY.items() if x.startswith(head)] or [None]
-            self.assertIsNotNone(kind, x)
-            self.assertIn(kind, radio_web.SENT_LINE)
+        lines = [x for x in DayCase.whole(self).split("\n") if x]
+        for x in lines:
+            self.assertTrue(self.kinds_of(x), x)
+        seen = {k for x in lines for k, (rx, _kind) in enumerate(self.DAY) if re.fullmatch(rx, x)}
+        self.assertEqual(sorted(set(range(len(self.DAY))) - seen), [len(self.DAY) - 1])        # each kind is in it but the cut of a long day
+        for new in ("  - SAMPLE a line under a head", "Open questions: SAMPLE", "=== SAMPLE ===", "=== S1 · SAMPLE · live ===", "[S1.quote.1] SAMPLE his words",
+                    "Came out today for this project: SAMPLE the title of a note", "[S1.decision.1] SAMPLE of nobody"):
+            self.assertEqual(self.kinds_of(new), [], new)                # a line of a new kind is no kind it was told
+
+    def test_the_sentence_names_the_project_first_and_for_a_term_and_the_week_too(self):
+        for said in ("After a project's Refresh its day goes once more: %s, and from its stories, for each of today's sessions, its headline" % self.WHO,
+                     "A term's Simple / More detail sends the project's name, the passage that defines it",
+                     "Trend's Tell the week sends %s, and the week's kept stories: their big pictures, the names of the other projects a session worked on" % self.WHO):
+            self.assertIn(said, radio_web.SENT_LINE)
 
     def test_every_line_of_where_an_earlier_day_stood_is_of_a_kind_the_owner_was_told(self):
         t = self.fx.session(self.fx.repo)
@@ -894,7 +913,7 @@ class CheckCase(Base):
         self.fx.refresh("sampleapp", Recording({"big_picture": "bp"}))
         tid = t.tool("Bash", {"command": 'git commit -qm "Tools only" && git log --oneline -1'}, ts(4))
         t.result(tid, "def5678 Tools only", ts(4, 1))
-        r = self.fx.refresh("sampleapp", never, session=t.sid)      # the session's own Refresh: a project's tells the day, whose counts changed
+        r = self.fx.refresh("sampleapp", never)
         self.assertEqual(r["sessions"][0]["added"], {"decisions": 0, "outputs": 1})
         out = self.fx.view("sampleapp")["sessions"][0]["story"]["outputs"]
         self.assertEqual([(o["text"], o["new"]) for o in out if o["kind"] == "commit"][-1], ("Tools only", True))
@@ -2252,7 +2271,7 @@ class AnsweredCase(Base):
         self.assertEqual(self.checks()[-1]["answered"], {"headline_words": 0, "route_stops": 0, "stop_words": 0})
         tid = t.tool("Bash", {"command": 'git commit -qm "Tools only" && git log --oneline -1'}, ts(4))
         t.result(tid, "def5678 Tools only", ts(4, 1))
-        self.fx.refresh("sampleapp", never, session=t.sid)
+        self.fx.refresh("sampleapp", never)
         last = self.checks()[-1]
         self.assertIsNone(last["tokens"])
         self.assertIsNone(last["answered"])
@@ -2354,7 +2373,7 @@ class CarriedCase(Base):
         s = self.row(NOW2)                                       # not checked today yet
         self.assertEqual((s["story"], s.get("carried")), (None, self.CARRIED))
         self.assertEqual(self.stored(), before)                  # nothing written for it
-        r = self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        r = self.fx.refresh("sampleapp", never, now=NOW2)
         self.assertEqual((r["errors"], r["sessions"][0]["calls"], r["cost_usd"]), ([], 0, 0.0))
         s = self.row(NOW2)                                       # checked: tools only, so no words and still its line
         self.assertEqual(s["carried"], self.CARRIED)
@@ -2376,7 +2395,7 @@ class CarriedCase(Base):
     def test_it_is_carried_from_the_latest_kept_day_that_has_words(self):
         t = self.first_day()
         self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
-        self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)         # 10-18: a file with no words
+        self.fx.refresh("sampleapp", never, now=NOW2)         # 10-18: a file with no words
         self.tools_only(t, "2026-10-18T15:30:00.000Z", self.LATER, "5a3e1f2")
         self.assertEqual(self.row(self.LATER)["carried"], self.CARRIED)      # so 10-19 has its line from 10-17
         p = self.fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)
@@ -2388,10 +2407,30 @@ class CarriedCase(Base):
         self.assertEqual({k: self.row(self.LATER)["carried"][k] for k in ("day", "headline")},
                          {"day": "2026-10-18", "headline": "SAMPLE stage two of the ledgers"})
 
+    def test_an_earlier_day_reads_a_session_with_no_words_that_day_as_it_stood_before_it(self):
+        t = self.first_day()
+        self.fx.session(self.fx.repo, "5e551000-aaaa-bbbb-cccc-000000000002").add(
+            {"type": "user", "timestamp": ts2(15, 20), "message": {"role": "user", "content": []}}, mtime=NOW2 - timedelta(minutes=2))
+        tid = t.tool("Read", {"file_path": "a.txt"}, ts2(15, 30))         # a day that only read a file: nothing came out of it either
+        t.result(tid, "a", ts2(15, 30))
+        os.utime(t.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        self.fx.refresh("sampleapp", never, now=NOW2)
+        before = self.stored()
+        for _ in range(2):
+            v = self.fx.view("sampleapp", now=self.LATER, day="2026-10-18")
+            [s] = v["sessions"]                                           # and one with nothing kept before is no row, as before
+            self.assertEqual((s["id"], s["carried"], s["live"], s["pending"]), (t.sid, self.CARRIED, False, 0))
+            self.assertEqual(self.stored(), before)                       # read only
+            self.tools_only(t, ts2(15, 40), NOW2, "5a3e1f1")              # and with a commit in it
+            self.fx.refresh("sampleapp", never, now=NOW2)
+            before = self.stored()
+        self.assertEqual([o["text"] for o in self.fx.view("sampleapp", now=self.LATER, day="2026-10-18")["sessions"][0]["story"]["outputs"]], ["SAMPLE commit 5a3e1f1"])
+        self.assertNotIn("carried", self.fx.view("sampleapp", now=self.LATER, day="2026-10-17")["sessions"][0])
+
     def test_today_s_story_that_cannot_be_read_still_says_so_beside_the_line(self):
         t = self.first_day()
         self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
-        self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        self.fx.refresh("sampleapp", never, now=NOW2)
         (self.fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)).write_text("{ half")
         s = self.row(NOW2)
         self.assertEqual((s["unreadable"], s["story"], s["carried"]["headline"]), (True, None, self.TOLD["headline"]))
@@ -2412,7 +2451,7 @@ class CarriedCase(Base):
             self.assertIn("  Big picture then: SAMPLE: stage one is built.\n", p.stdout)
             self.assertIn("  Open then:\n    - SAMPLE: stage two waits for a yes\n    - SAMPLE: the note is not linked\n", p.stdout)
             self.assertNotIn("(none yet)", p.stdout)
-            self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+            self.fx.refresh("sampleapp", never, now=NOW2)
         self.assertIn("commit SAMPLE commit 5a3e1f1", p.stdout)
 
 
@@ -2462,6 +2501,16 @@ class StoodCase(Base):
         [s] = self.fx.view("sampleapp", now=NOW2)["sessions"]
         self.assertEqual(s["story"]["open"], ["SAMPLE: the note is not linked", "SAMPLE: stage two is half built"])
 
+    def test_where_it_stood_goes_until_there_are_words_and_no_longer(self):
+        """One test of "no words yet", here and in what is sent: a headline or a big picture."""
+        for told, sends in (({}, True), ({"open": ["SAMPLE left open today"]}, True), ({"decisions": [{"by": "claude", "text": "SAMPLE"}]}, True),
+                            ({"headline": "SAMPLE a headline"}, False), ({"big_picture": "SAMPLE."}, False)):
+            st = story.new_state("2026-10-18", 0)
+            st["story"].update(told)
+            self.assertEqual((story.has_words(st), "SAMPLE-EARLIER" in story.story_so_far(st["story"], "SAMPLE-EARLIER")), (not sends, sends), told)
+            for x in told.get("open") or []:
+                self.assertIn("  - " + x, story.story_so_far(st["story"], "SAMPLE-EARLIER"))
+
     def test_the_model_is_told_the_rule(self):
         for rule in ("An item it left open on an earlier day is on the list too: one the new part has not closed stays, in its own words, and one it "
                      "closed leaves", "where it stands now, in the light of where it stood", "nor one it took on an earlier day"):
@@ -2470,7 +2519,7 @@ class StoodCase(Base):
     def test_a_day_of_tools_alone_does_not_lose_where_it_stood(self):
         t = self.first_day()
         self.tools_only(t, ts2(15, 30), NOW2, "5a3e1f1")
-        self.fx.refresh("sampleapp", never, now=NOW2, session=t.sid)
+        self.fx.refresh("sampleapp", never, now=NOW2)
         p = self.fx.store_root / "stories" / "2026-10-18" / ("%s.json" % t.sid)
         st = json.loads(p.read_text())
         st["earlier"] = "The session began before today (its story then: SAMPLE)"       # as the code before this change kept it
@@ -2544,6 +2593,8 @@ class DayCase(Base):
         DayCase.goes_on(self, a, "SAMPLE: go on", ts2(15, 10), NOW2)
         tid = b.tool("Bash", {"command": 'git commit -q -m "SAMPLE part four"'}, ts2(15, 20))
         b.result(tid, "[main 5a3e1f7] SAMPLE part four", ts2(15, 20))
+        tid = b.tool("Bash", {"command": "git -C %s add 01_Projects/SampleTool/70.md && git -C %s commit -q -m 'SAMPLE elsewhere'" % (self.fx.vault, self.fx.vault)}, ts2(15, 21))
+        b.result(tid, "[main 5a3e1f8] SAMPLE elsewhere", ts2(15, 21))
         os.utime(b.path, ((NOW2 - timedelta(minutes=30)).timestamp(),) * 2)
         rec = Recording(DayCase.STORY, day=DayCase.TELLING)
         r = self.fx.refresh("sampleapp", rec, now=NOW2)
@@ -2581,12 +2632,12 @@ class DayCase(Base):
                       "Open:\n[S1.open.1] SAMPLE: the run prompt waits for his word\n[S1.open.2] SAMPLE: the file format is not ruled\n"
                       "Decisions today:\n[S1.decision.1] Sang: SAMPLE: option two\n[S1.decision.2] Claude: SAMPLE: priced in days\n"
                       "Came out today for this project: nothing\n", text)
-        self.assertIn("=== S2 · SAMPLE index in four parts · nothing told today: this is how it stood at the end of 2026-10-17 ===\n"
+        self.assertIn("=== S2 · SAMPLE index in four parts · also worked on: SampleTool · nothing told today: this is how it stood at the end of 2026-10-17 ===\n"
                       "[S2.big_picture] SAMPLE: option two is picked.\n[S2.now] Doing then: SAMPLE: writing the prompt.\n"
                       "Open then:\n[S2.open.1] SAMPLE: the run prompt waits for his word\n", text)
-        self.assertIn("Came out today for this project: 1 commit\n", text)
+        self.assertIn("Came out today for this project: 1 commit; elsewhere: 1 commit\n", text)
         self.assertNotIn("live", text)
-        for never_sent in ("SAMPLE-HIS-WORDS", "go on", "part four", "(your words", "5a3e1f7"):   # no prompt, no quote, no transcript, no title of what came out
+        for never_sent in ("SAMPLE-HIS-WORDS", "go on", "part four", "(your words", "5a3e1f7", "SAMPLE elsewhere"):   # no prompt, no quote, no transcript, no title of what came out
             self.assertNotIn(never_sent, text)
 
     def test_an_item_that_rests_on_no_line_of_the_input_is_dropped(self):
@@ -2631,6 +2682,85 @@ class DayCase(Base):
         self.assertEqual(was, text)
         for v in views:
             self.assertEqual(story.day_input(who, "2026-10-17", story.day_sessions([dict(x, last=ts(4)) if x is v else x for x in views], who))[0], was)
+
+    def test_over_a_day_past_the_cut_a_tool_only_record_changes_nothing(self):
+        """The reviewer's probe: four sessions past the characters a telling reads; the oldest reads a file, and is now the last written to."""
+        long = dict(self.STORY, big_picture="SAMPLE " + "big " * 90, open=["SAMPLE-OPEN-%d " % n + "open " * 20 for n in range(8)],
+                    new_decisions=[{"text": "SAMPLE-CALL-%02d " % n + "call " * 35, "by": "claude", "quote": ""} for n in range(12)])
+        ts_ = [self.a_session("5e55100%d-aaaa-bbbb-cccc-000000000001" % n, ts(1, n), "SAMPLE: part %d" % n) for n in range(1, 5)]
+        rec, r = self.tell(long)
+        self.assertIn("more decisions not shown", rec.days[0])
+
+        def reads():
+            who = story.project_of("sampleapp", self.fx.projects())
+            return story.day_input(who, "2026-10-17", story.day_sessions(self.fx.view("sampleapp", detail=True)["sessions"], who))[0]
+        self.assertEqual(reads(), rec.days[0])
+        for cmd, out in (("Read", "a"), ("Bash", "[main 5a3e1f9] SAMPLE late")):       # a file read, then a commit: tools alone, the second counted
+            ts_[0].result(ts_[0].tool(cmd, {"file_path": "a.txt", "command": 'git commit -q -m "SAMPLE late"'}, ts(4)), out, ts(4, 1))
+            r = self.fx.refresh("sampleapp", never)
+            self.assertEqual((r["errors"], r["day"], self.telling()["stale"]), ([], {"told": False, "cost_usd": 0.0}, False), cmd)
+            was, now = rec.days[0].split("\n"), reads().split("\n")
+            self.assertEqual([x for x in now if not x.startswith("Came out")], [x for x in was if not x.startswith("Came out")], cmd)
+        self.assertEqual(now.count("Came out today for this project: 1 commit"), 1)    # how much came out is sent, and decides nothing
+
+    def test_it_is_told_again_exactly_when_the_page_says_a_story_changed(self):
+        t = self.a_session()
+        self.tell()
+        p = self.story_file(t)
+        whole = json.loads(p.read_text())
+        words = {"headline": "SAMPLE other", "big_picture": "SAMPLE other.", "now": "SAMPLE other", "open": ["SAMPLE other"], "route": [{"label": "Other", "state": "now"}],
+                 "decisions": whole["story"]["decisions"][:1]}
+        for part, other in words.items():
+            p.write_text(json.dumps(dict(whole, story=dict(whole["story"], **{part: other}))))
+            self.assertTrue(self.telling()["stale"], part)
+            self.assertEqual(self.tell()[1]["day"]["told"], True, part)
+            self.assertFalse(self.telling()["stale"], part)
+        kept = json.loads(p.read_text())
+        p.write_text(json.dumps(dict(kept, projects=["sampleapp", "sampletool"], story=dict(kept["story"], outputs=[
+            {"kind": "note", "key": "01_Projects/SampleApp/9.md", "ref": "01_Projects/SampleApp/9.md", "text": "SAMPLE", "at": ts(3), "created": True}]))))
+        self.assertFalse(self.telling()["stale"])                      # what came out, and where else it worked, are sent and are no story's words
+        self.assertEqual(self.fx.refresh("sampleapp", never)["day"], {"told": False, "cost_usd": 0.0})
+
+    def test_a_day_of_tools_alone_leaves_the_last_telling_standing(self):
+        t = self.a_session()
+        self.tell()
+        CarriedCase.tools_only(self, t, ts2(15, 30), NOW2, "5a3e1f1")
+        r = self.fx.refresh("sampleapp", never, now=NOW2)              # every session has only its line: nothing to tell that is not told
+        self.assertEqual((r["errors"], r["cost_usd"], r["day"]), ([], 0.0, {"told": False, "cost_usd": 0.0}))
+        self.assertEqual((self.telling(now=NOW2)["day"], self.path("2026-10-18").exists()), ("2026-10-17", False))
+        self.path().unlink()                                           # with none kept before, the day is told once from the lines
+        rec, r = self.tell(day={"standing": "SAMPLE: as it stood."}, now=NOW2)
+        self.assertEqual((len(rec.prompts), len(rec.days), r["day"]["told"], self.telling(now=NOW2)["day"]), (0, 1, True, "2026-10-18"))
+        self.assertIn("nothing told today: this is how it stood at the end of 2026-10-17", rec.days[0])
+        CarriedCase.tools_only(self, t, ts2(15, 40), NOW2, "5a3e1f2")
+        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["day"], {"told": False, "cost_usd": 0.0})
+
+    def test_a_telling_of_another_shape_is_one_that_cannot_be_read(self):
+        t = self.a_session()
+        self.tell()
+        whole = json.loads(self.path().read_text())
+        item = whole["telling"]["waiting"][0]
+        bad = [{"waiting": ["SAMPLE: a bare line"]}, {"next": [dict(item, refs="S1.open.1")]}, {"next": [dict(item, refs=[])]}, {"waiting": [dict(item, text=7)]},
+               {"waiting": [dict(item, sessions=[7])]}, {"waiting": [dict(item, days="2026-10-17")]}, {"waiting": [dict(item, days=[])]},
+               {"waiting": [dict(item, since="SAMPLE")]}, {"sessions": [{"id": self.A}]}, {"sessions": ["SAMPLE"]}, {"told_at": None}, {"told_at": "SAMPLE"},
+               {"cost_usd": "SAMPLE"}, {"standing": ""}]
+        for part in bad:
+            text = json.dumps(dict(whole, telling=dict(whole["telling"], **part)))
+            self.path().write_text(text)
+            v = self.fx.view("sampleapp")
+            self.assertEqual((v["telling"], v["telling_unreadable"]), (None, str(self.path())), part)
+            self.assertIsNone(self.telling(now=NOW2), part)           # it stands in for nothing, and no input reads it
+        self.assertIn("The day cannot be read", self.cli("sampleapp"))
+        self.tell()
+        self.assertEqual((self.telling()["standing"], self.path().with_name("sampleapp.json.unreadable").read_text()), (self.TELLING["standing"], text))
+        self.path().write_text(text)
+        self.goes_on(t, "SAMPLE: go on", ts2(15, 10), NOW2)
+        rec, r = self.tell(now=NOW2)
+        self.assertEqual((r["errors"], r["day"]["told"]), ([], True))
+        self.assertIn("The last telling before today: none is kept.", rec.days[0])
+        old = {k: v for k, v in item.items() if k != "days"}          # one kept before its items had days is whole
+        self.path().write_text(json.dumps(dict(whole, telling=dict(whole["telling"], waiting=[old]))))
+        self.assertEqual(self.telling()["waiting"], [old])
 
     def test_no_session_with_words_no_telling(self):
         t = self.a_session()
@@ -2961,6 +3091,7 @@ class OneProjectCase(Base):
         self.day_of("sampleapp")
         t.tool("Bash", {"command": "git -C %s add a.txt" % self.fx.repo}, ts2(15, 20))          # the next day: on this project alone
         os.utime(t.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        (self.fx.store_root / "stories" / "2026-10-17" / "day" / "sampleapp.json").unlink()     # with one kept before, a day of lines alone is not told
         self.assertIn(" · also worked on: SampleTool · nothing told today", self.day_of("sampleapp", now=NOW2))
         t.prompt("SAMPLE: go on here", ts2(15, 30))
         os.utime(t.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)

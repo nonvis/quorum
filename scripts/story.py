@@ -47,7 +47,7 @@ layout moves into its day's folder on first load.
 A session that began before today and has no words today carries the line it had on the latest kept day that
 has them (carried; $0), and its first words today are told knowing where it stood then (began_earlier). After
 a full refresh's checks the project's day is told in words, from the sessions' stories alone (tell_day): what is
-going on, what waits on Sang, where it can head next, for this project alone; one call when what it reads has changed, kept at
+going on, what waits on Sang, where it can head next, for this project alone; one call when a story's words have changed (day_words), kept at
 <store>/stories/<YYYY-MM-DD>/day/<project>.json. Python stdlib only (#98).
 """
 import contextlib
@@ -91,7 +91,7 @@ SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,80}$")
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKS_KEPT = 200
 # The project's day in words: about 3,000 tokens of stories at most, 4,000 with the rules (three real tellings: ~3 characters a token).
-DAY_CHARS, DAY_TOKENS = 9_000, 4000
+DAY_CHARS, OUT_CHARS, DAY_TOKENS = 9_600, 135, 4000       # OUT_CHARS of it for each session's line on how much came out
 STANDING_WORDS, WAITING_MAX, NEXT_MAX, ITEM_WORDS = 60, 5, 4, 20
 
 SYSREM = re.compile(r"<system-reminder>[\s\S]*?</system-reminder>", re.I)
@@ -1412,9 +1412,11 @@ def answered(js):
 
 
 def story_so_far(story, earlier=""):
-    if not (story["big_picture"] or story["decisions"] or story["open"]):
-        return "The story so far: nothing yet (this is the session's first part today)." + (" " + earlier if earlier else "")
-    out = ["The story so far:", "Big picture: %s" % (story["big_picture"] or "(none yet)")]
+    """The story as a check reads it, with where the session stood on an earlier day (`earlier`) until today's has words."""
+    earlier = " " + earlier if earlier and not has_words({"story": story}) else ""
+    if not (has_words({"story": story}) or story["decisions"] or story["open"]):
+        return "The story so far: nothing yet (this is the session's first part today)." + earlier
+    out = ["The story so far:" + earlier, "Big picture: %s" % (story["big_picture"] or "(none yet)")]
     if story.get("headline"):
         out.append("Headline: %s" % story["headline"])
     if story.get("route"):
@@ -2043,20 +2045,28 @@ def day_sessions(views, who):
         said = was or st
         if not (said.get("headline") or said.get("big_picture")):
             continue
-        items = (st.get("decisions") or []) + (st.get("outputs") or [])
         out.append({"id": v["id"], "from": was["day"] if was else None, "others": other_projects(v.get("projects"), who),
-                    "moved": max([x["at"] for x in items if x.get("at")] or [v.get("started") or ""]),     # by its story, never by what is running
+                    # when it last moved, by its story's words: never by its last record, nor by what came out
+                    "moved": max([d["at"] for d in st.get("decisions") or [] if d.get("at")] or [v.get("started") or ""]),
                     "title": said.get("headline") or re.split(r"(?<=[.!?])\s", said["big_picture"], maxsplit=1)[0],
                     "big_picture": said.get("big_picture") or "", "now": said.get("now") or "", "open": said.get("open") or [],
                     "route": st.get("route") or [], "decisions": st.get("decisions") or [], "outputs": came_out(st.get("outputs") or [], who)})
     return out
 
 
+def day_words(sess):
+    """What decides whether a day is told again, and whether the page says that a story changed: the sha256 of its stories' words
+    alone (a session with only its line from an earlier day gives that). Never what came out, where else a session worked,
+    or whether it is live."""
+    return hashlib.sha256(json.dumps([[s["id"], s["from"], s["title"], s["big_picture"], s["now"], [[x["label"], x["state"]] for x in s["route"]],
+                                       [[d["by"], d["text"]] for d in s["decisions"]], s["open"]] for s in sess], ensure_ascii=False).encode()).hexdigest()
+
+
 def day_input(who, day, sess, before=None):
     """What one telling reads: (the text, {ref: what it names} of the lines in it an item may rest on). Within DAY_CHARS, whole
     lines at a time: every session's head and big picture first, then what is open, the routes, Sang's decisions and
-    Claude's, the latest first and each session in turn. `before` is the last telling kept before the day (last_telling).
-    Nothing in it says whether a session is live: one gone quiet is not a story that changed."""
+    Claude's, the latest first and each session in turn. What survives the cut is chosen by the stories' words alone. `before` is
+    the last telling kept before the day (last_telling). Nothing in it says whether a session is live."""
     head, parts = ["The project's day: %s, %s (KST). It is still going on." % (who["name"], day), project_line(who)], {}
     if before:
         head += ["The last telling before today (%s): %s" % (before["day"], before["standing"])]
@@ -2078,7 +2088,6 @@ def day_input(who, day, sess, before=None):
         head_ = [label, _clip(s["title"], 160)] + (["also worked on: %s" % ", ".join(s["others"])] if s["others"] else [])
         head_ += ["nothing told today: this is how it stood at the end of %s" % s["from"]] if s["from"] else []
         line(0, 0, "head", "=== %s ===" % " · ".join(head_))
-        line(0, 1, "outputs", "Came out today for this project: %s" % s["outputs"])
         if s["big_picture"]:
             line(1, 0, "big_picture", "[%s.big_picture] %s" % (label, _clip(s["big_picture"], 400)), [("big_picture", s["big_picture"])])
         if s["now"]:
@@ -2094,8 +2103,9 @@ def day_input(who, day, sess, before=None):
             for turn_, (k, d) in enumerate(reversed(mine)):
                 line(rank, turn_, "decision", "[%s.decision.%d] %s: %s" % (label, k + 1, "Sang" if by else "Claude", _clip(d["text"], 200)),
                      [("decision.%d" % (k + 1), d["text"])])
-    # A session's own frame (its section heads, what it leaves out) is counted with its first line.
-    frame, room, kept = 100, DAY_CHARS - sum(len(x) + 1 for x in head) - 40, []
+    # A session's own frame is counted with its first line: its section heads, what it leaves out, and how much came out, which has
+    # the same room whatever it says, so that a commit moves no other line.
+    frame, room, kept = 100 + OUT_CHARS, DAY_CHARS - sum(len(x) + 1 for x in head) - 40, []
     for x in sorted(lines, key=lambda x: (x[0], x[1])):
         room -= len(x[3]) + 1 + (frame if x[2] == "head" else 0)
         if room < 0:
@@ -2106,10 +2116,10 @@ def day_input(who, day, sess, before=None):
         mine = [x for x in kept if x[1] == i]
         if not any(x[2] == "head" for x in mine):
             continue
-        of = {part: [x for x in mine if x[2] == part] for part in ("head", "big_picture", "now", "route", "open", "decision", "outputs")}
+        of = {part: [x for x in mine if x[2] == part] for part in ("head", "big_picture", "now", "route", "open", "decision")}
         out.append("")
         for part, total, words in (("head", 1, ""), ("big_picture", 0, ""), ("now", 0, ""), ("route", 0, ""), ("open", len(s["open"]), "open"),
-                                   ("decision", len(s["decisions"]), "decisions"), ("outputs", 0, "")):
+                                   ("decision", len(s["decisions"]), "decisions")):
             if part == "open":
                 out.append(("Open%s:" if total else "Open%s: nothing") % (" then" if s["from"] else ""))
             elif part == "decision" and total:
@@ -2118,6 +2128,7 @@ def day_input(who, day, sess, before=None):
             if words and total > len(of[part]):
                 out.append("(+%d more %s not shown)" % (total - len(of[part]), words))
             parts.update({ref: {"id": s["id"], "day": s["from"] or day, "text": text} for x in of[part] for ref, text in x[4]})
+        out.append(_clip("Came out today for this project: %s" % s["outputs"], OUT_CHARS - 1))
     left = len(sess) - sum(1 for x in kept if x[2] == "head")
     if left:
         out += ["", "(+%d more sessions not shown)" % left]
@@ -2180,16 +2191,35 @@ def day_path(sdir, pid, day):
     return Path(sdir) / day / "day" / ("%s.json" % pid)
 
 
+def _is_telling(t):
+    """A telling in the shape tell_day keeps, down to its items: what a hand edit or another version left is not handed on."""
+    def text(x):
+        return isinstance(x, str) and bool(x.strip())
+
+    def texts(x):
+        return isinstance(x, list) and bool(x) and all(text(y) for y in x)
+
+    def day(x):
+        return isinstance(x, str) and bool(DAY_RE.match(x))
+
+    def item(x):
+        return (isinstance(x, dict) and text(x.get("text")) and texts(x.get("refs")) and texts(x.get("sessions")) and ("since" not in x or day(x["since"]))
+                and ("days" not in x or (isinstance(x["days"], list) and len(x["days"]) == len(x["sessions"]) and all(day(y) for y in x["days"]))))
+
+    def session(x):
+        return isinstance(x, dict) and text(x.get("id")) and text(x.get("title")) and day(x.get("day"))
+    return (isinstance(t, dict) and text(t.get("standing")) and isinstance(t.get("cost_usd"), (int, float))
+            and isinstance(t.get("told_at"), str) and re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", t["told_at"]) is not None
+            and all(isinstance(t.get(k), list) and all(map(ok, t[k])) for k, ok in (("waiting", item), ("next", item), ("sessions", session))))
+
+
 def load_day(p):
-    """What day_path holds: {sha, telling, …}; None when there is none or it cannot be read."""
+    """What day_path holds: {sha, telling, …}; None when there is none or it cannot be read (_is_telling)."""
     try:
         o = json.loads(Path(p).read_text())
     except (OSError, ValueError):
         return None
-    t = o.get("telling") if isinstance(o, dict) else None
-    ok = isinstance(t, dict) and isinstance(t.get("standing"), str) and all(
-        isinstance(t.get(k), list) and all(isinstance(x, dict) for x in t[k]) for k in ("waiting", "next", "sessions"))
-    return o if ok else None
+    return o if isinstance(o, dict) and _is_telling(o.get("telling")) else None
 
 
 def _stands(sdir, sid, day, part):
@@ -2227,21 +2257,17 @@ def last_telling(sdir, pid, day):
     if not kept:
         return None
     t = kept["telling"]
-    at = {s.get("id"): s.get("day") for s in t["sessions"]}
+    at = {s["id"]: s["day"] for s in t["sessions"]}
 
     def items(key):
         for n, x in enumerate(t[key], 1):
-            refs, ids = x.get("refs") or [], x.get("sessions") or []
+            refs, ids = x["refs"], x["sessions"]
             days = x.get("days") or [at.get(i) for i in ids]           # a telling kept before its items had days
             lines = [str(r).partition(".")[::2] for r in refs]         # (S1, open.3)
             where = dict(zip(dict.fromkeys(label for label, _part in lines), zip(ids, days)))
-            if refs and all(label in where and _stands(sdir, *where[label], part) for label, part in lines):
-                yield n, {"text": x.get("text") or "", "refs": refs, "sessions": ids, "days": days, "since": x.get("since") or on}
+            if all(label in where and _stands(sdir, *where[label], part) for label, part in lines):
+                yield n, {"text": x["text"], "refs": refs, "sessions": ids, "days": days, "since": x.get("since") or on}
     return {"day": on, "standing": t["standing"], "sessions": t["sessions"], "waiting": list(items("waiting")), "next": list(items("next"))}
-
-
-def _sha(text):
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 @contextlib.contextmanager
@@ -2267,19 +2293,23 @@ def _fake_day(sess, parts):
 
 
 def tell_day(pid, projects, sdir, day, views, now, transport=None, log=None):
-    """The project's day in words, from its sessions' stories (`views`: today_views with its detail): ONE call when what it reads is
-    not what the kept telling read, else none ($0). Returns {"told", "cost_usd"}, or None when no session has words yet. A
-    ModelError (CallsStopped included) leaves the kept telling as it was."""
+    """The project's day in words, from its sessions' stories (`views`: today_views with its detail): ONE call when their words are
+    not the ones the kept telling was told from (day_words), which is when the page says that a story changed; else none
+    ($0). With none kept, one, unless every session has only its line from an earlier day and a telling is kept from before:
+    that one still stands. Returns {"told", "cost_usd"}, or None when no session has words yet. A ModelError (CallsStopped
+    included) leaves the kept telling as it was."""
     who = project_of(pid, projects)
     sess = day_sessions(views, who)
     if not sess:
         return None
     before = last_telling(sdir, pid, day)
-    user, parts = day_input(who, day, sess, before)
     p = day_path(sdir, pid, day)
+    if before and not p.exists() and all(s["from"] for s in sess):
+        return {"told": False, "cost_usd": 0.0}
+    user, parts = day_input(who, day, sess, before)
     with _one_at_a_time(p):
         kept = load_day(p)
-        if kept and kept.get("sha") == _sha(user):
+        if kept and kept.get("sha") == day_words(sess):
             return {"told": False, "cost_usd": 0.0}
         r = model_api.call(DAY_SYSTEM, user, schema=DAY_SCHEMA, max_tokens=DAY_TOKENS, effort=EFFORT, purpose="day", transport=transport,
                            now=now, fake_reply=_fake_day(sess, parts))
@@ -2292,7 +2322,7 @@ def tell_day(pid, projects, sdir, day, views, now, transport=None, log=None):
         known += [s for s in (before or {}).get("sessions") or [] if s.get("id") not in {x["id"] for x in known}]
         t.update(sessions=[s for s in known if s["id"] in on],
                  told_at=_iso(now), model=r.get("model"), cost_usd=round(float(r["cost_usd"] or 0.0), 6))
-        o = {"v": 1, "project": pid, "day": day, "sha": _sha(user), "dropped": dropped,
+        o = {"v": 1, "project": pid, "day": day, "sha": day_words(sess), "dropped": dropped,
              "tokens": {"in": int(u.get("input_tokens") or 0), "out": int(u.get("output_tokens") or 0)}, "telling": t}
         tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
         tmp.write_text(json.dumps(o, indent=1, ensure_ascii=False) + "\n")
@@ -2315,8 +2345,7 @@ def telling_view(pid, projects, sdir, day, views=None):
     kept, on, stale = load_day(p), day, False
     if views is not None:
         if kept:
-            who = project_of(pid, projects)
-            stale = kept.get("sha") != _sha(day_input(who, day, day_sessions(views, who), last_telling(sdir, pid, day))[0])
+            stale = kept.get("sha") != day_words(day_sessions(views, project_of(pid, projects)))
         else:
             on, kept = _day_before(sdir, pid, day)
     out = {"telling": None}
@@ -2396,7 +2425,8 @@ def kept_window(now=None):
 def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False):
     """An earlier kept day of the project (#151), read from the store alone ($0 and read only: no transcript,
     no sweep, nothing written): each story told that day that names the project, newest activity first, never
-    live, nothing pending; and under `unreadable`, when there are any, the day's files that could not be read (whose
+    live, nothing pending; one with no words that day that has them on a kept day before it has `carried` too, as today's
+    read gives it, whether or not anything came out of it; and under `unreadable`, when there are any, the day's files that could not be read (whose
     they are is in them). A day that is not one of the days kept, or not a date, is a ValueError."""
     if not isinstance(day, str) or not DAY_RE.match(day) or day not in kept_window(now):
         raise ValueError("not one of the days kept: %r" % (day,))
@@ -2404,11 +2434,15 @@ def day_story(pid, projects, vault, day, store_root=None, now=None, detail=False
     for f in day_files(stories_dir(store_root), day):
         st = load_state(f)
         ps = st.get("projects") if st else None
-        if not st or st.get("day") != day or not _told(st) or pid not in (ps if isinstance(ps, list) else []):
+        if not st or st.get("day") != day or pid not in (ps if isinstance(ps, list) else []):
+            continue
+        stood = None if has_words(st) else carried(stories_dir(store_root), f.stem, day)
+        if not (stood or _told(st)):
             continue
         s = {"id": f.stem, "started": st.get("started"), "last": st.get("last"), "live": False, "prompt": None,
              "cwd": None, "size": st["offset"], "start": None, "subs": {}}
-        views.append(session_view(s, st, detail, vault=_real(vault)))
+        view = session_view(s, st, detail, vault=_real(vault))
+        views.append(dict(view, carried=stood) if stood else view)
     views.sort(key=lambda x: x.get("last") or "", reverse=True)
     v = dict({"project": pid, "name": projects[pid]["name"], "day": day, "sessions": views},
              **telling_view(pid, projects, stories_dir(store_root), day))
