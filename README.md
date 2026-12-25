@@ -256,9 +256,12 @@ sessions, for an owner who wants the high-level view, not the code.
   text kept at the last check) and the model is told that some of the lines may be
   another session's. Both are bounded per note and per check. The first check of a day
   says in one line when the session began, if that was before today, and what its last
-  kept story was about. No repo history, no source. The Agent tab names these kinds to
-  the owner (`SENT_LINE` in `scripts/radio_web.py`), and a test holds a session's lines
-  to that sentence. Nothing new → no call, $0. A long
+  kept story was about, and a check names the notes that came out before and are gone from
+  the vault (their paths only). No repo history, no source. The Agent tab names every one of
+  these kinds to the owner (`SENT_LINE` in `scripts/radio_web.py`: with the transcript's
+  kinds, the story so far, a note's title and summary, another session's message that starts
+  a turn, the earlier-day line and the gone notes' names), and a test holds a session's lines
+  and each kind to that sentence. Nothing new → no call, $0. A long
   first part is cut into chunks of about 68K tokens, one call each, in order. A
   file shorter than where the last check stopped, or another record there,
   rebuilds from today's start. One structured-output call per chunk (effort

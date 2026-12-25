@@ -561,7 +561,11 @@ class SentLineCase(Base):
     def test_every_line_is_of_a_kind_the_owner_was_told(self):
         for kind in ("your prompts", "Claude's replies", "the names of the tools it used with their short arguments",
                      "the first %d characters of each tool's output" % story.RESULT_CHARS, "subagents' reports",
-                     "the lines added to the vault notes a session wrote"):
+                     "another session's message when it starts a turn",
+                     "the lines added to the vault notes a session wrote", "with each note's title and summary",
+                     "the story so far",
+                     "one line saying when a session began, if that was before today, with what its last kept story was about",
+                     "the names of notes that are gone from the vault"):
             self.assertIn(kind, radio_web.SENT_LINE)
         t = self.fx.a_day()
         long = "SAMPLE " * 400
