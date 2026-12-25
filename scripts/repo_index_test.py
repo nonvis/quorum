@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/repo_index.py (step 3). Run: python3 scripts/repo_index_test.py"""
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -169,6 +170,72 @@ class RepoIndexCase(unittest.TestCase):
         write(self.repo, "README.md", "# Alpha\n\nquokka\n")
         self.idx.refresh()
         self.assertEqual(self.idx.search("quokka"), [])
+
+    # -- two refreshes at once --------------------------------------------------
+    def other(self):
+        """A second index on the same repo: what another quorum process holds."""
+        idx = ri.RepoIndex(self.repo)
+        self.addCleanup(idx.close)
+        idx.db.execute("PRAGMA busy_timeout = 0")
+        return idx
+
+    def refresh_beside(self, step):
+        """self.idx.refresh(), with another refresh tried at its first `step`: it has read
+        the known rows and written nothing yet. Then the other one again, had it to wait."""
+        other, run = self.other(), getattr(self.idx, step)
+
+        def late(arg):
+            setattr(self.idx, step, run)
+            try:
+                other.refresh()
+            except sqlite3.OperationalError:
+                pass  # database is locked
+            return run(arg)
+        setattr(self.idx, step, late)
+        self.idx.refresh()
+        self.assertEqual(other.refresh()["files"], 0)
+
+    def assert_index_is_whole(self):
+        """The rows a rebuild gives, a row with no file (None) included."""
+        def rows():
+            by_file = "SELECT f.path, %s FROM %s x LEFT JOIN files f ON f.id = x.%s"
+            return [sorted(map(repr, map(tuple, self.idx.db.execute(q)))) for q in (
+                "SELECT path, blob, kind FROM files",
+                by_file % ("x.path, x.title, x.body", "docs", "rowid"),
+                by_file % ("x.name, x.kind, x.line", "symbols", "file"),
+                by_file % ("x.name, x.line, x.col, x.role", "occ", "file"),
+                by_file % ("x.spec, x.kind", "deps", "file"),
+                "SELECT * FROM commits", "SELECT * FROM commits_fts")]
+        now = rows()
+        self.idx.refresh(rebuild=True)
+        self.assertEqual(now, rows())
+
+    def test_two_refreshes_that_find_the_same_new_file_both_finish(self):
+        write(self.repo, "src/new.py", "import lease\n\ndef sample():\n    pass\n")
+        self.commit("new file")
+        self.refresh_beside("_cat")
+        self.assert_index_is_whole()
+
+    def test_two_refreshes_that_find_the_same_changed_file_both_finish(self):
+        write(self.repo, "src/lease.py", "def shorten_lease(x):\n    return x\n")
+        self.commit("lease: shorten")
+        self.refresh_beside("_drop")
+        self.assert_index_is_whole()
+
+    def test_a_refresh_waits_out_a_whole_build_and_only_when_head_moved(self):
+        wait = self.idx.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertGreaterEqual(wait, 30000)  # a whole build takes 12 s on the largest repo
+        self.idx.db.execute("PRAGMA busy_timeout = 0")
+        writer = self.other().db
+        writer.execute("BEGIN IMMEDIATE")
+        self.assertEqual(self.idx.refresh()["files"], 0)  # nothing to write: no lock
+        write(self.repo, "src/new.py", "def sample():\n    pass\n")
+        self.commit("new file")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.idx.refresh()
+        writer.rollback()
+        self.assertEqual(self.idx.refresh()["files"], 1)
+        self.assert_index_is_whole()
 
 
 class OptInCase(unittest.TestCase):

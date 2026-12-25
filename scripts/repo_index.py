@@ -37,7 +37,7 @@ from pathlib import Path
 
 import repo_deps
 from repo_deps import is_test_path  # noqa: F401  (re-exported)
-from vault_index import fts_query, query_terms
+from vault_index import LOCK_WAIT, fts_query, query_terms
 
 SCHEMA_VERSION = "4"
 # What the rows contain depends on the extraction code, not only the schema: a lexer or
@@ -379,7 +379,7 @@ class RepoIndex:
         gi = qdir / ".gitignore"
         if not gi.exists():
             gi.write_text("*\n")
-        self.db = sqlite3.connect(str(qdir / "index.db"))
+        self.db = sqlite3.connect(str(qdir / "index.db"), timeout=LOCK_WAIT)
         self.db.row_factory = sqlite3.Row
         self._schema()
 
@@ -422,20 +422,27 @@ class RepoIndex:
         return r[0] if r else None
 
     # -- refresh --------------------------------------------------------------
+    def _head(self):
+        head = git(self.repo, "rev-parse", "--verify", "-q", "HEAD")
+        return head.decode().strip() if head else ""
+
     def refresh(self, rebuild=False):
         c = self.db
-        if rebuild:
-            for t in TABLES:
-                c.execute("DELETE FROM %s" % t)
-            c.execute("DELETE FROM meta WHERE key='head'")
-        head = git(self.repo, "rev-parse", "--verify", "-q", "HEAD")
-        head = head.decode().strip() if head else ""
-        if head and head == self._meta("head"):
+        head = self._head()
+        if head and head == self._meta("head") and not rebuild:
             return {"files": 0, "commits": 0, "head": head}
-        nfiles = self._refresh_files() if head else 0
-        ncommits = self._refresh_commits(head) if head else 0
-        c.execute("INSERT OR REPLACE INTO meta VALUES('head', ?)", (head,))
-        c.commit()
+        with c:  # commits; an error rolls the half-done change back
+            # Another process may be indexing this head: wait for its write before any
+            # row is read, so what it did is seen as done (and HEAD may have moved).
+            c.execute("BEGIN IMMEDIATE")
+            head = self._head()
+            if rebuild:
+                for t in TABLES:
+                    c.execute("DELETE FROM %s" % t)
+                c.execute("DELETE FROM meta WHERE key='head'")
+            nfiles = self._refresh_files() if head else 0
+            ncommits = self._refresh_commits(head) if head else 0
+            c.execute("INSERT OR REPLACE INTO meta VALUES('head', ?)", (head,))
         if rebuild:
             c.execute("VACUUM")
         return {"files": nfiles, "commits": ncommits, "head": head}
