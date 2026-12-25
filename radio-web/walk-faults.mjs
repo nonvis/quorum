@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Radio Studio's failing states, walked in headless Chrome (make web-walk, after walk.mjs; node 22 or later, no dependency).
 //
-// walk.mjs holds the healthy page. This one breaks something and holds what every tab says then: what happened and
+// walk.mjs holds the healthy pages. This one breaks something and holds what every tab says then: what happened and
 // the one thing to do, no spinner that never ends, no error of the page's own; and that nothing told is lost or paid twice.
-// It serves the SAMPLE day (scripts/story_sample.py, three sessions with something new) with scripts/radio_web.py --fake,
+// It serves the SAMPLE week (scripts/story_sample.py; three sessions with something new) with scripts/radio_web.py --fake,
 // where QUORUM_MODEL_FAKE_API points the real door (the key on file, the cap, the ledger, the retries, urllib) at a
 // scripted API of its own on 127.0.0.1. Each state starts from the same store and config, and is one check:
 //   (healthy)    the control: three sessions told by three calls, and no line over the tabs

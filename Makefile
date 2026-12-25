@@ -11,7 +11,7 @@ test: ## Run every python test, then the web app's tests when it is installed
 web-test: ## Typecheck + unit-test Radio Studio's app
 	@echo "== radio-web" && cd radio-web && npm run --silent typecheck && npm test --silent
 
-web-walk: ## Walk Story's page, then the failing states, in headless Chrome on a SAMPLE day (after a change under radio-web/src)
+web-walk: ## Walk Story's and Trend's pages, then the failing states, in headless Chrome on a SAMPLE week (after a change under radio-web/src)
 	@node radio-web/walk.mjs
 	@node radio-web/walk-faults.mjs
 

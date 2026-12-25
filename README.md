@@ -322,8 +322,9 @@ project from the stories kept each day (`scripts/trend.py`):
   About a cent or two.
 - **Kept** in `.quorum/radio/trends/<project>.json` under the sha256 of what was
   sent: a press with nothing new returns it at $0; a new or changed story (or the
-  window moving on) makes it stale until told again. Under the cap. One that cannot be read is moved to
-  `<project>.json.unreadable` when the week is told again.
+  window moving on) makes it stale until told again. Under the cap. A told week that cannot be
+  read, and how many of the days' stories cannot, is said above the week; telling it again moves the
+  broken file to `<project>.json.unreadable`.
 - **The page is a picture of the week**: seven day columns with each day's sessions, whose decisions and what came
   out (told or not, $0; a day opens on Story), and under them, once told, each thread as a lane over its days, what
   was built on an earlier decision as a dashed link, each open item from its day to today with its age, and what
@@ -445,12 +446,13 @@ model. It is never a login item and never restarts itself.
   that does not exist is an error), node before 22, or `radio-web` not installed. A headline's width is
   the host's font's (the app bundles none), so the headline check names the font it measured.
 - **The failing states** are the second half of `make web-walk` (`radio-web/walk-faults.mjs`, about a
-  minute; it does not run when the first half is red): the same SAMPLE day with something broken, and one
+  minute; it does not run when the first half is red): the same SAMPLE week with something broken, and one
   check for each state: no key, a refused key, the cap, a spend ledger cut short, a busy API, no answer in
   time, an answer that is not JSON, cut off or of another shape, no network, the server stopped during a
-  check, a terms list and kept stories cut short, and a healthy control. Each holds what every tab says and
-  that it says what to do, no endless spinner, no error of the page's own (Chrome's own lines for requests
-  the check made fail are printed with their count), and that nothing told is lost or paid for twice. The
+  check, a terms list, kept stories and the told week cut short, and a healthy control. Each holds what every
+  tab says and that it says what to do, no endless spinner, no error of the page's own (Chrome's own lines
+  for requests the check made fail are printed with their count), and that nothing told, a week told before
+  included, is lost or paid for twice. The
   fake is the real door there: `QUORUM_MODEL_FAKE_API=http://127.0.0.1:<port>`, read only under `--fake`
   and only with a `QUORUM_CONFIG_DIR` of its own, points the key, the cap, the ledger and the retries at an
   API the walk scripts. The verdict line is `FAULTS GREEN` or `FAULTS RED`.
