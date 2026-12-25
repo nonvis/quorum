@@ -120,6 +120,8 @@ class SampleCase(unittest.TestCase):
         self.assertEqual([(x["day"], x["thread"]) for x in t["finished"]], [(story_sample.DAY, 1), (story_sample.EARLIER, 3), (story_sample.DAY, None)])
         self.assertEqual([x["thread"] for x in t["still_open"]], [None, 1, None, 1, 0, None, None])
         self.assertGreater(max(len(x["text"]) for x in t["still_open"]), 100)             # one longer than its line
+        words = [len(t[k].split()) for k in ("overview", "heading")]                      # as long as a real week's: the page reads both in place
+        self.assertTrue(95 <= words[0] <= 110 and 32 <= words[1] <= 40, words)
         self.assertEqual(Path(self.info["trend"]["file"]), trend.trend_path(story_sample.PROJECT, self.fx.store_root).resolve())
 
     def test_the_week_is_not_on_the_day_s_ledger(self):

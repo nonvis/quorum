@@ -389,7 +389,9 @@ def _week(fx):
 TREND = {
     "overview": "SAMPLE: the week moved the order ledgers onto monthly tables and put the checkout page on one screen. It began with a sketch and a "
                 "count, and both became built work by the weekend. The night gate, red one night in three, was traced to one walk and is green "
-                "again. The export has its plan and waits for your word. Two of the ledger move's three stages are merged, and the third is next.",
+                "again. The export has its plan and waits for your word. You asked for steps small enough to undo, and that held all week: nothing "
+                "was built before it was drawn or counted, and nothing had to be taken back. Two of the ledger move's three stages are merged, and "
+                "the third is next.",
     "threads": [
         {"title": "SAMPLE order ledgers onto monthly tables", "days": [WEEK[2], WEEK[4], DAY],
          "text": "On Tuesday the SAMPLE ledgers were counted and a month turned out to fit one table. On Thursday you asked for a move in three "
@@ -422,7 +424,7 @@ TREND = {
         {"text": "SAMPLE: the export's run prompt waits for his word before anything is started", "since": DAY},
         {"text": "SAMPLE: the announcement of v0.42", "since": DAY}],
     "heading": "SAMPLE: stage three of the ledgers move comes next, then the export by option two once you say go. The phone-width pass and the "
-               "announcement are small and can go in between.",
+               "announcement are both small and can go in between at any time.",
 }
 
 
