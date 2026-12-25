@@ -1239,8 +1239,11 @@ class DaysCase(Base):
         self.assertNotIn("SAMPLE-DAY-TWO", close)
         self.assertIn("SAMPLE-DAY-TWO", two)
         self.assertIn("nothing yet", two)                              # day two starts with no story so far
-        for gone in ("SAMPLE-EVENING", "SAMPLE day one", "SAMPLE-OPEN"):
+        self.assertIn("The session began before today, on 2026-10-17 at 10:00 KST (its story then: SAMPLE day one, evening too); "
+                      "that part is not shown", two)
+        for gone in ("SAMPLE-EVENING", "SAMPLE-OPEN"):
             self.assertNotIn(gone, two)
+        self.assertEqual(two.count("SAMPLE day one"), 1)
         st1 = json.loads(p1.read_text())
         self.assertEqual((st1["story"]["big_picture"], st1["story"]["open"]), ("SAMPLE day one, evening too", ["SAMPLE-OPEN-EVENING"]))
         self.assertEqual((st1["offset"], st1["last"]), (midnight, ts(14, 59, 58)))
@@ -1364,6 +1367,122 @@ class DaysCase(Base):
         self.assertEqual(sorted(x.name for x in d.iterdir() if x.is_dir()), ["2026-10-04", "2026-10-09", "2026-10-17"])
         self.assertEqual(sorted(x.name for x in d.glob("*.json")), [stray_new.name])
         self.assertTrue((d / "2026-10-09").is_dir())                     # an 8-day-old day of stories stays
+
+
+class NoteFactsCase(Base):
+    """Who made a note, whether it is still there, and that a session began before today: facts code can tell."""
+    CARD = "01_Projects/SampleApp/40 - SAMPLE Card.md"
+
+    def start(self):
+        t = self.fx.session(self.fx.vault)
+        t.prompt("SAMPLE: mark the card built", ts(1))
+        return t
+
+    def touch(self, t, rel, at, made=False):
+        """The session's own Edit of a note, or the Write that made it, with what Claude Code keeps beside the result."""
+        p = str(self.fx.vault / rel)
+        tid = t.tool("Write" if made else "Edit", {"file_path": p}, at)
+        t.add({"type": "user", "timestamp": at, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "done"}]},
+            "toolUseResult": dict({"filePath": p, "structuredPatch": []}, **({"type": "create"} if made else {}))})
+
+    def told(self, t, rel=CARD):
+        """(new or edited as the model is told, as the story keeps it) after a check."""
+        t.say("SAMPLE-SAID", ts(4))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        part = rec.prompts[0].split("<<<note ref " + rel)[1].split(">>>")[0]
+        st = json.loads((self.fx.store_root / "stories" / "2026-10-17" / ("%s.json" % t.sid)).read_text())
+        return "new today" in part, next(o for o in st["story"]["outputs"] if o["key"] == rel)["created"]
+
+    def test_a_note_another_session_made_today_is_edited_not_new(self):
+        t = self.start()
+        self.fx.note(self.CARD, "SAMPLE-OTHER\n")
+        self.fx.commit("2026-10-17T01:30:00Z")                             # another session's, after this one's day began
+        self.touch(t, self.CARD, ts(3))
+        self.assertEqual(self.told(t), (False, False))
+
+    def test_one_another_session_made_and_did_not_commit_is_edited_too(self):
+        t = self.start()
+        self.fx.note(self.CARD, "SAMPLE-OTHER\n")
+        self.touch(t, self.CARD, ts(3))                                    # its first touch is an edit: it was there
+        self.assertEqual(self.told(t), (False, False))
+
+    def test_a_note_its_own_write_made_is_new_and_stays_so_when_it_is_edited_later(self):
+        t = self.start()
+        self.fx.note(self.CARD, "SAMPLE\n")
+        self.touch(t, self.CARD, ts(1, 1), made=True)
+        self.fx.commit(ts(1, 2))
+        self.touch(t, self.CARD, ts(1, 3))
+        self.assertEqual(self.told(t), (True, True))
+        self.fx.note(self.CARD, "SAMPLE\nSAMPLE-MORE\n")
+        self.touch(t, self.CARD, ts(2))
+        self.assertEqual(self.told(t), (True, True))
+
+    def test_a_note_its_own_script_made_is_new_and_one_it_only_read_first_is_not(self):
+        t = self.start()
+        t.tool("Bash", {"command": "cat > '%s' <<E\nSAMPLE\nE" % self.CARD}, ts(1, 1))
+        self.fx.note(self.CARD, "SAMPLE\n")
+        self.fx.commit(ts(1, 2))
+        self.touch(t, self.CARD, ts(1, 3))
+        self.assertEqual(self.told(t), (True, True))
+        moved = "01_Projects/SampleApp/39 - SAMPLE Moved.md"              # renamed and rewritten in one second by a script
+        t.add({"type": "api-request-blob", "message": {"content": [{"type": "tool_use", "id": "x", "name": "Bash",
+                                                                    "input": {"command": "cat '%s'" % moved}}]}})     # not a call
+        t.tool("Bash", {"command": "git mv SAMPLE.md '%s'" % moved}, ts(2))
+        self.fx.note(moved, "SAMPLE\n")
+        self.touch(t, moved, ts(2))
+        self.assertEqual(self.told(t, moved), (True, True))
+        other = "01_Projects/SampleApp/41 - SAMPLE Other.md"
+        self.fx.note(other, "SAMPLE-OTHER\n")
+        self.fx.commit("2026-10-17T01:30:00Z")
+        t.tool("Bash", {"command": "cat '%s'" % other}, ts(3))
+        self.touch(t, other, ts(3, 1))
+        self.assertEqual(self.told(t, other), (False, False))
+
+    def test_a_note_that_is_gone_leaves_what_came_out_and_the_model_is_told(self):
+        t = self.start()
+        p = self.fx.note(self.CARD, "SAMPLE\n")
+        self.touch(t, self.CARD, ts(1, 1), made=True)
+        self.fx.refresh("sampleapp", Recording({"big_picture": "bp", "output_lines": [{"ref": self.CARD, "text": "SAMPLE: the card"}]}))
+        refs = lambda: [o["ref"] for o in self.fx.view("sampleapp")["sessions"][0]["story"]["outputs"]]
+        self.assertEqual(refs(), [self.CARD])
+        t.tool("Bash", {"command": "git rm -q '%s'" % self.CARD}, ts(2))
+        p.unlink()
+        t.say("SAMPLE: built, the card is removed.", ts(2, 1))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(refs(), [])
+        self.assertIn("no longer in the vault", rec.prompts[0])
+        self.assertIn("  - " + self.CARD, rec.prompts[0])
+        t.say("SAMPLE: more.", ts(2, 2))
+        self.fx.refresh("sampleapp", rec)
+        self.assertNotIn("no longer in the vault", rec.prompts[1])         # told once
+        self.fx.note(self.CARD, "SAMPLE again\n")
+        self.touch(t, self.CARD, ts(3), made=True)
+        self.fx.refresh("sampleapp", rec)
+        self.assertEqual(refs(), [self.CARD])                              # it is back
+
+    def test_a_session_that_began_before_today_is_told_so_once(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE-NIGHT question one", "2026-10-16T14:10:00.000Z")  # 23:10 KST, the day before
+        t.say("SAMPLE answer one.", "2026-10-16T14:11:00.000Z")
+        t.prompt("SAMPLE question two", ts(1))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertIn("nothing yet (this is the session's first part today). The session began before today, on 2026-10-16 at "
+                      "23:10 KST; that part is not shown and is not today's work.", rec.prompts[0])
+        self.assertNotIn("SAMPLE-NIGHT", rec.prompts[0])
+        t.say("SAMPLE answer two.", ts(1, 1))
+        self.fx.refresh("sampleapp", rec)
+        self.assertNotIn("before today", rec.prompts[1])
+
+    def test_a_session_that_began_today_is_not(self):
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE question", ts(1))
+        rec = Recording({"big_picture": "bp"})
+        self.fx.refresh("sampleapp", rec)
+        self.assertNotIn("before today", rec.prompts[0])
 
 
 class TellCase(Base):

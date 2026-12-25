@@ -722,6 +722,7 @@ def read_span(path, offset, size, tools, vault, home):
               "ts": r.get("timestamp"), "lines": [], "prompt": None, "text": False, "writes": [], "outputs": [],
               "tadd": {}, "tpop": []}
         items.append(it)
+        it["touches"] = file_touch(r) + commands_run(r)
         t, cwd, ts = r.get("type"), r.get("cwd"), r.get("timestamp")
         if t == "user" and r.get("isCompactSummary"):       # its words are Claude Code's: never his prompt or his quote
             it["text"] = True
@@ -802,6 +803,23 @@ def read_span(path, offset, size, tools, vault, home):
     return items
 
 
+def file_touch(r):
+    """[(ts, "made" or "changed", path)] when a record is the result of the session's own Write or Edit (Claude Code keeps the
+    file's path and patch beside it, and says when the Write made the file), else []."""
+    u = r.get("toolUseResult")
+    if r.get("type") != "user" or not isinstance(u, dict) or not isinstance(u.get("filePath"), str) \
+            or not isinstance(u.get("structuredPatch"), list):
+        return []
+    return [(r.get("timestamp") or "", "made" if u.get("type") == "create" else "changed", u["filePath"])]
+
+
+def commands_run(r):
+    """[(ts, "ran", the command)] for the Bash calls of a record."""
+    c = (r.get("message") or {}).get("content") if r.get("type") == "assistant" else None
+    return [(r.get("timestamp") or "", "ran", str((b.get("input") or {}).get("command") or "")) for b in (c if isinstance(c, list) else [])
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"]
+
+
 def _watch(b, cwd):
     """A tool_use whose result decides an output (an agent's report, a commit, a push, a server), else None."""
     name, inp, tid = b.get("name"), b.get("input") or {}, b.get("id")
@@ -823,14 +841,15 @@ def _watch(b, cwd):
 
 def read_sub_span(path, offset, size, tools, midnight, until=None):
     """What a subagent's bytes in [offset, size) did (complete lines, records from today): the paths it wrote
-    [(path, ts)] and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
+    [(path, ts)], how (touches) and the commits and pushes its own results confirm. Only those are kept: no prompt, reply or
     tool output of a subagent is ever sent (its report reaches the parent's transcript, and is read there).
-    `tools` (its pending git tool_use ids) is updated in place. Returns {end, writes, outputs}."""
+    `tools` (its pending git tool_use ids) is updated in place. Returns {end, writes, outputs, touches}."""
     with open(path, "rb") as f:
         f.seek(offset)
         data = f.read(max(0, size - offset))
     cut = data.rfind(b"\n") + 1
     writes, outputs = [], []
+    touches = []
     for raw in data[:cut].split(b"\n")[:-1] if cut else []:
         try:
             r = json.loads(raw)
@@ -841,6 +860,7 @@ def read_sub_span(path, offset, size, tools, midnight, until=None):
         ts = r.get("timestamp") or ""
         if not ts or ts[:19] < midnight or (until and ts[:19] >= until):
             continue
+        touches += file_touch(r) + commands_run(r)
         c = (r.get("message") or {}).get("content")
         if r.get("type") == "assistant" and isinstance(c, list):
             for b in c:
@@ -857,7 +877,7 @@ def read_sub_span(path, offset, size, tools, midnight, until=None):
                     info = tools.pop(b.get("tool_use_id"), None)
                     if info:
                         outputs += _outputs_from_result(info, result_text(r, b), bool(b.get("is_error")), ts)
-    return {"end": offset + cut, "writes": writes, "outputs": outputs}
+    return {"end": offset + cut, "writes": writes, "outputs": outputs, "touches": touches}
 
 
 PUSHED = re.compile(r"^\s*[+*!= -]?\s*(?:[0-9a-f]{4,}\.\.\.?[0-9a-f]{4,}|\[new branch\]|\[new tag\])\s+\S+\s+->\s+(\S+)", re.M)
@@ -1005,6 +1025,35 @@ def note_created(vault, rel, base):
     if not base:
         return True
     return _vgit(vault, "cat-file", "-e", "%s:%s" % (base, rel)).returncode != 0
+
+
+def made_here(vault, rel, touches):
+    """Whether this session made a note that was not there when its day began: its own Write made it; not when its first touch
+    was a change to it (it was there); when the first is a command that names it, not when a commit had already added it."""
+    name, path = rel.rsplit("/", 1)[-1], os.path.join(vault, rel)
+    mine = sorted(((ts, how) for ts, how, what in touches if (name in what if how == "ran" else _real(what) == path)),
+                  key=lambda x: x[0])                 # in file order within a second: a script's calls share one
+    if not mine or any(how == "made" for _ts, how in mine):
+        return True
+    if mine[0][1] == "changed":
+        return False
+    added = _vgit(vault, "log", "--diff-filter=A", "--format=%ct", "--", rel).stdout.split()
+    return not added or not mine[0][0] or int(added[-1]) >= radio_common.parse_when(mine[0][0]).timestamp()
+
+
+def mark_gone(vault, story):
+    """Mark each note of the story that is no longer in the vault (`gone`: it leaves what came out, and is back when the
+    note is). Returns the ones that went since the last check."""
+    went = []
+    for o in story["outputs"] if Path(vault).is_dir() else []:
+        if o["kind"] != "note":
+            continue
+        if (Path(vault) / o["key"]).is_file():
+            o.pop("gone", None)
+        elif not o.get("gone"):
+            o["gone"] = True
+            went.append(o["key"])
+    return went
 
 
 def note_line(created, summary, rel):
@@ -1276,9 +1325,9 @@ def answered(js):
     return {"headline_words": words(js.get("headline")), "route_stops": len(stops), "stop_words": max(stops, default=0)}
 
 
-def story_so_far(story):
+def story_so_far(story, earlier=""):
     if not (story["big_picture"] or story["decisions"] or story["open"]):
-        return "The story so far: nothing yet (this is the session's first part today)."
+        return "The story so far: nothing yet (this is the session's first part today)." + (" " + earlier if earlier else "")
     out = ["The story so far:", "Big picture: %s" % (story["big_picture"] or "(none yet)")]
     if story.get("headline"):
         out.append("Headline: %s" % story["headline"])
@@ -1294,17 +1343,19 @@ def story_so_far(story):
     return "\n".join(out)
 
 
-def build_user(story, chunk, part, parts, outputs, deltas):
+def build_user(story, chunk, part, parts, outputs, deltas, went=(), earlier=""):
     lines = [x for it in chunk for x in it["lines"]]
     ts = [it["ts"] for it in chunk if it.get("ts")]
     span = "%s–%s KST" % (_kst_hm(ts[0]), _kst_hm(ts[-1])) if ts else "today"
-    out = [story_so_far(story), "",
+    out = [story_so_far(story, earlier), "",
            "The new part of the session (%s%s; SANG = Sang's prompts, CLAUDE = Claude's replies, TOOL = a tool it used, "
            "RESULT = the first characters of a tool's output):" % (span, ", part %d of %d" % (part, parts) if parts > 1 else ""),
            "<<<", "\n".join(lines) or "(no prompts or replies in this part)", ">>>"]
     if outputs:
         out += ["", "What came out in the new part (found by the program; write a plain line for any that needs one, by its ref):"]
         out += ["  - [%s] ref %s: %s" % (o["kind"], o["key"], o["text"]) for o in outputs]
+    if went:
+        out += ["", "Notes that came out before and are no longer in the vault (removed or renamed):"] + ["  - %s" % x for x in went]
     if deltas:
         so_far = {o["key"]: o["text"] for o in story["outputs"] if o["kind"] == "note" and not o.get("auto", True)}
         out += ["", "Vault notes the session wrote (title, summary, and only the lines added since the last check); "
@@ -1475,6 +1526,7 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
     midnight = _iso(day_start)[:19]
     subs = st.setdefault("subs", {})
     sub_writes, sub_outputs, sub_seen = [], [], {}
+    sub_touches = []
     for g in subagent_files(path, day_start.timestamp()):
         cur = subs.get(g.name) or {}
         gsize = g.stat().st_size
@@ -1486,6 +1538,7 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         r = read_sub_span(g, off, gsize, gtools, midnight, until)
         sub_writes += r["writes"]
         sub_outputs += r["outputs"]
+        sub_touches += r["touches"]
         sub_seen[g.name] = {"offset": r["end"], "tools": gtools}
     sub_outputs += late_out
     res["writes"] = [w for it in items for w in it["writes"]] + [w for w, _ts in sub_writes]
@@ -1524,17 +1577,23 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         when = {}
         for w, ts_ in sorted(written, key=lambda x: x[1] or ""):
             when[_real(w)] = ts_
+        touches = [x for it in ch for x in it["touches"]] + (sub_touches if last_part else [])
+        known = {o["key"]: o.get("created") for o in st["story"]["outputs"]}
+        for d in deltas:                          # absent when the day began is not yet made by this session
+            if d["created"]:
+                d["created"] = known[d["rel"]] if known.get(d["rel"]) is not None else made_here(vault, d["rel"], touches)
         found += [{"kind": "note", "text": note_line(d["created"], d["summary"], d["rel"]), "ref": d["rel"], "key": d["rel"],
                    "created": d["created"],
                    "at": when.get(os.path.join(vault, d["rel"])) or next((it["ts"] for it in reversed(ch) if it.get("ts")), None)}
                   for d in deltas]
         n_out, touched = merge_outputs(st["story"], found, idx)
+        went = mark_gone(vault, st["story"])
         has_text = any(it["text"] for it in ch)
         changed_notes = [d for d in deltas if d["added"]]
         cost, n_dec, tokens, said = 0.0, 0, None, None
         if has_text or changed_notes:
             fresh = [o for o in st["story"]["outputs"] if o["key"] in touched]
-            user = build_user(st["story"], ch, k + 1, len(chunks), fresh, deltas)
+            user = build_user(st["story"], ch, k + 1, len(chunks), fresh, deltas, went, st.get("earlier") or "")
             r = model_api.call(SYSTEM, user, schema=SCHEMA, max_tokens=MAX_TOKENS, effort=EFFORT, purpose="story",
                                transport=transport, now=now)
             n_dec = apply_reply(st["story"], r["json"], ch, idx)
@@ -1569,6 +1628,27 @@ def _tell(st, sp, sid, path, end, vault, home, now, transport, log, day_start, u
         res["changed"] = res["changed"] or bool(n_dec or n_out or tokens)
     res["cost_usd"] = round(res["cost_usd"], 6)
     return res
+
+
+def began_earlier(path, day, prev=None):
+    """One line on a session whose file began before `day`: when, and what its last kept story (the state `prev`) says it was
+    about; "" when it began that day. What it did before is told nowhere else in the day's story."""
+    ts = None
+    with open(path, "rb") as f:
+        for raw in f:
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                continue
+            ts = r.get("timestamp") if isinstance(r, dict) else None
+            if isinstance(ts, str) and ts:
+                break
+    if not isinstance(ts, str) or not ts or ts[:19] >= day_bounds(day)[0]:
+        return ""
+    s = (prev or {}).get("story") or {}
+    about = s.get("headline") or re.split(r"(?<=[.!?])\s", s.get("big_picture") or "", maxsplit=1)[0]
+    return "The session began before today, on %s at %s KST%s; that part is not shown and is not today's work." % (
+        day_of(radio_common.parse_when(ts)), _kst_hm(ts), " (its story then: %s)" % _clip(about, 200) if about else "")
 
 
 def previous_day(sdir, sid, day):
@@ -1642,6 +1722,11 @@ def check_session(sess, vault, sdir, now=None, transport=None, log=None, day=Non
         st, rebuilt = new_state(day, sess["start"] if sess.get("start") is not None else size), True
         if isinstance(kept, list):
             st["projects"] = kept
+    if not st["checks"]:
+        prev = previous_day(sdir, sid, day)
+        earlier = began_earlier(path, day, load_state(prev) if prev else None)
+        if earlier:
+            st["earlier"] = earlier
     if catalog is not None:
         st["projects"] = sorted(set(st.get("projects") or []) | set(memberships(sess, catalog, vault, roots)))
     st["started"] = sess.get("started") or st.get("started")
@@ -1726,11 +1811,13 @@ DETAIL_OUTPUT = ("key", "repo", "sha", "check", "created")
 
 
 def shown_outputs(st, vault=None):
-    """The story's outputs as they are told: housekeeping notes left out, and a note whose line is still its
+    """The story's outputs as they are told: housekeeping notes and notes that are gone left out, and a note whose line is still its
     summary told as "Updated: <title>" unless the session made it. A story kept before that rule (no `created`
     on its notes) is read against its base revision."""
     out = []
     for o in st["story"]["outputs"]:
+        if o.get("gone"):
+            continue
         if o["kind"] == "note":
             auto = o.get("auto", True)
             if housekeeping(o.get("ref") or o["key"], o["text"] if auto else ""):
