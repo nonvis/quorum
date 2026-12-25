@@ -649,6 +649,38 @@ class ReplCase(Base):
         self.assertEqual(story.result_text(r, dict(b, content="SAMPLE-OWN")), "SAMPLE-OWN")
         self.assertEqual(story.result_text(r, dict(b, content="(Bash completed with no output)")), "")
 
+    def notice(self, t, result, at, tid="repl_x"):
+        body = "" if result is None else "<result>%s</result>" % result
+        return t.absorb("<task-notification>\n<task-id>SAMPLE</task-id>\n<tool-use-id>%s</tool-use-id>\n<status>completed</status>\n"
+                        "<summary>SAMPLE-SUMMARY</summary>\n%s</task-notification>" % (tid, body), at, at,
+                        origin="task-notification", mode="task-notification")
+
+    def test_a_subagent_s_report_is_read_when_it_lands_and_its_launch_says_nothing(self):
+        t, o = self.scripted()
+        tid = t.inner(o, "Agent", {"description": "SAMPLE lane", "prompt": "SAMPLE"}, "Async agent launched successfully. SAMPLE-ACK", ts(1, 2))
+        launched = self.items(t)
+        self.assertEqual([x for it in launched for x in it["lines"] if "agent" in x.lower()], ["TOOL Agent SAMPLE lane (agent)"])
+        self.assertFalse(launched[-1]["text"])
+        self.notice(t, "SAMPLE-REPORT all three <b>held</b> </result> " + "x" * 3000, ts(1, 9), tid)
+        got = self.items(t)[-1]
+        self.assertTrue(got["lines"][0].startswith("[10:09] AGENT REPORT: SAMPLE-REPORT all three <b>held</b>"))
+        self.assertEqual((len(got["lines"]), got["text"], got["prompt"]), (1, True, None))
+        self.assertLessEqual(len(got["lines"][0]), len("[10:09] AGENT REPORT: ") + story.AGENT_CHARS)
+
+    def test_a_notice_with_no_report_in_it_writes_no_line(self):
+        t, _o = self.scripted()
+        n = len(self.items(t))
+        self.notice(t, None, ts(1, 3))                                    # a shell command ended
+        self.notice(t, "  ", ts(1, 4))
+        self.notice(t, "This agent's report was delivered to you as a message from \"SAMPLE\". Read it there.", ts(1, 5))
+        self.assertEqual([x for it in self.items(t)[n:] for x in it["lines"]], [])
+        self.assertFalse(any(it["text"] or it["prompt"] for it in self.items(t)[n:]))
+
+    def test_a_subagent_a_script_waited_for_reports_in_its_result(self):
+        t, o = self.scripted()
+        t.inner(o, "Agent", {"description": "SAMPLE lane", "prompt": "SAMPLE"}, "SAMPLE-REPORT here", ts(1, 2))
+        self.assertEqual(self.items(t)[-1]["lines"], ["AGENT REPORT: SAMPLE-REPORT here"])
+
 
 class CheckCase(Base):
     def test_a_first_check_sends_the_span_and_only_the_note_lines_added_today(self):

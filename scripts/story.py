@@ -512,6 +512,19 @@ def peer_report(r):
     return t or None
 
 
+def task_report(r):
+    """A subagent's report that lands while Claude works, in the task notice that hands it to the running turn (a
+    queued_command attachment, as his own mid-turn prompt is, with another origin). None for a notice with no
+    report in it, or one that says the report came as a message (read there)."""
+    a = r.get("attachment")
+    if r.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command" \
+            or (a.get("origin") or {}).get("kind") != "task-notification":
+        return None
+    m = re.search(r"<result>([\s\S]*)</result>", _result_text({"content": a.get("prompt")}))
+    t = m.group(1).strip() if m else ""
+    return None if t.startswith("This agent's report was delivered to you as a message") else t or None
+
+
 def _result_text(b):
     c = b.get("content")
     if isinstance(c, str):
@@ -736,6 +749,10 @@ def read_span(path, offset, size, tools, vault, home):
                 if info:
                     it["tpop"].append(b.get("tool_use_id"))
                 if info and info["kind"] == "agent":
+                    if r.get("isVirtual"):           # a script's launch says only that it launched: the report comes later
+                        text = full
+                        if not text.strip() or text.lstrip().startswith("Async agent launched"):
+                            continue
                     it["text"] = True
                     it["lines"].append("AGENT REPORT: %s" % _clip(text, AGENT_CHARS))
                     continue
@@ -751,6 +768,10 @@ def read_span(path, offset, size, tools, vault, home):
                 it["prompt"] = p
                 it["text"] = True
                 it["lines"].append("[%s] SANG (while Claude was working): %s" % (_kst_hm(ts), _clip(p, PROMPT_CHARS)))
+            rep = task_report(r)
+            if rep:
+                it["text"] = True
+                it["lines"].append("[%s] AGENT REPORT: %s" % (_kst_hm(ts), _clip(rep, AGENT_CHARS)))
         elif t == "assistant":
             for b in (r.get("message") or {}).get("content") or []:
                 if not isinstance(b, dict):
