@@ -318,11 +318,12 @@ def http_transport(method, url, headers, body, timeout):
     """(status, headers {lower: value}, body bytes); HTTP errors are a status, not an exception."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
-    except urllib.error.HTTPError as e:
-        with e:
-            return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read()
     except http.client.HTTPException:
         raise ModelError("the connection to Anthropic broke off before the answer ended: try again")
     except OSError as e:                      # URLError is one, and so is a time-out while the answer is read
@@ -441,7 +442,7 @@ def _misfit(schema, js):
             return "no %s" % k
     for k, s in (schema.get("properties") or {}).items():
         kind, words = _KINDS.get(s.get("type"), (object, ""))
-        if k in js and (not isinstance(js[k], kind) or (isinstance(js[k], bool) and s.get("type") != "boolean")):
+        if k in js and (not isinstance(js[k], kind) or (words == "a number" and isinstance(js[k], bool))):
             return "%s is not %s" % (k, words)
     return None
 

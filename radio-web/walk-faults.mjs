@@ -538,7 +538,7 @@ async function main() {
 
         await load('');
         await refresh();
-        const who = s.who || (s.told.length ? info.long_headline + ": (Claude's )?" : 'this month.s '); // the session by its row's name, never its id
+        const who = s.who || (s.told.length ? info.long_headline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ": (Claude's )?" : 'this month.s '); // the session by its row's name, never its id
         await h.says('Story', new RegExp(who + s.words.source, 'i'));
         await h.says('it', KEPT);
         await shot(name + '-story');

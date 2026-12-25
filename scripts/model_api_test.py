@@ -212,7 +212,7 @@ class CallCase(Base):
         item = {"type": "object", "properties": {"by": {"type": "string", "enum": ["you", "claude"]}}, "required": ["by"]}
         schema = {"type": "object", "additionalProperties": False, "required": ["a", "xs"],
                   "properties": {"a": {"type": "string"}, "xs": {"type": "array", "items": item}, "n": {"type": "integer"},
-                                 "b": {"type": "boolean"}}}
+                                 "b": {"type": "boolean"}, "any": {}}}
         for bad, where in (("SAMPLE: not JSON", "not JSON"), ("[]", "it is not an object"), ('{"answer": "SAMPLE"}', "no a"),
                            ('{"a": "x"}', "no xs"), ('{"a": {"text": "x"}, "xs": []}', "a is not a string"),
                            ('{"a": "x", "xs": {"by": "you"}}', "xs is not a list"),
@@ -221,7 +221,7 @@ class CallCase(Base):
                 model_api.call("s", "u", schema=schema, transport=Recorder(reply(bad)))
             self.assertRegex(str(cm.exception), r"not in the form asked for \(%s\).*it cost \$0\.0070: try again" % where)
         # An extra key is let by, and what is inside a list is the caller's to read: it drops an entry it cannot use.
-        good = {"a": "x", "xs": [{"by": "you"}, {"by": "someone"}, 3], "n": 3, "b": False, "more": "SAMPLE"}
+        good = {"a": "x", "xs": [{"by": "you"}, {"by": "someone"}, 3], "n": 3, "b": False, "any": True, "more": "SAMPLE"}
         self.assertEqual(model_api.call("s", "u", schema=schema, transport=Recorder(reply(json.dumps(good))))["json"], good)
         self.assertEqual(model_api.spend_month()["calls"], 9)          # each one was answered, so each one was paid
 
@@ -314,6 +314,8 @@ class ReachCase(Base):
     def test_a_connection_that_breaks_off_half_way(self):
         with self.assertRaisesRegex(model_api.ModelError, "^the connection to Anthropic broke off before the answer ended: try again$"):
             self.go(answers(200, b'{"half":', length=100))
+        with self.assertRaisesRegex(model_api.ModelError, "broke off"):                  # an error's own body can break off too
+            self.go(answers(500, b'{"half":', length=100))
 
     def test_no_answer_in_time_is_not_no_network(self):
         gate = threading.Event()
