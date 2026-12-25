@@ -1453,6 +1453,32 @@ def _norm(s):
     return re.sub(r"\s+", " ", re.sub(r"[“”\"'‘’…]", "", str(s or ""))).strip().lower()
 
 
+SHORT_QUOTE_WORDS = 3        # up to this many words, a quote is found only as whole words
+
+
+def _holds(prompt, quote):
+    """The prompt has the quote's words: a short one ("yes") never inside a longer word ("yesterday")."""
+    if len(quote.split()) > SHORT_QUOTE_WORDS:
+        return quote in prompt
+    return bool(quote) and re.search(r"(?<!\w)%s(?!\w)" % re.escape(quote), prompt) is not None
+
+
+def quote_prompts(quotes, prompts):
+    """For each quote of a reply's decisions, in their order (all normalised, "" for none), which prompt its words came from;
+    None when none holds them. Decisions come in the order they were taken, so one whose words are in a single prompt says
+    where its neighbours were: of several prompts, those from the known one before it up to the known one after it (that
+    one last), then one that is the quote and says no more, then the latest."""
+    held = [[i for i, p in enumerate(prompts) if _holds(p, q)] for q in quotes]
+    known = [h[0] if len(h) == 1 else None for h in held]
+    out = []
+    for k, h in enumerate(held):
+        lo = next((i for i in reversed(known[:k]) if i is not None), 0)
+        hi = next((i for i in known[k + 1:] if i is not None), len(prompts))
+        h = [i for i in h if lo <= i < hi] or [i for i in h if i == hi] or [i for i in h if i <= hi] or h
+        out.append(([i for i in h if prompts[i] == quotes[k]] or h or [None])[-1])
+    return out
+
+
 def apply_reply(story, js, chunk, idx):
     """Append the new decisions (earlier ones are never rewritten), set output lines by ref, replace
     big_picture / now / open. Returns the number of decisions added."""
@@ -1461,23 +1487,18 @@ def apply_reply(story, js, chunk, idx):
     last_ts = next((it["ts"] for it in reversed(chunk) if it.get("ts")), None)
     have = {_norm(d["text"]) for d in story["decisions"]}
     n = 0
-    for d in (js.get("new_decisions") or [])[:12]:
-        if not isinstance(d, dict):
-            continue
+    new = [d for d in (js.get("new_decisions") or [])[:12] if isinstance(d, dict)]
+    places = quote_prompts([_norm(_clip(d.get("quote"), 300)) if d.get("by") == BY[0] else "" for d in new], [p for _t, p in prompts])
+    for d, place in zip(new, places):
         text = _clip(d.get("text"), 300)
         if not text or _norm(text) in have:
             continue
         by = BY[0] if d.get("by") == BY[0] else BY[1]
         quote, at = (_clip(d.get("quote"), 300) if by == "you" else None), last_ts
-        if quote:
-            q = _norm(quote)
-            hit = next((t for t, p in prompts if q and q in p), None)
-            if hit:
-                at = hit
-            else:
-                quote = None    # a quote must be Sang's own words in this part's prompts
+        if quote and place is not None:
+            at = prompts[place][0]
         else:
-            quote = None
+            quote = None        # a quote must be Sang's own words in this part's prompts
         story["decisions"].append({"text": text, "by": by, "quote": quote, "at": at, "check": idx})
         have.add(_norm(text))
         n += 1

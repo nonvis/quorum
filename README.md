@@ -219,10 +219,10 @@ sessions, for an owner who wants the high-level view, not the code.
   while it or one of its subagents was written to in the last 10 minutes, and a
   subagent's unread bytes count as the session's pending part.
 - **Three parts**: the **big picture** (two or three plain sentences, and what it
-  is doing now when it is live), the **decisions** (who decided: the owner, when
-  he decided, asked for it or approved what Claude proposed, quoted verbatim from
-  his prompt — a quote not found there is dropped — or Claude with no ask and no
-  approval) and **what came out**, found by code, not the model: notes
+  is doing now when it is live), the **decisions** (who decided: the owner,
+  quoted verbatim from his prompt — a quote not found there is dropped, and the
+  decision sits at the prompt its words came from — or Claude on its own) and
+  **what came out**, found by code, not the model: notes
   in the vault the session wrote (that exist now: one that is gone at a later
   check leaves the list), `git commit -m` subjects (with the sha
   read off the output), `git push`, servers started. The model writes a line
