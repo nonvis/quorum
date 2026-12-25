@@ -103,7 +103,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
   const mine = sj.project === pid;
   const results: Record<string, SessionChecked> = mine ? sj.results : {};
   const blocked = checking || noKey;
-  const tells = data ? refreshTells(sessions, noKey, data.telling) : null; // with no session today too: a day left unfinished is finished by it
+  const tells = data ? refreshTells(sessions, noKey, data.telling, data.untold ?? null) : null; // with no session today too: a day left unfinished is finished by it
   const name = data?.name ?? active.find((p) => p.id === pid)?.name ?? pid ?? '';
   const shown = data?.day ?? day ?? today;
   const hours = shown ? laneHours(shown, today ?? shown, over.data?.now ? new Date(over.data.now) : new Date()) : 24;
@@ -264,12 +264,13 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
           rows={sessions}
           days={days}
           tells={tells}
+          untold={data.untold}
           marks={marks}
           onOpen={openSession}
         />
       ) : (
-        data && !day && !data.telling_unreadable && sessions.length > 0 && (
-          <p className="px-1 text-sm text-muted-fg">The day is not told yet{tells ? ': Refresh tells it.' : '.'}</p>
+        data && !day && !data.telling_unreadable && (sessions.length > 0 || data.untold) && (
+          <p className="px-1 text-sm text-muted-fg">{data.untold && (tells === 'day' || !sessions.length) ? dayLabel(data.untold, '') : 'The day'} is not told yet{tells ? ': Refresh tells it.' : '.'}</p>
         )
       )}
 

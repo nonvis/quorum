@@ -409,14 +409,15 @@ export function foldTelling(t: Pick<Telling, 'waiting' | 'next'>): Fold {
 
 /**
  * What a Refresh would tell, given the telling on the page (null: none is kept). Today: one of its stories is not as that telling
- * read it, or a session has something not read yet, or none is kept and a session has words to tell it from. Else the day of the
- * telling that stands in for today, alone: a story of it changed since, or a session of it was left with something not read. Else
- * nothing, and with no key nothing.
+ * read it, or a session has something not read yet, or none is kept and a session has words to tell it from. Else an earlier day alone:
+ * that of the telling that stands in for today, when a story of it changed since or a session of it was left with something not
+ * read, or `untold`, the one no one told. Else nothing, and with no key nothing.
  */
-export function refreshTells(rows: StorySession[], noKey: boolean, t: Pick<Telling, 'stale' | 'unread' | 'tells_today'> | null): 'today' | 'day' | null {
+export function refreshTells(rows: StorySession[], noKey: boolean, t: Pick<Telling, 'stale' | 'unread' | 'tells_today'> | null, untold: string | null = null): 'today' | 'day' | null {
   if (noKey) return null;
-  if ((t ? t.tells_today : rows.some((s) => !!about(s.story) || !!about(s.carried))) || rows.some((s) => s.pending > 0)) return 'today';
-  return t && (t.stale || t.unread > 0) ? 'day' : null;
+  const words = (s: StorySession) => !!about(s.story) || (!!about(s.carried) && s.carried?.day !== untold);
+  if ((t ? t.tells_today : rows.some(words)) || rows.some((s) => s.pending > 0)) return 'today';
+  return untold || (t && (t.stale || t.unread > 0)) ? 'day' : null;
 }
 
 /** When a telling was told: the time, with its day when that is not the day it tells (one finished the morning after). */

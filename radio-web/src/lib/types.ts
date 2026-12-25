@@ -173,7 +173,7 @@ export interface Telling {
   told_at: string;
   model?: string | null;
   cost_usd: number;
-  /** A story changed since: one of today's, or one of its own day when it stands in for today. */
+  /** A story changed since: one of today's, or, when it stands in for today, one of its own day or of a later day no one told. */
   stale: boolean;
   /** Standing in: how many sessions of its day have something no check has read, which a Refresh finishes first. */
   unread: number;
@@ -189,6 +189,8 @@ export interface Stories {
   telling: Telling | null;
   /** The day's telling, by its path, when its file is there and cannot be read. */
   telling_unreadable?: string;
+  /** The day before today a Refresh would tell for the first time: it has stories, and only another check finished them. */
+  untold?: string;
   spend: Spend;
   agent: { present: boolean };
   /** An earlier day's files that cannot be read, whosever they are. */

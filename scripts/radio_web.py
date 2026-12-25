@@ -53,7 +53,7 @@ SENT_LINE = ("Story sends these to Anthropic, on this key: your prompts, Claude'
              "with each note's title and summary. With them go the story so far; for a session that began before today, "
              "one line saying when it began and where its last kept story stood: its headline, its big picture, what it "
              "was doing and what it left open; and the names of notes that are gone from the vault. After a project's "
-             "Refresh its day goes once more, and so does an earlier day whose stories a later check changed: the project's name, "
+             "Refresh its day goes once more, and so does an earlier day not told yet or whose stories a later check changed: the project's name, "
              "vault folders and repos, and from its stories, for each of that day's sessions, its headline, the names of the other "
              "projects it worked on, its big picture, what it is doing, its route, its decisions, its open items and how much came "
              "out for this project and how much elsewhere (for one with nothing told that day, where it stood), and the last "

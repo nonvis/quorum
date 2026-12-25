@@ -410,6 +410,15 @@ describe('the day in words', () => {
     }
   });
 
+  it('offers to tell an earlier day no one told, with no telling to stand in', () => {
+    const line = session({ story: told({ big_picture: '' }), carried: { day: '2026-10-16', headline: 'SAMPLE', big_picture: '', now: null, open: [] } });
+    expect(refreshTells([], false, null, '2026-10-16')).toBe('day');
+    expect(refreshTells([line], false, null, '2026-10-16')).toBe('day'); // today's session has only its line of that day
+    expect(refreshTells([line], false, null, '2026-10-15')).toBe('today'); // its line is of another day: today is told from it
+    expect(refreshTells([line, session({ story: told() })], false, null, '2026-10-16')).toBe('today'); // that day, and then today
+    expect(refreshTells([], true, null, '2026-10-16')).toBeNull(); // no key
+  });
+
   it('says when it was told, with the day when that is not the day it tells', () => {
     expect(toldAt(t)).toBe('14:00');
     expect(toldAt({ day: '2026-10-17', told_at: '2026-10-17T14:59:00Z' })).toBe('23:59');

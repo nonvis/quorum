@@ -16,15 +16,16 @@ export type OpenSession = (id: string, to: string) => void;
  * session it rests on, and a click opens that row; one kept from an earlier telling says since which day. Until today is told it
  * is the last one kept, with its day, and it says what a Refresh would do: tell today, or first finish what that day was left with.
  */
-export function DayTelling({ t, day, today, rows, days, tells, marks, onOpen }: {
+export function DayTelling({ t, day, today, rows, days, tells, untold, marks, onOpen }: {
   t: Telling;
   /** The day on the page. */
   day: string;
   today: string;
   rows: StorySession[];
   days: string[];
-  /** What a Refresh would tell: today, or only the day of this one. */
+  /** What a Refresh would tell: today, or only an earlier day: the untold one, or the day of this one. */
   tells: 'today' | 'day' | null;
+  untold?: string;
   marks: TermMarks;
   onOpen: OpenSession;
 }) {
@@ -42,7 +43,7 @@ export function DayTelling({ t, day, today, rows, days, tells, marks, onOpen }: 
           <span className={cn(HEAD, 'mb-0')}>{own ? (day === today ? 'Going on today' : 'Going on that day') : `Where ${dayLabel(t.day, '')} stood`}</span>
           <span className="tabular-nums">
             told {toldAt(t)}
-            {!own && tells && (tells === 'today' ? ' · Refresh tells today' : ' · Refresh finishes that day')}
+            {!own && tells && (tells === 'today' ? ' · Refresh tells today' : untold ? ` · Refresh tells ${dayLabel(untold, '')}` : ' · Refresh finishes that day')}
           </span>
           {(t.stale || t.unread > 0) && (
             <Badge variant="accent" className="px-1.5 py-0 text-[10px]">

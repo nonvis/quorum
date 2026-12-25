@@ -1988,20 +1988,33 @@ def finish_earlier(pid, sdir, days, today_ids, vault, now, out, transport=None, 
                 out["cost_usd"] += r["cost_usd"]
 
 
-def earlier_days(pid, sdir, out, stands):
+def untold_day(pid, sdir, day, kept):
+    """The latest kept day before `day` with words of this project's and no telling, when it is later than the newest of `kept` (tellings_kept: the
+    one that stands in for `day`), or when there is none; None once `day` itself is told. Another check finished its stories (a session's own
+    Refresh, or another project's of a session they share), so no close-out would ever name it."""
+    for k in range(1, radio_store.STORY_KEEP_DAYS):
+        on = (date.fromisoformat(day) - timedelta(days=k)).isoformat()
+        if kept and on <= kept[0][0]:
+            break
+        if not day_path(sdir, pid, on).is_file() and any(has_words(st) for _sid, st, _stood in _kept_stories(pid, sdir, on)):
+            return on
+    return None
+
+
+def earlier_days(pid, sdir, out, also):
     """The days before today a full refresh tells again when their words are not the ones they were told from, oldest first: each on which its
-    checks have just finished a session of this project's, and the one whose telling stands in for today."""
+    checks have just finished a session of this project's, and `also`: the one whose telling stands in for today, and the untold one after it."""
     closed = [(c["id"], c["day"]) for c in out["closed"]] + [(r["id"], r["closed"]["day"]) for r in out["sessions"] if r["closed"]]
     ours = {day for sid, day in closed if pid in ((load_state(state_path(sdir, sid, day)) or {}).get("projects") or [])}
-    return sorted(ours | ({stands} if stands else set()))
+    return sorted(ours | also)
 
 
 def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None, session=None, transport=None,
                     log=None, on_session=None, home=None):
     """Check every session of the project today (or one). A full refresh first finishes the sessions that stopped before midnight, yesterday's
-    and those of the day whose telling stands in for today (finish_earlier), and after the checks tells in words (tell_day) each earlier
-    day they finished (earlier_days), then today, from what is told by then: a session that could not be checked does not hold a day
-    back. Returns {"cost_usd", "sessions", "closed", "days": the earlier days told [{day, told, cost_usd}], "day": today's {told,
+    and those of the day whose telling stands in for today or of the untold one after it (finish_earlier, untold_day), and after the checks
+    tells in words (tell_day) each earlier day they finished and those two (earlier_days), then today, from what is told by then: neither a
+    session that could not be checked nor an earlier day that could not be told holds today back. Returns {"cost_usd", "sessions", "closed", "days": the earlier days told [{day, told, cost_usd}], "day": today's {told,
     cost_usd} or None, "errors"}; a CallsStopped (no key, a refused one, the cap) stops the rest: every later call would be refused too."""
     now = now or datetime.now(timezone.utc)
     sdir, today = stories_dir(store_root), day_of(now)
@@ -2011,13 +2024,13 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
         sess = [s for s in sess if s["id"] == session or s["id"].startswith(session)]
         if len(sess) != 1:
             raise ValueError("no single session %r among %s's sessions today" % (session, pid))
-    out, stands = {"cost_usd": 0.0, "sessions": [], "closed": [], "days": [], "day": None, "errors": []}, None
+    out, also = {"cost_usd": 0.0, "sessions": [], "closed": [], "days": [], "day": None, "errors": []}, set()
     try:
         if not session:
             kept = tellings_kept(sdir, pid, today)
-            stands = kept[0][0] if kept and kept[0][0] < today else None
+            also = {d for d in (kept[0][0] if kept else None, untold_day(pid, sdir, today, kept)) if d and d < today}
             yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-            finish_earlier(pid, sdir, sorted({yesterday, stands or yesterday}), {s["id"] for s in sess}, vault, now, out, transport, log, projects,
+            finish_earlier(pid, sdir, sorted({yesterday} | also), {s["id"] for s in sess}, vault, now, out, transport, log, projects,
                            roots, home)
         for s in sorted(sess, key=lambda s: s.get("started") or ""):
             try:
@@ -2031,7 +2044,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
             out["cost_usd"] += r["cost_usd"]
             if on_session:
                 on_session(r)
-        for day in [] if session else earlier_days(pid, sdir, out, stands) + [today]:
+        for day in [] if session else earlier_days(pid, sdir, out, also) + [today]:
             views = today_views(sess, sdir, vault, day, detail=True) if day == today else kept_views(pid, sdir, vault, day)
             try:
                 r = tell_day(pid, projects, sdir, day, views, now, transport, log)
@@ -2039,8 +2052,6 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
                 raise
             except model_api.ModelError as e:
                 out["errors"].append("the day%s: %s" % ("" if day == today else " " + day, e))
-                if day == stands:                 # today's goes on from it, and once today is told it stands in no more: the next refresh tells both
-                    break
                 continue
             out["cost_usd"] += (r or {}).get("cost_usd", 0.0)
             if day == today:
@@ -2492,18 +2503,20 @@ def telling_view(pid, projects, sdir, day, views=None, home=None):
     """The project's day as it was told, for the read ($0): {"telling": {day, standing, waiting, next, sessions, told_at, model,
     cost_usd, stale, unread, tells_today} or None}, and `telling_unreadable` (the path) when that day's file cannot be read. With
     `views` (as tell_day's), the day is today: with nothing told yet the last telling kept before it stands in, its own day on
-    it, and the last three say what a Refresh would do (since_told); of an earlier day they are nothing."""
+    it, and the last three say what a Refresh would do (since_told); of an earlier day they are nothing. `untold`, when there is one: the
+    day before today a Refresh would tell for the first time (untold_day)."""
     p = day_path(sdir, pid, day)
     own = load_day(p)
-    kept = [(day, own)] if own else []
+    kept, marks, out = [(day, own)] if own else [], dict(UNTOUCHED), {"telling": None}
     if views is not None:
         kept = tellings_kept(sdir, pid, day)
-    out = {"telling": None}
+        marks, untold = since_told(project_of(pid, projects), sdir, day, views, kept, home)
+        if untold:
+            out["untold"] = untold
     if kept:
         on, t = kept[0][0], kept[0][1]["telling"]
         out["telling"] = dict({k: t.get(k) for k in ("standing", "sessions", "told_at", "model", "cost_usd")}, day=on,
-                              **(since_told(project_of(pid, projects), sdir, day, views, kept, home) if views is not None else dict(UNTOUCHED)),
-                              **{k: [{f: v for f, v in x.items() if f != "lines"} for x in t[k]] for k in ("waiting", "next")})
+                              **marks, **{k: [{f: v for f, v in x.items() if f != "lines"} for x in t[k]] for k in ("waiting", "next")})
     if p.is_file() and not own:
         out["telling_unreadable"] = str(p)
     return out
@@ -2513,17 +2526,19 @@ UNTOUCHED = {"stale": False, "unread": 0, "tells_today": False}
 
 
 def since_told(who, sdir, day, views, kept, home=None):
-    """What has changed since the newest of `kept` was told, by the rule a Refresh goes by (to_tell). `stale`: a story is not as it was
-    read. `tells_today`: one of today's is not, once the day of a telling that stands in has been told again. `unread`: how many sessions of
-    that day have something no check has read (left_unread), which a Refresh finishes first."""
-    on, unread, again = kept[0][0], 0, False
-    if on != day:
-        its = day_sessions(kept_views(who["id"], sdir, None, on, words=True), who)
-        unread, again = len(left_unread(who["id"], sdir, on, home)), to_tell(its, kept)
-        if again:
-            kept = [(on, {"read": {s["id"]: words_of(s) for s in its}})] + kept[1:]
+    """What has changed since the newest of `kept` was told, by the rule a Refresh goes by (to_tell): (the marks, the untold day a Refresh would
+    tell or None). `stale`: a story is not as it was read. `tells_today`: one of today's is not, once the days before it have been told.
+    `unread`: how many sessions of the day of a telling that stands in have something no check has read (left_unread), which a Refresh
+    finishes first."""
+    on, untold = kept[0][0] if kept else day, untold_day(who["id"], sdir, day, kept)
+    unread, again = len(left_unread(who["id"], sdir, on, home)) if on != day else 0, []
+    for d in [x for x in (on, untold) if x and x != day]:
+        its = day_sessions(kept_views(who["id"], sdir, None, d, words=True), who)
+        if to_tell(its, kept):
+            again.append(d)
+            kept = [(d, {"read": {s["id"]: words_of(s) for s in its}})] + [x for x in kept if x[0] != d]
     today = to_tell(day_sessions(views, who), kept)
-    return {"stale": again or today, "unread": unread, "tells_today": today}
+    return {"stale": bool(again) or today, "unread": unread, "tells_today": today}, untold if untold in again else None
 
 
 # ── the read ($0) ───────────────────────────────────────────────────────────
@@ -2795,7 +2810,7 @@ def print_telling(v):
         print("The day cannot be read: its file is broken (%s). %s tells it again; the broken file is kept beside it" % (v["telling_unreadable"], again))
     if not t:
         if not v.get("telling_unreadable"):
-            print("The day: not told yet (%s tells it after its sessions)" % again)
+            print("The day: not told yet, nor is %s (%s tells that day first)" % (v["untold"], again) if v.get("untold") else "The day: not told yet (%s tells it after its sessions)" % again)
         return
     today = t["day"] == v["day"]
     bits = [] if today else ["of %s: today is not told yet" % t["day"]]

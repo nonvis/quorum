@@ -31,7 +31,8 @@
 //   (day-busy)   the same with a busy API: the sessions are checked, the day is not told, and the panel says which
 //   (morning)    the day after, with no session of its own: two sessions went on after the last telling and stopped before midnight. Story
 //                stands on that day's telling and says so, and offers a Refresh; one press finishes both, tells that day again, and
-//                a second makes no call
+//                a second makes no call. That day told by no one, with a telling before it and with none: the page says so, and one press
+//                tells it
 // Each check prints its own OK or RED line with its reading. The verdict line is FAULTS GREEN or FAULTS RED and the exit
 // code says the same. A host that cannot walk: one line saying so, exit 0. No real store, no real key, no model.
 // A console error is one the page makes: an exception or a console.error. Chrome's own "Failed to load resource" line for
@@ -833,6 +834,15 @@ async function main() {
         const { job } = await (await post('/api/stories/refresh', { project: info.project })).json();
         const said = await (await fetch(base + '/api/jobs/' + job + '/events')).text();
         h.ok(/"done"/.test(said) && api.asked.length === 0 && paid() === before + 3, 'a second one asks for nothing', 'A SECOND ONE ASKED FOR ' + api.asked.join());
+        for (const [gone, says] of [[[theDay], /Where Fri 16 Oct stood told 23:50 · Refresh tells Sat 17 Oct a story changed since/i], [[theDay, info.telling.earlier], /Sat 17 Oct is not told yet: Refresh tells it\./]]) {
+          for (const f of gone) rmSync(f);
+          api.asked.length = 0;
+          await load('');
+          await h.says(gone.length === 1 ? 'with that day told by no one, it' : 'and with none before it', says);
+          await shot('morning-untold-' + gone.length);
+          await refresh();
+          h.ok(api.asked.join() === 'day' && standing(read(theDay)) === again && (await off(/^Refresh$/)), 'one press tells it, and nothing more is offered', 'ONE PRESS ASKED FOR ' + (api.asked.join() || 'nothing'));
+        }
         h.quiet();
       } finally {
         await clock(info.now);

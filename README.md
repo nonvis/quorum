@@ -313,11 +313,13 @@ sessions, for an owner who wants the high-level view, not the code.
   earlier one's place and keeps its first day.
 - **The morning after.** Work done after a day's last telling is told at the day it belongs to, never as today's. A full Refresh
   first finishes the sessions that stopped before midnight, checks today's, then tells again (or for the first time) each earlier
-  day those checks finished a session of, and the day whose telling stands in for today, when a session's words are not the ones that
-  day was told from: oldest first, one call each, then today, which goes on from them. A day that could not be told again while it
-  stands in holds today's back until the next Refresh, for today's would go on from it. With no session today the page's Refresh is on
-  when a story of the day it stands on changed since, or a session of it was left with something no check has read, and the page says
-  which; one press finishes and tells that day, and the next is $0. To know that costs no call and little reading: the offset and
+  day those checks finished a session of, the day whose telling stands in for today, and the latest day after it that has stories
+  and no telling, when a session's words are not the ones last told: oldest first, one call each, then today, which goes on from
+  them. That last one is a day only a session's own Refresh or another project's finished; one a press at most, never once today is
+  told, and days between stay as they are. A day that cannot be told is said and does not hold today's back; it is asked for again
+  only while today is not told. With no session today the page's Refresh is on
+  when a story of the day it stands on changed since, a session of it was left with something no check has read, or a day was told by
+  no one, and the page says which; one press finishes and tells that day, and the next is $0. To know that costs no call and little reading: the offset and
   the file's size for most sessions, and two records of a transcript that grew since with no later kept story. A session no check
   saw that day has no story, so nothing here finds it.
 - **One project at a time.** A session can work on several projects, for they share the vault, and its one story is in each
