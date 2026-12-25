@@ -1304,7 +1304,7 @@ async function main() {
             return { day: card && card.dataset.telling, text: ((card && card.innerText) || '').replace(/\s+/g, ' '), shown: L.shown(card), media: L.media() };
           });
           await shot(theme + '-telling-days-off');
-          const latest = r.shown && r.day === back(2) && r.text.includes('told 2 days back.') && r.text.toLowerCase().includes('told on ' + dayLabel(back(2)).toLowerCase());
+          const latest = r.shown && r.day === back(2) && r.text.includes('told 2 days back.') && r.text.toLowerCase().includes('where ' + dayLabel(back(2)).toLowerCase() + ' stood');
           return {
             ok: latest && asked.length === n, media: r.media,
             text: 'with tellings kept two and three days back and none since, today opens on ' + (r.day === null ? 'NONE' : 'the one of ' + dayLabel(r.day)) + (latest ? ', the latest, with its day' : ', NOT the one of ' + dayLabel(back(2)) + ' with its day') +

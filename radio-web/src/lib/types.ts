@@ -173,8 +173,12 @@ export interface Telling {
   told_at: string;
   model?: string | null;
   cost_usd: number;
-  /** A story changed since: a Refresh would tell the day. Of one that stands in for today too. */
+  /** A story changed since: one of today's, or one of its own day when it stands in for today. */
   stale: boolean;
+  /** Standing in: how many sessions of its day have something no check has read, which a Refresh finishes first. */
+  unread: number;
+  /** One of today's stories is not as the last telling read it (once the day standing in is told again): a Refresh tells today. */
+  tells_today: boolean;
 }
 
 export interface Stories {
@@ -217,7 +221,7 @@ export type StoryEvent =
   | { event: 'started'; kind: 'story'; project: string }
   | { event: 'log'; text: string }
   | ({ event: 'session' } & SessionChecked)
-  | { event: 'day'; told: boolean; cost_usd: number }
+  | { event: 'day'; day?: string; told: boolean; cost_usd: number }
   | { event: 'error'; message: string }
   | { event: 'done'; cost_usd: number }
   | { event: 'exit'; code: number };

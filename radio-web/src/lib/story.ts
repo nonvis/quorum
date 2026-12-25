@@ -13,7 +13,7 @@ import type {
   Telling,
   TellingItem,
 } from './types';
-import { span } from './format';
+import { hm, span } from './format';
 
 // ── money ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -150,7 +150,7 @@ export interface StoryRun {
   logs: string[];
   /** Each checked session's result, by session id. */
   results: Record<string, SessionChecked>;
-  /** The project's day was told after them. */
+  /** A day of the project was told after them: today, or an earlier one they finished. */
   told: boolean;
   error: string | null;
   cost: number | null;
@@ -175,7 +175,7 @@ export function reduceRun(r: StoryRun, ev: StoryEvent): StoryRun {
       return { ...r, results: { ...r.results, [id]: { id, changed, cost_usd, added: added ?? { decisions: 0, outputs: 0 } } } };
     }
     case 'day':
-      return { ...r, told: ev.told };
+      return { ...r, told: r.told || ev.told };
     case 'error':
       return { ...r, error: ev.message };
     case 'done':
@@ -408,11 +408,21 @@ export function foldTelling(t: Pick<Telling, 'waiting' | 'next'>): Fold {
 }
 
 /**
- * Whether a Refresh would tell today, given the telling on the page (null: none is kept): there is a key, and a story changed
- * since that telling, or a session has something not read yet, or none is kept and a session has words to tell it from.
+ * What a Refresh would tell, given the telling on the page (null: none is kept). Today: one of its stories is not as that telling
+ * read it, or a session has something not read yet, or none is kept and a session has words to tell it from. Else the day of the
+ * telling that stands in for today, alone: a story of it changed since, or a session of it was left with something not read. Else
+ * nothing, and with no key nothing.
  */
-export function tellsToday(rows: StorySession[], noKey: boolean, t: Pick<Telling, 'stale'> | null): boolean {
-  return !noKey && ((t ? t.stale : rows.some((s) => !!about(s.story) || !!about(s.carried))) || rows.some((s) => s.pending > 0));
+export function refreshTells(rows: StorySession[], noKey: boolean, t: Pick<Telling, 'stale' | 'unread' | 'tells_today'> | null): 'today' | 'day' | null {
+  if (noKey) return null;
+  if ((t ? t.tells_today : rows.some((s) => !!about(s.story) || !!about(s.carried))) || rows.some((s) => s.pending > 0)) return 'today';
+  return t && (t.stale || t.unread > 0) ? 'day' : null;
+}
+
+/** When a telling was told: the time, with its day when that is not the day it tells (one finished the morning after). */
+export function toldAt(t: Pick<Telling, 'day' | 'told_at'>): string {
+  const on = new Date(t.told_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' });
+  return (on === t.day ? '' : dayLabel(on, '') + ' ') + hm(t.told_at);
 }
 
 /** How a stop is drawn: as told, or `last` for the lit stop of a session that has gone quiet (where it stopped). */

@@ -7,7 +7,7 @@ import { hm, span, when } from '@/lib/format';
 import { href } from '@/lib/route';
 import {
   OUTPUT_LABEL, OUTPUT_ORDER, checkText, choosePick, dayLabel, dayTotals, flow, lane, laneHours, laneTicks, marksNew,
-  notePath, openFrom, openItems, orderSessions, readPick, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, tellsToday, usd,
+  notePath, openFrom, openItems, orderSessions, readPick, refreshTells, rowHover, rowTitle, runBusy, shownRoute, stepDay, storyCounts, usd,
   writePick,
   type DayTotals, type FlowEntry, type MarkKind, type ShownRoute, type StopState, type StoryRun,
 } from '@/lib/story';
@@ -103,6 +103,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
   const mine = sj.project === pid;
   const results: Record<string, SessionChecked> = mine ? sj.results : {};
   const blocked = checking || noKey;
+  const tells = data ? refreshTells(sessions, noKey, data.telling) : null; // with no session today too: a day left unfinished is finished by it
   const name = data?.name ?? active.find((p) => p.id === pid)?.name ?? pid ?? '';
   const shown = data?.day ?? day ?? today;
   const hours = shown ? laneHours(shown, today ?? shown, over.data?.now ? new Date(over.data.now) : new Date()) : 24;
@@ -149,7 +150,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
           {data && <span className="text-xs text-muted-fg">This month: {spentText(data.spend)}</span>}
           {!day && (
             <Button
-              disabled={!pid || blocked || (sessions.length === 0 && !data?.telling?.stale)}
+              disabled={!pid || blocked || (sessions.length === 0 && !tells)}
               onClick={() => pid && sj.refresh(pid)}
               title="Check every session of this project: only what is new since the last check is read."
             >
@@ -239,7 +240,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
             {data.unreadable.length === 1 ? 'A story kept' : `${data.unreadable.length} stories kept`} on this day cannot be read, so the day may be missing work.
           </div>
           <div className="text-muted-fg">
-            A finished day is not told again. Nothing was deleted: a Claude Code session can look at what is in{' '}
+            A finished day’s stories are not told again. Nothing was deleted: a Claude Code session can look at what is in{' '}
             <span className="break-all font-mono text-xs">{data.unreadable.join(', ')}</span>.
           </div>
         </Card>
@@ -249,7 +250,7 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
         <Card className="space-y-1 px-5 py-3 text-sm">
           <div className="font-medium text-danger">{day ? 'The telling of this day' : 'Today’s telling'} cannot be read: its file is broken.</div>
           <div className="text-muted-fg">
-            {day ? 'A finished day is not told again. Nothing was deleted:' : 'Refresh tells it again (one call); the broken file is kept beside it:'}{' '}
+            {day ? 'It is not told again from here. Nothing was deleted:' : 'Refresh tells it again (one call); the broken file is kept beside it:'}{' '}
             <span className="break-all font-mono text-xs">{data.telling_unreadable}</span>
           </div>
         </Card>
@@ -262,13 +263,13 @@ export function StoryView({ linked = null }: { linked?: string | null }) {
           today={today ?? shown}
           rows={sessions}
           days={days}
-          tells={tellsToday(sessions, noKey, data.telling)}
+          tells={tells}
           marks={marks}
           onOpen={openSession}
         />
       ) : (
         data && !day && !data.telling_unreadable && sessions.length > 0 && (
-          <p className="px-1 text-sm text-muted-fg">The day is not told yet{tellsToday(sessions, noKey, null) ? ': Refresh tells it.' : '.'}</p>
+          <p className="px-1 text-sm text-muted-fg">The day is not told yet{tells ? ': Refresh tells it.' : '.'}</p>
         )
       )}
 
@@ -780,7 +781,7 @@ function titleOf(sessions: StorySession[], short: string): string {
 function RunPanel({ run, sessions, onDismiss }: { run: StoryRun & { failures: Failure[] }; sessions: StorySession[]; onDismiss: () => void }) {
   const live = runBusy(run.phase);
   const failed = run.failures.reduce((n, f) => n + f.sessions.length, 0);
-  const dayFailed = run.failures.some((f) => f.text.startsWith('the day: ')); // its own trouble: nothing stopped the calls
+  const dayFailed = run.failures.some((f) => /^the day( \d{4}-\d\d-\d\d)?: /.test(f.text)); // its own trouble: nothing stopped the calls
   const one = run.session ? sessions.find((s) => s.id === run.session) : null;
   const checked = Object.keys(run.results).length;
   return (
@@ -799,7 +800,7 @@ function RunPanel({ run, sessions, onDismiss }: { run: StoryRun & { failures: Fa
                 <Elapsed since={run.startedAt} />
               </>
             )}
-            {run.phase === 'done' && `Done · ${checked} checked${run.told ? ', the day told' : ''} · ${usd(run.cost)}`}
+            {run.phase === 'done' && `Done · ${checked || !run.told ? `${checked} checked` : ''}${checked && run.told ? ', ' : ''}${run.told ? 'the day told' : ''} · ${usd(run.cost)}`}
             {run.phase === 'failed' && (
               <span className="text-danger">
                 {failed ? `${checked} checked, ${failed} not` : dayFailed ? `${checked} checked, the day not told` : `Stopped${checked ? ` · ${checked} checked` : ''}`}

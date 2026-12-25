@@ -278,8 +278,9 @@ sessions, for an owner who wants the high-level view, not the code.
   subagents' records of that day too), told into that day's file; a git or
   server call made before midnight whose result lands within the hour after is
   told on the day of the call. Then the new day starts a new file at its first
-  record. A full refresh also finishes yesterday's sessions that stopped before
-  midnight. After that a past day is never written again. Stories are kept **14 days by the day in their
+  record. A full refresh also finishes the sessions that stopped before midnight, yesterday's and
+  those of the day whose telling stands in for today. After that a past day's stories are never
+  written again. Stories are kept **14 days by the day in their
   path** (`radio_store.STORY_KEEP_DAYS`). A flat
   `stories/<id>.json` kept before this layout moves into its day's folder on first
   load, its projects worked out once by the rule above for that day. A kept file that cannot be read
@@ -296,30 +297,40 @@ sessions, for an owner who wants the high-level view, not the code.
   `quorum story <project> --refresh`) tells the day once: what is going on (at most 60 words), what waits on the
   owner (at most 5 items) and where the work can head next (at most 4), so he can decide where to go; Trend looks
   back, this looks forward. ONE call (the Agent's model, effort `low`, schema-constrained, up to 4,000 tokens) over the
-  stories alone, about 3,000 tokens (4,000 with the rules): for each of today's sessions with words its headline, big picture, what
+  stories alone, at most about 4,000 tokens (5,000 with the rules): for each of today's sessions with words its headline, big picture, what
   it is doing, route, decisions and who took them, open items and the counts of what came out (one that has only its line
   from an earlier day is given as that), and the last telling kept before today, however many days back. A long day drops
-  Claude's earlier decisions first, whole lines at a time, chosen by the stories' words alone. No transcript, no quote, no note text, nor whether a session is
+  Claude's earlier decisions first, whole lines at a time, chosen by the stories' words alone: three sessions with sixteen open
+  items each still send their routes and the owner's decisions. No transcript, no quote, no note text, nor whether a session is
   live (one gone quiet is no story that changed); the Agent tab's sentence names it.
   Every item names the lines it rests on (`S1.open.3`, `S2.now`): code drops one that names a line the input does not
   hold, as it drops a quote no prompt holds. Each item of the last telling is sent with the session it is from. One that today's
   stories do not close can be kept (`Y.waiting.2`): code gives it back as it was, in its list, with the lines it rested on then and
   the day it was first told, which the page shows (*since Fri 16 Oct*), after today's own items. Only one whose session has nothing
-  told today, and whose lines (their words, wherever in the list they now are) are still in the kept story of their day, is offered:
-  what a session told today still has open is today's item.
-  With today's sessions go those with no part in today whose story moved on after the last telling (a day finished by the next
-  day's Refresh, or told by its own), as they stood, so what they left reaches a telling once.
+  told today, and whose lines (their words, wherever in the list they now are) are still in the latest kept story of that session,
+  whichever project it went on for, is offered: what a session told today still has open is today's item, and what it closed since is
+  gone. One that a telling of the same day has let go is not offered again that day. Today's item on the same open line takes the
+  earlier one's place and keeps its first day.
+- **The morning after.** Work done after a day's last telling is told at the day it belongs to, never as today's. A full Refresh
+  first finishes the sessions that stopped before midnight, checks today's, then tells again (or for the first time) each earlier
+  day those checks finished a session of, and the day whose telling stands in for today, when a session's words are not the ones that
+  day was told from: oldest first, one call each, then today, which goes on from them. A day that could not be told again while it
+  stands in holds today's back until the next Refresh, for today's would go on from it. With no session today the page's Refresh is on
+  when a story of the day it stands on changed since, or a session of it was left with something no check has read, and the page says
+  which; one press finishes and tells that day, and the next is $0. To know that costs no call and little reading: the offset and
+  the file's size for most sessions, and two records of a transcript that grew since with no later kept story. A session no check
+  saw that day has no story, so nothing here finds it.
 - **One project at a time.** A session can work on several projects, for they share the vault, and its one story is in each
   one's day and week. So what is sent, for the day and for Trend's week, says which project it is (name, vault folders, repos) and
   names the other projects a session worked on, on that day or on its kept days before; what came out is counted for this
   project (a note under its folders; a commit, a push or a server in its repos, a server and an unnamed commit by where the
   session works) apart from the rest; and the rule is to leave out
   every line about another project, and to keep one whose project is not clear out of the lists.
-- **The day's telling is kept** in `.quorum/radio/stories/<YYYY-MM-DD>/day/<project>.json`, so it goes with its day, with
-  the sha256 of the words it was given of each session: headline, big picture, what it is doing, route, decisions and open items
+- **The day's telling is kept** in `.quorum/radio/stories/<YYYY-MM-DD>/day/<project>.json`, so it goes with its day, with the
+  earlier items it let go and the sha256 of the words it was given of each session: headline, big picture, what it is doing, route, decisions and open items
   (of a session with nothing told today, what its line gives). The day is told again exactly when a session's words are not the
   ones the newest kept telling that read it was given, or no telling has read it, which is when the page says that a story
-  changed since, of a telling that stands in for today too. So how much came out, where else a session worked and whether it is
+  changed since, of a telling that stands in for today too: a story of today, or one of the day it tells. So how much came out, where else a session worked and whether it is
   live decide nothing: a commit alone, a session gone quiet or one that only reads a file is $0, and a day of earlier lines the
   last telling has read leaves it standing. No session with words → no call. One session's Refresh does not tell the
   day; the telling then says that a story changed since. A
@@ -514,7 +525,8 @@ model. It is never a login item and never restarts itself.
   check for each state: no key, a refused key, the cap, a spend ledger cut short, a busy API, no answer in
   time, an answer that is not JSON, cut off or of another shape, no network, the server stopped during a
   check, a terms list, kept stories, the day's telling and the told week cut short, the day's telling alone meeting a refused key,
-  the cap and a busy API, and a healthy control. Each holds what every
+  the cap and a busy API, the morning after a day two sessions went on past its telling (one press finishes both and tells that day
+  again, a second asks for nothing), and a healthy control. Each holds what every
   tab says and that it says what to do, no endless spinner, no error of the page's own (Chrome's own lines
   for requests the check made fail are printed with their count), and that nothing told, a day and a week told before
   included, is lost or paid for twice. The

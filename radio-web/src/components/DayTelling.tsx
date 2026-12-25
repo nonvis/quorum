@@ -1,6 +1,5 @@
 import { Fragment, useState } from 'react';
-import { hm } from '@/lib/format';
-import { dayLabel, foldTelling, restsOn } from '@/lib/story';
+import { dayLabel, foldTelling, restsOn, toldAt } from '@/lib/story';
 import type { StorySession, Telling, TellingItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -15,7 +14,7 @@ export type OpenSession = (id: string, to: string) => void;
 /**
  * The project's day in words, on top of Story: what is going on, what waits on him, where it can head next. Each item names the
  * session it rests on, and a click opens that row; one kept from an earlier telling says since which day. Until today is told it
- * is the last one kept, with its day.
+ * is the last one kept, with its day, and it says what a Refresh would do: tell today, or first finish what that day was left with.
  */
 export function DayTelling({ t, day, today, rows, days, tells, marks, onOpen }: {
   t: Telling;
@@ -24,8 +23,8 @@ export function DayTelling({ t, day, today, rows, days, tells, marks, onOpen }: 
   today: string;
   rows: StorySession[];
   days: string[];
-  /** A Refresh would tell today. */
-  tells: boolean;
+  /** What a Refresh would tell: today, or only the day of this one. */
+  tells: 'today' | 'day' | null;
   marks: TermMarks;
   onOpen: OpenSession;
 }) {
@@ -40,14 +39,14 @@ export function DayTelling({ t, day, today, rows, days, tells, marks, onOpen }: 
     >
       <div>
         <div className="mb-1 flex flex-wrap items-baseline gap-x-2 text-[11px] text-muted-fg">
-          <span className={cn(HEAD, 'mb-0')}>{own ? (day === today ? 'Going on today' : 'Going on that day') : `Told on ${dayLabel(t.day, '')}`}</span>
+          <span className={cn(HEAD, 'mb-0')}>{own ? (day === today ? 'Going on today' : 'Going on that day') : `Where ${dayLabel(t.day, '')} stood`}</span>
           <span className="tabular-nums">
-            {hm(t.told_at)}
-            {!own && tells && ' · Refresh tells today'}
+            told {toldAt(t)}
+            {!own && tells && (tells === 'today' ? ' · Refresh tells today' : ' · Refresh finishes that day')}
           </span>
-          {t.stale && (
+          {(t.stale || t.unread > 0) && (
             <Badge variant="accent" className="px-1.5 py-0 text-[10px]">
-              a story changed since
+              {t.stale ? 'a story changed since' : t.unread === 1 ? '1 session not read to its end' : `${t.unread} sessions not read to their end`}
             </Badge>
           )}
         </div>

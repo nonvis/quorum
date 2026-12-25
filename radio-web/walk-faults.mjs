@@ -29,6 +29,9 @@
 //                before it byte for byte and still on the page; with a key that works it is told once, and then not again
 //   (day-cap)    the same with the month's cap reached: refused before the request leaves
 //   (day-busy)   the same with a busy API: the sessions are checked, the day is not told, and the panel says which
+//   (morning)    the day after, with no session of its own: two sessions went on after the last telling and stopped before midnight. Story
+//                stands on that day's telling and says so, and offers a Refresh; one press finishes both, tells that day again, and
+//                a second makes no call
 // Each check prints its own OK or RED line with its reading. The verdict line is FAULTS GREEN or FAULTS RED and the exit
 // code says the same. A host that cannot walk: one line saying so, exit 0. No real store, no real key, no model.
 // A console error is one the page makes: an exception or a console.error. Chrome's own "Failed to load resource" line for
@@ -260,7 +263,7 @@ const CALLS = {
   shape: { fault: 'shape', words: /answer was not in the form asked for \(no \w+\), so it was not kept; it cost \$0\.0030: try again/, told: [6, 8], asks: ['6', '7', '8', 'day'], paid: 1 },
   offline: { offline: true, words: /could not reach Anthropic \(Connection refused\): check this Mac's network, then try again/, who: '3 sessions: ', told: [], asks: [], paid: 0, key: true },
 };
-const CHECKS = ['healthy', 'no-key', ...Object.keys(CALLS), 'stopped', 'terms', 'broken', 'day-refused', 'day-cap', 'day-busy'];
+const CHECKS = ['healthy', 'no-key', ...Object.keys(CALLS), 'stopped', 'terms', 'broken', 'day-refused', 'day-cap', 'day-busy', 'morning'];
 
 async function main() {
   if (typeof WebSocket === 'undefined') skip('node ' + process.version + ' has no WebSocket (22 or later drives Chrome)');
@@ -804,6 +807,37 @@ async function main() {
         h.ok(api.asked.length === 0 && paid() === before + 1, 'and one more Refresh asks for nothing', 'ONE MORE REFRESH ASKED FOR ' + api.asked.join());
         h.quiet();
       });
+
+    await check('morning', async (h) => {
+      const clock = async (now) => {
+        if (alive(server)) server.kill('SIGTERM');
+        await until(() => !alive(server), 'the server to end', 5000);
+        env.QUORUM_RADIO_NOW = now;
+        await serve();
+      };
+      try {
+        await clock(new Date(Date.parse(info.now) + 11 * 3600000).toISOString()); // 09:30 KST the day after
+        const kept = standing(read(theDay));
+        const before = paid();
+        await load('');
+        await h.says('Story', /Where Sat 17 Oct stood told 22:16 · Refresh finishes that day 2 sessions not read to their end/i);
+        h.ok((await text()).includes(kept) && /No Claude Code sessions touched SampleApp today/.test(await text()), 'its words are there, with no session today', 'THE DAY BEFORE IS NOT THERE, OR A SESSION IS');
+        await shot('morning');
+        await refresh();
+        h.ok(api.asked.join() === '6,7,day' && paid() === before + 3 && standing(read(theDay)) === again, 'one press finished both and told that day again: three calls', 'ONE PRESS ASKED FOR ' + (api.asked.join() || 'nothing'));
+        await h.says('it', /Where Sat 17 Oct stood told Sun 18 Oct 09:30/i);
+        await h.says('the panel', /Done · the day told · <?\$0\.\d\d/);
+        h.ok((await text()).includes(again) && !/not read to|a story changed since|Refresh (?:tells|finishes)/i.test(await text()) && (await off(/^Refresh$/)), 'and offers nothing more', 'IT STILL OFFERS A REFRESH');
+        await shot('morning-finished');
+        api.asked.length = 0;
+        const { job } = await (await post('/api/stories/refresh', { project: info.project })).json();
+        const said = await (await fetch(base + '/api/jobs/' + job + '/events')).text();
+        h.ok(/"done"/.test(said) && api.asked.length === 0 && paid() === before + 3, 'a second one asks for nothing', 'A SECOND ONE ASKED FOR ' + api.asked.join());
+        h.quiet();
+      } finally {
+        await clock(info.now);
+      }
+    });
 
     const reds = CHECKS.filter((c) => results[c] !== true).map((c) => '(' + c + ')' + (results[c] === undefined ? ' has no reading' : ''));
     say(reds.length ? 'FAULTS RED (' + reds.length + '): ' + reds.join(', ') : 'FAULTS GREEN: ' + CHECKS.length + ' checks (' + CHECKS.join(' ') + ')');

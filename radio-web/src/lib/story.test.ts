@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   IDLE_RUN, cellOpacity, checkText, choosePick, cleanPrompt, cut, dayLabel, dayTotals, firstSentence, flow, foldTelling, groupOutputs, kstHours,
   lane, laneHours, laneTicks, marksNew, modelOption, money, newCount, notePath, openFrom, openItems, orderSessions, priceText, readPick, reduceRun,
-  restsOn, rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, tellsToday, usd, writePick, PICK_KEY, type StoryRun,
+  refreshTells, restsOn, rowHover, rowTitle, runBusy, shownRoute, spendText, stepDay, toldAt, usd, writePick, PICK_KEY, type StoryRun,
 } from './story';
 import type { RouteStop, Story, StoryDecision, StoryEvent, StoryOutput, StorySession, Telling, TellingItem } from './types';
 
@@ -363,7 +363,7 @@ describe('a session that began before today and has no words today', () => {
 
 describe('the day in words', () => {
   const t: Telling = {
-    day: '2026-10-17', standing: 'SAMPLE.', waiting: [], next: [], told_at: '2026-10-17T05:00:00Z', cost_usd: 0.01, stale: false,
+    day: '2026-10-17', standing: 'SAMPLE.', waiting: [], next: [], told_at: '2026-10-17T05:00:00Z', cost_usd: 0.01, stale: false, unread: 0, tells_today: false,
     sessions: [{ id: 'a', title: 'SAMPLE export planned in three options', day: '2026-10-17' }, { id: 'b', title: 'SAMPLE index in four parts', day: '2026-10-16' }],
   };
   const item = (...sessions: string[]): TellingItem => ({ text: 'SAMPLE', refs: ['S1.open.1'], sessions });
@@ -386,18 +386,34 @@ describe('the day in words', () => {
     expect(restsOn(item('b'), t, [{ ...bare, carried }], days)[0].name).toBe('SAMPLE its own line');
   });
 
-  it('says that Refresh tells today only when it can', () => {
+  it('says what a Refresh would tell, and only when it can', () => {
     const words = session({ story: told() });
     const line = session({ story: told({ big_picture: '' }), carried: { day: '2026-10-16', headline: 'SAMPLE', big_picture: '', now: null, open: [] } });
-    const stands = { stale: false };
-    expect(tellsToday([], false, stands)).toBe(false); // no session today: Refresh is off
-    expect(tellsToday([line, words], false, stands)).toBe(false); // the last telling was told from these very words
-    expect(tellsToday([{ ...line, pending: 9 }], false, stands)).toBe(true); // something unread in it may be words
-    expect(tellsToday([], false, { stale: true })).toBe(true); // a story changed since
-    expect(tellsToday([words], true, { stale: true })).toBe(false); // no key
+    const stands = { stale: false, unread: 0, tells_today: false };
+    expect(refreshTells([], false, stands)).toBeNull(); // no session today and nothing left of that day: Refresh is off
+    expect(refreshTells([line, words], false, stands)).toBeNull(); // the last telling was told from these very words
+    expect(refreshTells([{ ...line, pending: 9 }], false, stands)).toBe('today'); // something unread in it may be words
+    expect(refreshTells([words], false, { ...stands, stale: true, tells_today: true })).toBe('today'); // a story of today changed since
+    expect(refreshTells([words], true, { stale: true, unread: 1, tells_today: true })).toBeNull(); // no key
     const tools = session({ story: told({ big_picture: '' }) });
-    expect([tellsToday([tools], false, null), tellsToday([], false, null)]).toEqual([false, false]); // none kept, and no words to tell one from
-    expect([tellsToday([line], false, null), tellsToday([words], false, null), tellsToday([{ ...tools, pending: 9 }], false, null)]).toEqual([true, true, true]);
+    expect([refreshTells([tools], false, null), refreshTells([], false, null)]).toEqual([null, null]); // none kept, and no words to tell one from
+    expect([refreshTells([line], false, null), refreshTells([words], false, null), refreshTells([{ ...tools, pending: 9 }], false, null)]).toEqual(['today', 'today', 'today']);
+  });
+
+  it('offers to finish the day of a telling that stands in, with a session today or with none', () => {
+    const line = session({ story: told({ big_picture: '' }), carried: { day: '2026-10-16', headline: 'SAMPLE', big_picture: '', now: null, open: [] } });
+    for (const left of [{ stale: true, unread: 0 }, { stale: false, unread: 1 }, { stale: true, unread: 2 }]) {
+      expect(refreshTells([], false, { ...left, tells_today: false })).toBe('day');
+      expect(refreshTells([line], false, { ...left, tells_today: false })).toBe('day'); // today's session has only its line
+      expect(refreshTells([line], false, { ...left, tells_today: true })).toBe('today'); // that day, and then today
+      expect(refreshTells([], true, { ...left, tells_today: false })).toBeNull(); // no key
+    }
+  });
+
+  it('says when it was told, with the day when that is not the day it tells', () => {
+    expect(toldAt(t)).toBe('14:00');
+    expect(toldAt({ day: '2026-10-17', told_at: '2026-10-17T14:59:00Z' })).toBe('23:59');
+    expect(toldAt({ day: '2026-10-17', told_at: '2026-10-18T00:05:00Z' })).toBe('Sun 18 Oct 09:05'); // finished the morning after
   });
 
   it('goes nowhere for a session whose day is no longer kept, and names one it does not know by its id', () => {
@@ -428,6 +444,7 @@ describe('the day in words', () => {
   it('hears that the day was told', () => {
     const r = [{ event: 'started', kind: 'story', project: 'x' }, { event: 'day', told: true, cost_usd: 0.01 }].reduce((s, e) => reduceRun(s, e as StoryEvent), IDLE_RUN);
     expect(r.told).toBe(true);
+    expect(reduceRun(r, { event: 'day', day: '2026-10-17', told: false, cost_usd: 0 }).told).toBe(true); // an earlier day was, today had nothing to tell
     expect(reduceRun(r, { event: 'started', kind: 'story', project: 'x' }).told).toBe(false);
   });
 });
