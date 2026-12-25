@@ -54,13 +54,15 @@ SENT_LINE = ("Story sends these to Anthropic, on this key: your prompts, Claude'
              "one line saying when it began and where its last kept story stood: its headline, its big picture, what it "
              "was doing and what it left open; and the names of notes that are gone from the vault. After a project's "
              "Refresh its day goes once more: the project's name, vault folders and repos, and from its stories, for each of "
-             "today's sessions, its headline, the names of the other projects it worked on, its big picture, what it is "
+             "today's sessions and each that moved on after the last telling, its headline, the names of the other projects it worked on, its big picture, what it is "
              "doing, its route, its decisions, its open items and how much came out for this project and how much elsewhere "
-             "(for one with nothing told today, where it stood), and the last telling of the project kept before today. "
+             "(for one with nothing told today, where it stood), and the last telling of the project kept before today, "
+             "with the session each of its items is from. "
              "A term's Simple / More detail sends the project's name, the passage that defines it and the lines of up to "
              "three notes that use it. Trend's Tell the week sends the project's name, vault folders and repos, and the "
-             "week's kept stories: their big pictures, the names of the other projects a session worked on, decisions, note "
-             "titles, open items and how much came out for this project and how much elsewhere. Source code and whole files are not sent.")
+             "week's kept stories: when each session ran, its big picture and the names of the other projects it worked on, "
+             "your decisions with your own words beside them, Claude's, note titles, open items and how much came out for "
+             "this project and how much elsewhere. Source code and whole files are not sent.")
 
 
 class HttpError(Exception):
