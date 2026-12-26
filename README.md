@@ -515,9 +515,11 @@ model. It is never a login item and never restarts itself.
   with its day when today is not told (and a click on a session that is not on today's page opening it on its own day), a second
   press bringing an open row back, the telling there when the tiles' read fails, one
   line when neither is, nothing asked of a model; and the fullest telling that can be kept (60 words, nine items of 20) under the same
-  two bars, what is next folded into a `+N more` that opens in place before anything that waits on the owner is. A fifteenth has
-  tellings two and three days back and none since, and today opens on the latest; a sixteenth, an earlier day on which a session
-  only ran tools, titled by the line it had before it, in its row and in that day's telling. One of Story's sixteen checks takes a narrower
+  two bars, each list folded on its own into a `+N more` that opens in place, and all that waits on the owner shown when
+  nothing is next. A fifteenth has tellings two and three days back and none since, and today opens on the latest; a
+  sixteenth, an earlier day on which a session only ran tools, titled by the line it had before it, in its row and in that
+  day's telling; a seventeenth, five long items waiting and four next, at least two of what is next showing before a click.
+  One of Story's seventeen checks takes a narrower
   window, 1152×900: from 1024 to 1279 px a row is two lines (its headline, news and time over its lane),
   and there every row shows its lane, its whole headline and its time, all one height, with no sideways
   scroll. Ten more hold Trend's

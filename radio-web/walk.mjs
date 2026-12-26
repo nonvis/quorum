@@ -30,7 +30,8 @@
 //       day, opened it shows it, and the item of that day's telling that rests on it names it by it, never by an id
 //   (y) after days off: with none told today or yesterday, the latest one kept, with its day, and not the one before it
 //   (x) the most a telling can hold (60 words, five waiting and four next of 20 words each and an earlier day, a story changed since) keeps (a) and
-//       (b), and folds what is next before anything that waits on him
+//       (b), each list folded on its own, and with nothing next all that waits on him shows in that room
+//   (aa) five long ones waiting and four next: at least two of what is next show before a click, and (a) holds
 // Trend, a told week of four threads, two built-on, three finished and seven still open, with two gap days:
 //   (k) the week is one screen: seven days, the gaps hollow, every line in the window, the document no taller than it,
 //       each thread's title whole and its marks on the days it names, each open item from its day
@@ -48,7 +49,7 @@
 //       at most 420 words told, 250 not
 //   (u) the week in words and where it is heading are read over the week without a press, whole, the heading under the other
 //       and smaller; longer than 130 and 50 words each is cut there, and "Read the rest" opens it in place
-// (j) to (z) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
+// (j) to (aa) run before (h), so (h) hears them too, and hand the window back at 1440x900: (i) reads the page after them.
 // Each check prints its own OK or RED line with its reading. The verdict line is WALK GREEN or WALK RED and the
 // exit code says the same. A host that cannot walk (no Chrome, node before 22, radio-web not installed): one
 // line saying so, exit 0. Nothing here reads the real store, a real key or radio-web/dist; no model is called.
@@ -78,9 +79,25 @@ const WAIT_MS = 8000;
 const WALK_MS = 240000;
 const BUILD_MS = 120000;
 const FIRST_ROWS = 6; // the rows a day shows with nothing scrolled, at least
-const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
+const CHECKS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'aa'];
 const THEMES = ['light', 'dark'];
 const TABS = ['Story', 'Trend', 'Projects', 'Agent'];
+// A day with much of both lists, (aa)'s: fifteen words or so each.
+const LONG = {
+  waiting: [
+    'SAMPLE: say which of the two export layouts the printed report keeps before the build starts',
+    'SAMPLE: read the shortened import guide and say whether its second example can be dropped',
+    'SAMPLE: choose the day the old ledger tables are archived, once the monthly ones are checked',
+    'SAMPLE: confirm the name of the next release so that its notes and its tag can be written',
+    'SAMPLE: decide if the phone layout waits for the export or goes out in a release of its own',
+  ],
+  next: [
+    'SAMPLE: move the second ledger stage onto the monthly tables and show the counts',
+    'SAMPLE: build the export by option two, with the check of it written before it',
+    'SAMPLE: give the search box its empty state and look at it in the narrow window too',
+    'SAMPLE: write the announcement from the list of changes and leave it as a draft',
+  ],
+};
 const GONE = ['#/recap', '#/listen/x', '#/roles/y'];
 
 const USAGE = 'usage: node radio-web/walk.mjs [--shots <dir>] [--keep]';
@@ -1331,17 +1348,49 @@ async function main() {
           const r = await evalPage(glance, FIRST_ROWS);
           await shot(theme + '-telling-fullest');
           const g = glanced(r);
-          const read = () => evalPage(() => ({ items: document.querySelectorAll('[data-item]').length, folded: [...document.querySelectorAll('[data-telling-more]')].reduce((n, e) => n + Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), 0),
+          const read = () => evalPage(() => ({ items: document.querySelectorAll('[data-item]').length, next: document.querySelectorAll('[data-item^="next-"]').length, folded: [...document.querySelectorAll('[data-telling-more]')].reduce((n, e) => n + Number((/\+(\d+)/.exec(e.innerText) || [])[1] || 0), 0),
             waiting: document.querySelectorAll('[data-item^="waiting-"]').length, stale: /a story changed since/.test((document.querySelector('[data-telling]') || {}).innerText || '') }));
           const a = await read();
           await evalPage(() => [...document.querySelectorAll('[data-telling-more]')].forEach((e) => e.click()));
           await settle();
           const b = await read();
-          const whole = a.items + a.folded === 9 && b.items === 9 && a.waiting === 5;
+          const whole = a.items + a.folded === 9 && b.items === 9;
+          const both = a.waiting >= 3 && a.next >= 3;
+          // With nothing next, what waits on him has that room.
+          writeFileSync(info.telling.file, JSON.stringify({ ...o, telling: { ...o.telling, next: [] } }));
+          await today();
+          const alone = glanced(await evalPage(glance, FIRST_ROWS));
+          await shot(theme + '-telling-nothing-next');
+          const c = await read();
+          const room = alone.ok && c.waiting === 5 && c.folded === 0;
           return {
-            ok: g.ok && whole && a.stale && r.words <= MAX_WORDS, media: r.media,
-            text: 'the fullest telling: ' + g.text + ', ' + r.words + ' words; ' + a.items + ' of its 9 items show, ' + a.waiting + ' of the 5 that wait on him' + (a.waiting === 5 ? '' : ' ONLY') + (a.folded ? ' and +' + a.folded + (whole ? ' open in place' : ' DO NOT ALL OPEN') : whole ? '' : ', NOT ALL') + '; ' +
-              (a.stale ? 'it says that a story changed since' : 'IT DOES NOT SAY that a story changed since'),
+            ok: g.ok && whole && both && room && a.stale && r.words <= MAX_WORDS, media: r.media,
+            text: 'the fullest telling: ' + g.text + ', ' + r.words + ' words; ' + a.waiting + ' of the 5 that wait on him and ' + a.next + ' of the 4 next show' + (both ? '' : ', TOO FEW OF ONE') + (a.folded ? ' and +' + a.folded + (whole ? ' open in place' : ' DO NOT ALL OPEN') : whole ? '' : ', NOT ALL') + '; ' +
+              (a.stale ? 'it says that a story changed since' : 'IT DOES NOT SAY that a story changed since') + '; with nothing next ' + (room ? 'all 5 that wait on him show on one screen' : c.waiting + ' of the 5 that wait on him show, ' + alone.text),
+          };
+        } finally {
+          writeFileSync(info.telling.file, kept);
+        }
+      });
+
+      await check('aa', theme, async () => {
+        const kept = readFileSync(info.telling.file);
+        try {
+          const o = JSON.parse(kept);
+          for (const k of ['waiting', 'next']) o.telling[k] = LONG[k].map((text, i) => ({ ...o.telling[k][i % o.telling[k].length], text, since: undefined }));
+          o.telling.waiting[4].since = info.earlier;
+          writeFileSync(info.telling.file, JSON.stringify(o));
+          await today();
+          const r = await evalPage(glance, FIRST_ROWS);
+          await shot(theme + '-telling-long');
+          const g = glanced(r);
+          const n = await evalPage((L) => {
+            const seen = (k) => [...document.querySelectorAll('[data-item^="' + k + '-"]')].filter((e) => L.shown(e) && e.getBoundingClientRect().bottom <= innerHeight).length;
+            return { waiting: seen('waiting'), next: seen('next'), more: [...document.querySelectorAll('[data-telling-more]')].map((e) => e.innerText.trim()) };
+          });
+          return {
+            ok: g.ok && n.next >= 2 && n.waiting >= 3, media: r.media,
+            text: 'five long ones waiting and four next: ' + (n.next >= 2 ? '' : 'ONLY ') + n.next + ' of the 4 next show before a click and ' + n.waiting + ' of the 5 waiting' + (n.more.length ? ' (' + n.more.join(', ') + ')' : '') + '; ' + g.text,
           };
         } finally {
           writeFileSync(info.telling.file, kept);

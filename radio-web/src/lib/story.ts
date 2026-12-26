@@ -391,13 +391,13 @@ export interface Fold {
   /** How many of each list show before a click. */
   waiting: number;
   next: number;
-  /** Waiting has Next's room beside its own: only the head of Next stands there, with how many are folded. */
+  /** Nothing is next, and a long Waiting has that room beside its own. */
   wide: boolean;
 }
 
 /**
- * What of a telling shows before a click, so the day under it stays in the window: about ten lines a list. A long Next folds
- * alone; when it is Waiting that is too long, Next gives up its place and folds whole before anything that waits on him does.
+ * What of a telling shows before a click, so the day under it stays in the window: about ten lines a list, and at least three
+ * items. Each list folds on its own, so what is next always shows; only with nothing next does a long Waiting take its room.
  */
 export function foldTelling(t: Pick<Telling, 'waiting' | 'next'>): Fold {
   const fits = (items: TellingItem[], width: number) => {
@@ -405,8 +405,9 @@ export function foldTelling(t: Pick<Telling, 'waiting' | 'next'>): Fold {
     const past = items.findIndex((x) => (lines += Math.ceil((x.text.length + (x.since ? 46 : 30)) / width)) > 10);
     return past < 0 ? items.length : Math.max(3, past);
   };
-  const wide = fits(t.waiting, 62) < t.waiting.length;
-  return { waiting: wide ? fits(t.waiting, 115) : t.waiting.length, next: wide ? 0 : fits(t.next, 62), wide };
+  const waiting = fits(t.waiting, 62);
+  const wide = t.next.length === 0 && waiting < t.waiting.length;
+  return { waiting: wide ? fits(t.waiting, 115) : waiting, next: fits(t.next, 62), wide };
 }
 
 /**

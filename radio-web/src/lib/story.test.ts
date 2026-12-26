@@ -449,16 +449,23 @@ describe('the day in words', () => {
     expect(restsOn(kept, t, [session({ id: 'b' })], days)[0].to).toBe('here');
   });
 
-  it('folds a long telling from its end: what waits on him keeps its place before anything next does', () => {
+  it('folds each long list from its own end, and what is next never folds to nothing', () => {
     const lines = (n: number, k: number, since?: string) => Array.from({ length: k }, () => ({ ...item('a'), text: 'x'.repeat(n), ...(since ? { since } : {}) }));
     const fold = (waiting: TellingItem[], next: TellingItem[]) => foldTelling({ waiting, next });
     expect(fold(lines(40, 5), lines(40, 4))).toEqual({ waiting: 5, next: 4, wide: false }); // it all fits
     expect(fold(lines(60, 5), lines(120, 4))).toEqual({ waiting: 5, next: 3, wide: false }); // a long Next folds alone
-    expect(fold(lines(120, 5), lines(120, 4))).toEqual({ waiting: 5, next: 0, wide: true }); // twenty words each: Waiting takes Next's room
-    expect(fold(lines(120, 5, '2026-10-14'), [])).toEqual({ waiting: 5, next: 0, wide: true });
+    expect(fold(lines(120, 5), lines(120, 4))).toEqual({ waiting: 3, next: 3, wide: false }); // twenty words each: each folds on its own
+    expect(fold(lines(120, 5, '2026-10-14'), [])).toEqual({ waiting: 5, next: 0, wide: true }); // nothing next: Waiting takes its room
     expect(fold(lines(90, 5), lines(20, 1))).toEqual({ waiting: 5, next: 1, wide: false });
-    expect(fold(lines(90, 5, '2026-10-14'), lines(20, 1)).wide).toBe(true); // its day takes room too
+    expect(fold(lines(90, 5, '2026-10-14'), lines(20, 1))).toEqual({ waiting: 3, next: 1, wide: false }); // its day takes room too
     expect(fold([], [])).toEqual({ waiting: 0, next: 0, wide: false });
+  });
+
+  it('shows where to head next beside five things of fifteen words that wait on him', () => {
+    const lines = (n: number, k: number) => Array.from({ length: k }, () => ({ ...item('a'), text: 'x'.repeat(n) }));
+    const f = foldTelling({ waiting: [...lines(90, 4), { ...lines(90, 1)[0], since: '2026-10-14' }], next: lines(80, 4) });
+    expect(f.next).toBeGreaterThanOrEqual(2);
+    expect(f).toEqual({ waiting: 4, next: 4, wide: false }); // one more than ten lines hold: the last that waits folds
   });
 
   it('hears that the day was told', () => {
