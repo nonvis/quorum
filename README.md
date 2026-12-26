@@ -221,7 +221,10 @@ sessions, for an owner who wants the high-level view, not the code.
 - **Three parts**: the **big picture** (two or three plain sentences, and what it
   is doing now when it is live), the **decisions** (who decided: the owner,
   quoted verbatim from his prompt — a quote not found there is dropped, and the
-  decision sits at the prompt its words came from — or Claude on its own) and
+  decision sits at the prompt its words came from — or Claude on its own; the model
+  names the minute of the line each was taken on, and code gives it that record's time,
+  or the time of the last record read when no record of the part has that minute; of several
+  prompts with the same words, a "yes" said twice, it is the one at or before that minute) and
   **what came out**, found by code, not the model: notes
   in the vault the session wrote (that exist now: one that is gone at a later
   check leaves the list), `git commit -m` subjects (with the sha

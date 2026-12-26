@@ -1427,7 +1427,7 @@ SYSTEM = """You keep the running story of ONE Claude Code session for its owner,
 The story has these parts:
 - big_picture: two or three plain sentences: what the session is working on and how far it has got; for one that began on an earlier day, where it stands now, in the light of where it stood.
 - now: one sentence on what it is doing right now; "" when it has finished or stopped.
-- new_decisions: each decision taken in the NEW part only, with who decided ("by"): you, when Sang decided or asked for it, with his own words from his prompt, verbatim, in "quote" (at most 200 characters); claude, when Claude chose on its own without Sang asking, with an empty quote. Never repeat or reword a decision already in the story, nor one it took on an earlier day.
+- new_decisions: each decision taken in the NEW part only, with who decided ("by"): you, when Sang decided or asked for it, with his own words from his prompt, verbatim, in "quote" (at most 200 characters); claude, when Claude chose on its own without Sang asking, with an empty quote. For each, in "at", the time in the square brackets of the line where it was taken, "" when none shows it. Never repeat or reword a decision already in the story, nor one it took on an earlier day.
 - output_lines: what came out (notes, commits, pushes, servers) is listed by the program from the session's own actions. Write a plain line (by its ref) for EVERY vault note listed below: for a note edited today, what the session changed in it (from its added lines), never what the note was about before; for a note new today, what it is. When a note has a line so far, write the line for all of today's changes to it. For other items, write a line only when the title alone would not tell Sang what it is. Never invent an item.
 - open: what is still open or waiting (on Sang or on the work), short; the full current list. An item it left open on an earlier day is on the list too: one the new part has not closed stays, in its own words, and one it closed leaves.
 - headline: what the session is about, in at most 8 plain words, with no full stop. Once it is right keep it word for word, from an earlier day too; change it only when the session's subject has changed.
@@ -1448,8 +1448,8 @@ SCHEMA = {
         "new_decisions": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
             "properties": {"text": {"type": "string"}, "by": {"type": "string", "enum": list(BY)},
-                           "quote": {"type": "string"}},
-            "required": ["text", "by", "quote"]}},
+                           "quote": {"type": "string"}, "at": {"type": "string"}},
+            "required": ["text", "by", "quote", "at"]}},
         "output_lines": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
             "properties": {"ref": {"type": "string"}, "text": {"type": "string"}}, "required": ["ref", "text"]}},
@@ -1591,10 +1591,13 @@ def quote_prompts(quotes, prompts):
 
 def apply_reply(story, js, chunk, idx):
     """Append the new decisions (earlier ones are never rewritten), set output lines by ref, replace
-    big_picture / now / open. Returns the number of decisions added."""
+    big_picture / now / open. A decision has the time of the first record of the minute it names (`at`: a part is within one day, so a minute
+    is one time), one that quotes Sang the time of the prompt his words are in, of several the one at that minute or nearest before
+    it; one that names no minute of this part has quote_prompts' place, or the part's last time. Returns the number of decisions added."""
     js = js if isinstance(js, dict) else {}
     prompts = [(it["ts"], _norm(it["prompt"])) for it in chunk if it.get("prompt")]
     last_ts = next((it["ts"] for it in reversed(chunk) if it.get("ts")), None)
+    minutes = {_kst_hm(it["ts"]): it["ts"] for it in reversed(chunk) if it.get("ts")}
     have = {_norm(d["text"]) for d in story["decisions"]}
     n = 0
     new = [d for d in (js.get("new_decisions") or [])[:12] if isinstance(d, dict)]
@@ -1604,9 +1607,13 @@ def apply_reply(story, js, chunk, idx):
         if not text or _norm(text) in have:
             continue
         by = BY[0] if d.get("by") == BY[0] else BY[1]
-        quote, at = (_clip(d.get("quote"), 300) if by == "you" else None), last_ts
+        quote = _clip(d.get("quote"), 300) if by == "you" else None
+        hm = re.search(r"(?<!\d)\d?\d:\d\d", str(d.get("at") or ""))
+        named = minutes.get(hm.group(0).zfill(5)) if hm else None
+        at = named or last_ts
         if quote and place is not None:
-            at = prompts[place][0]
+            near = [(t, i) for i, (t, p) in enumerate(prompts) if named and t and t[:16] <= named[:16] and _holds(p, _norm(quote))]
+            at = prompts[max(near)[1] if near else place][0]
         else:
             quote = None        # a quote must be Sang's own words in this part's prompts
         story["decisions"].append({"text": text, "by": by, "quote": quote, "at": at, "check": idx})

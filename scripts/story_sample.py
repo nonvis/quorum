@@ -50,11 +50,11 @@ def stops(*labels, last="done"):
 
 
 def you(text, quote):
-    return {"text": text, "by": "you", "quote": quote}
+    return {"text": text, "by": "you", "quote": quote, "at": ""}
 
 
 def claude(text):
-    return {"text": text, "by": "claude", "quote": ""}
+    return {"text": text, "by": "claude", "quote": "", "at": ""}
 
 
 class Session:

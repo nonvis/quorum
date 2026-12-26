@@ -165,6 +165,8 @@ class Recording:
             r = self.replies.pop(0) if len(self.replies) > 1 else (self.replies[0] if self.replies else {})
             full = {"big_picture": "", "now": "", "new_decisions": [], "output_lines": [], "open": [], "headline": "", "route": []}
             full.update(r)
+            if isinstance(full["new_decisions"], list):       # a line's time is asked for with each: "" where a reply here names none
+                full["new_decisions"] = [dict({"at": ""}, **d) if isinstance(d, dict) else d for d in full["new_decisions"]]
         return 200, {}, json.dumps({"model": b["model"], "content": [{"type": "text", "text": json.dumps(full)}],
                                     "stop_reason": "end_turn",
                                     "usage": {"input_tokens": len(body) // 4, "output_tokens": 40}}).encode()
@@ -2186,6 +2188,78 @@ class QuoteTimeCase(Base):
         self.assertEqual(story.quote_prompts(["paint it red", "", "yes"], ["paint it blue", "yes"]), [None, None, 1])
         self.assertEqual(story.quote_prompts(["yes"], []), [None])
         self.assertEqual(story.quote_prompts(["late", "go", "early"], ["go", "early", "late", "go"]), [2, 0, 1])     # listed out of order
+
+
+class NamedMinuteCase(Base):
+    """A decision carries the time it was taken: the reply names the minute of the line it was taken on, and code takes it only when a record
+    of the part it read has that minute."""
+
+    def told(self, *decisions, raw=False):
+        """[(who, KST time, quote)] of the decisions of one check over a morning: his yes at 10:02, one more at 10:40, and a last record at 14:00."""
+        t = self.fx.session(self.fx.repo)
+        for at, who, text in ((ts(1), "you", "SAMPLE: build the gate"), (ts(1, 1), "claude", "SAMPLE: the gate or the door first?"), (ts(1, 2), "you", "yes"),
+                              (ts(1, 5, 10), "claude", "SAMPLE: the gate goes first."), (ts(1, 5, 50), "claude", "SAMPLE: and it is blue."),
+                              (ts(1, 30), "claude", "SAMPLE: shall I paint the door?"), (ts(1, 40), "you", "yes"), (ts(4, 59), "claude", "SAMPLE: all of it is done.")):
+            t.prompt(text, at) if who == "you" else t.say(text, at)
+        reply = {"big_picture": "bp", "new_decisions": [dict({"text": "SAMPLE %d" % n, "by": "claude", "quote": ""}, **d) for n, d in enumerate(decisions)]}
+        plain = Recording(reply)
+
+        def without(*a):
+            """The reply as it came, a decision with no time in it at all."""
+            code, head, body = plain(*a)
+            b = json.loads(body)
+            js = json.loads(b["content"][0]["text"])
+            for d in js.get("new_decisions") or []:
+                del d["at"]
+            return code, head, json.dumps(dict(b, content=[{"type": "text", "text": json.dumps(js)}])).encode()
+        r = self.fx.refresh("sampleapp", without if raw else plain)
+        self.assertEqual(r["errors"], [])
+        return [(d["by"], d["at"][11:19], d["quote"]) for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]]
+
+    def test_claude_s_decision_has_the_time_of_the_line_it_names(self):
+        self.assertEqual(self.told({"at": "10:05"}, {"at": "10:30"}, {"at": "[10:01]"}), [("claude", "01:05:10", None), ("claude", "01:30:00", None), ("claude", "01:01:00", None)])
+
+    def test_a_bare_yes_said_twice_is_the_one_at_or_before_the_minute_named(self):
+        yes = {"by": "you", "quote": "yes"}
+        self.assertEqual(self.told(dict(yes, at="10:05"), dict(yes, at="10:02"), dict(yes, at="10:40"), dict(yes, at="13:59"), dict(yes, at="10:01")),
+                         [("you", at, "yes") for at in ("01:02:00", "01:02:00", "01:40:00", "01:40:00", "01:40:00")])      # none before the last one's: as with no minute named
+
+    def test_his_words_in_one_prompt_keep_its_time_and_words_in_none_take_the_minute_named(self):
+        self.assertEqual(self.told({"by": "you", "quote": "build the gate", "at": "10:30"}, {"by": "you", "quote": "paint it green", "at": "10:05"}, {"by": "you", "quote": "", "at": "10:40"}),
+                         [("you", "01:00:00", "build the gate"), ("you", "01:05:10", None), ("you", "01:40:00", None)])
+
+    def test_no_minute_or_one_no_record_has_reads_as_before(self):
+        asked = [{"at": at} for at in ("", "11:11", "25:99", "SAMPLE", "9:05", None, 1005)]
+        self.assertEqual(self.told(*asked + [{"by": "you", "quote": "yes", "at": "11:11"}, {"by": "you", "quote": "paint it green", "at": ""}]),
+                         [("claude", "04:59:00", None)] * len(asked) + [("you", "01:40:00", "yes"), ("you", "04:59:00", None)])
+
+    def test_a_reply_without_the_time_is_told_as_before(self):
+        self.assertEqual(self.told({}, {"by": "you", "quote": "yes"}, raw=True), [("claude", "04:59:00", None), ("you", "01:40:00", "yes")])
+
+    def test_the_minute_is_one_of_the_part_the_reply_answers(self):
+        """A long part is told in chunks: a reply to the first that names a minute of the second has named none of its own."""
+        t = self.fx.session(self.fx.repo)
+        for m in (0, 10, 20, 30):
+            t.prompt("SAMPLE " + "w" * 900, ts(1, m))
+        old, story.CHUNK_CHARS = story.CHUNK_CHARS, 2000
+        try:
+            rec = Recording({"new_decisions": [{"text": "SAMPLE one", "by": "claude", "quote": "", "at": "10:30"}]},
+                            {"new_decisions": [{"text": "SAMPLE two", "by": "claude", "quote": "", "at": "10:20"}]})
+            self.fx.refresh("sampleapp", rec)
+        finally:
+            story.CHUNK_CHARS = old
+        self.assertEqual([d["at"] for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]], [ts(1, 10), ts(1, 20)])
+
+    def test_the_request_asks_for_it(self):
+        item = story.SCHEMA["properties"]["new_decisions"]["items"]
+        self.assertEqual((item["properties"].get("at"), item["required"]), ({"type": "string"}, ["text", "by", "quote", "at"]))
+        [bullet] = [x for x in story.SYSTEM.split("\n") if x.startswith("- new_decisions:")]
+        self.assertIn('in "at", the time in the square brackets of the line where it was taken, "" when none shows it', bullet)
+        os.environ["QUORUM_MODEL_FAKE"] = "1"                              # the fake model fills it like any other field, and names no minute
+        t = self.fx.session(self.fx.repo)
+        t.prompt("SAMPLE: go", ts(1))
+        self.assertEqual(self.fx.refresh("sampleapp", None)["errors"], [])
+        self.assertEqual([d["at"] for d in self.fx.view("sampleapp")["sessions"][0]["story"]["decisions"]], [ts(1)])
 
 
 class RouteCase(Base):
