@@ -8,6 +8,7 @@ store and config; the model is a recording transport (never the network, never t
 Run: python3 scripts/story_test.py
 """
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -15,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -4045,9 +4048,9 @@ class OwedDayCase(Base):
     SAID = "session 5e551000: %s not told: HTTP 400: error"
     LAST = "session 5e551000: %s not told after 3 tries, so it is not asked for again: HTTP 400: error"
 
-    def press(self, *fails, now=NOW2, status=400, **kw):
+    def press(self, *fails, now=NOW2, status=400, how=None, **kw):
         """One Refresh, each story in words of its own: (its result, what each story call was asked of, the days told in words). A call whose input has one
-        of `fails` is answered with an error."""
+        of `fails` is answered with an error, or as `how` (a transport) does."""
         asked, rec = [], Recording(day={"standing": "SAMPLE: the day."})
 
         def answers(method, url, headers, body, timeout):
@@ -4056,7 +4059,7 @@ class OwedDayCase(Base):
             if said:
                 asked.append(" ".join(said))
             if any(x in text for x in fails):
-                return status, {}, b"{}"
+                return how(method, url, headers, body, timeout) if how else (status, {}, b"{}")
             self.n = getattr(self, "n", 0) + 1
             rec.replies = [dict(self.STORY, headline="SAMPLE telling %d" % self.n)]
             return rec(method, url, headers, body, timeout)
@@ -4289,6 +4292,146 @@ class OwedDayCase(Base):
         self.goes_on(t, "SAMPLE-19 the day after", "2026-10-18T15:10:00.000Z", self.LATER)
         r, asked, _told = self.press(now=self.LATER)
         self.assertEqual((r["errors"], asked, self.days_kept(t)), ([], ["SAMPLE-EVENING", "SAMPLE-19"], [self.ONE, self.TWO, self.THREE]))
+
+    # ── what is a try ──
+
+    @staticmethod
+    def network(error):
+        """The real door with the network answering so: what it raises is model_api's own."""
+        def down(*a, **kw):
+            raise error
+        def go(*a):
+            keep, urllib.request.urlopen = urllib.request.urlopen, down
+            try:
+                return model_api.http_transport(*a)
+            finally:
+                urllib.request.urlopen = keep
+        return go
+
+    def unanswered(self):
+        """[(a failure nothing was answered in, what it says)]."""
+        self.addCleanup(setattr, model_api, "_sleep", model_api._sleep)
+        model_api._sleep = lambda s: None
+        return [(self.network(urllib.error.URLError(OSError(8, "SAMPLE: no such name"))), "could not reach Anthropic (SAMPLE: no such name): check this Mac's network, then try again"),
+                (self.network(TimeoutError()), "Anthropic did not answer in 240 s: try again in a few minutes"),
+                (self.network(http.client.RemoteDisconnected("SAMPLE")), "the connection to Anthropic broke off before the answer ended: try again"),
+                (lambda *a: (429, {}, b"{}"), "Anthropic asks this key to slow down (429): wait a minute, then try again"),
+                (lambda *a: (529, {}, b"{}"), "Anthropic is overloaded (529): try again in a few minutes"),
+                (lambda *a: (503, {}, b"{}"), "Anthropic had an error of its own (503): try again in a few minutes")]
+
+    @staticmethod
+    def cut(method, url, headers, body, timeout):
+        """An answer that was given, and paid for, and stops at its limit."""
+        return 200, {}, json.dumps({"model": json.loads(body)["model"], "content": [{"type": "text", "text": "{"}], "stop_reason": "max_tokens",
+                                    "usage": {"input_tokens": 100, "output_tokens": 40}}).encode()
+
+    def test_a_missed_day_nothing_was_answered_for_is_never_given_up(self):
+        """The second review's probe: the Mac is offline for as many presses as you like, then the network is back."""
+        for how, says in self.unanswered():
+            with self.subTest(says):
+                self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+                self.press(now=NOW)
+                t = self.unseen()
+                for _press in range(4):
+                    r = self.press("SAMPLE", how=how)[0]
+                    self.assertEqual((r["errors"][0], r["cost_usd"], self.days_kept(t)), ("session 5e551000: 2026-10-17 not told: " + says, 0.0, []))
+                r, asked, told = self.press()
+                self.assertEqual((r["errors"], asked, told, self.days_kept(t)), ([], ["SAMPLE-EVENING", "SAMPLE-MORNING"], [self.ONE, self.TWO], [self.ONE, self.TWO]))
+                self.quiet()
+            self.tearDown()
+            self.setUp()
+
+    def test_nor_is_a_stopped_session_s_day_or_the_unread_end_of_one(self):
+        for noon in (False, True):                                                                   # told at noon, or not at all, that day
+            for how, says in self.unanswered()[:4:3]:
+                with self.subTest(says, noon=noon):
+                    self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+                    t = self.a_session(at=ts(3), text="SAMPLE-NOON") if noon else None
+                    self.press(now=NOW)
+                    t = t or self.a_session(at=ts(9), text="SAMPLE-EVENING plan the export")
+                    self.evening(t, "SAMPLE-EVENING and price it", ts(9, 30), 5)
+                    for now in (NOW2, NOW2, NOW2, NOW2, self.LATER):                                 # owed past midnight too
+                        r = self.press("SAMPLE", how=how, now=now)[0]
+                        self.assertEqual(r["errors"], ["session 5e551000: " + ("" if noon else "2026-10-17 not told: ") + says])
+                    r, asked, told = self.press(now=self.LATER)
+                    self.assertEqual((r["errors"], asked, told), ([], ["SAMPLE-EVENING"], [self.ONE]))
+                    self.quiet(self.LATER)
+                self.tearDown()
+                self.setUp()
+
+    def test_nor_is_a_day_in_words(self):
+        day = "The project's day: SampleApp, 2026-10-17"
+        for how, says in self.unanswered():
+            with self.subTest(says):
+                self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+                self.press(now=NOW)
+                t = self.unseen()
+                self.press("SAMPLE-EVENING")                                                         # today is told, so 10-17 stands in for nothing
+                self.press(session=t.sid)
+                self.assertEqual([self.press(day, how=how)[0]["errors"] for _press in range(4)], [["the day 2026-10-17: " + says]] * 4)
+                self.assertEqual(self.press()[2], [self.ONE])
+                self.quiet()
+            self.tearDown()
+            self.setUp()
+
+    def test_an_answer_cut_short_is_a_try_each_time_and_what_went_unanswered_between_is_none(self):
+        offline, said = self.unanswered()[0]
+        t = self.unseen()
+        errors = [self.press("SAMPLE-EVENING", how=how)[0]["errors"] for how in (self.cut, offline, self.cut, offline, self.cut)]
+        cut = r"Claude's answer was cut off at its limit \(6000 tokens\), so it was not kept; it cost \$0\.\d{4}: try again$"
+        for e, says in zip(errors, ("not told: " + cut, "not told: could not reach", "not told: " + cut, "not told: could not reach", "not told after 3 tries, so it is not asked for again: " + cut)):
+            self.assertEqual(len(e), 1)
+            self.assertRegex(e[0], "^session 5e551000: 2026-10-17 " + says)
+        self.quiet()
+        self.assertEqual(self.days_kept(t), [self.TWO])
+
+    def test_a_day_in_words_cut_short_is_a_try_too(self):
+        self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+        self.press(now=NOW)
+        t = self.unseen()
+        self.press("SAMPLE-EVENING")
+        self.press(session=t.sid)
+        day = "The project's day: SampleApp, 2026-10-17"
+        errors = [self.press(day, how=how)[0]["errors"] for how in (self.cut, self.unanswered()[0][0], self.cut, self.cut)]
+        self.assertEqual([len(e) for e in errors], [1, 1, 1, 1])
+        self.assertEqual(["; tried 3 times, so not again until a story of it changes" in e[0] for e in errors], [False, False, False, True])
+        self.quiet()
+
+    # ── .days.json is never trusted ──
+
+    def test_an_entry_of_another_shape_is_read_as_none_and_written_anew(self):
+        t = self.a_session(at=ts(3), text="SAMPLE-NOON")
+        self.press(now=NOW)
+        t.prompt("SAMPLE-EVENING", ts(9))
+        self.goes_on(t, "SAMPLE-MORNING", ts2(15, 10), NOW2)
+        p, d = self.fx.store_root / "stories" / ".days.json", self.fx.store_root / "stories"
+        kept = {f: f.read_bytes() for f in d.rglob("*") if f.is_file() and f != p}
+        size = t.path.stat().st_size
+        good = dict(story.on_day(t.path, self.ONE)[0])
+        entries = ["x", 3, None, [1], {}, {"size": "9", "holds": None}, {"size": True, "holds": None}, {"size": size}, {"size": size, "holds": "x"}, {"size": size, "holds": {}},
+                   {"size": size, "holds": None, "owed": True}, {"size": size, "holds": None, "owed": True, "tries": "2"}, {"size": size, "holds": good, "owed": "yes"},
+                   {"size": size, "holds": good, "owed": True, "tries": "2"}, {"size": size, "holds": good, "owed": True, "tries": -1}]
+        entries += [{"size": size, "holds": dict(good, **{k: v}), "owed": True} for k, v in (("cwd", 3), ("writes", "x"), ("writes", [3]), ("start", "0"), ("start", size + 1),
+                                                                                              ("started", None), ("last", 3), ("last", "SAMPLE"))]
+        for e in entries:
+            with self.subTest(e):
+                for f in d.rglob("*"):
+                    if f.is_file() and f not in kept:
+                        f.unlink()
+                for f, b in kept.items():
+                    f.write_bytes(b)
+                p.write_text(json.dumps({"v": 1, "days": {self.ONE: {str(t.path): e, "SAMPLE-gone": e}}, "words": {self.ONE: {"sampleapp": e}}}))
+                self.assertEqual((story.PastDays(d, NOW2).owed(t.path), story.PastDays(d, NOW2).debts()), ([], []))
+                r, asked, told = self.press("SAMPLE-EVENING")                                        # the first press fails, so that what it notes is written
+                self.assertEqual((len(r["errors"]), asked), (1, ["SAMPLE-EVENING"]))
+                r, asked, told = self.press()
+                self.assertEqual((r["errors"], asked, told), ([], ["SAMPLE-EVENING", "SAMPLE-MORNING"], [self.ONE, self.TWO]))
+        past = story.PastDays(d, NOW2)
+        past.of(t.path, [self.ONE])
+        past.settled(t.path, self.ONE, nothing=True)
+        past.save()
+        self.assertEqual(list(json.loads(p.read_text())["days"][self.ONE]), [str(t.path)])           # what was of no shape is gone from the file
+        self.assertEqual(story.PastDays(d, NOW2).of(t.path, [self.ONE]), [])                         # and what the code writes is read back
 
     def test_a_day_that_is_not_to_be_asked_of_is_never_owed(self):
         t, sdir = self.unseen(), self.fx.store_root / "stories"

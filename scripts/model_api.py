@@ -51,7 +51,13 @@ KST = timezone(timedelta(hours=9))
 
 
 class ModelError(Exception):
-    """A call that did not give a usable reply: HTTP, refusal, max_tokens, no key."""
+    """A call that did not give a usable reply: HTTP, refusal, max_tokens, no key. `answered` is False when the request got no answer
+    (no network, a time-out, a connection that broke off, 429, 529, 5xx): it is in no ledger and passes by itself, so a caller that
+    counts its tries does not count it."""
+
+    def __init__(self, message="", answered=True):
+        super().__init__(message)
+        self.answered = answered
 
 
 class CallsStopped(ModelError):
@@ -403,13 +409,13 @@ def http_transport(method, url, headers, body, timeout):
             with e:
                 return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read()
     except http.client.HTTPException:
-        raise ModelError("the connection to Anthropic broke off before the answer ended: try again")
+        raise ModelError("the connection to Anthropic broke off before the answer ended: try again", answered=False)
     except OSError as e:                      # URLError is one, and so is a time-out while the answer is read
         why = getattr(e, "reason", e)
         if isinstance(why, TimeoutError):
-            raise ModelError("Anthropic did not answer in %d s: try again in a few minutes" % timeout)
+            raise ModelError("Anthropic did not answer in %d s: try again in a few minutes" % timeout, answered=False)
         raise ModelError("could not reach Anthropic (%s): check this Mac's network, then try again" % (
-            getattr(why, "strerror", None) or why))
+            getattr(why, "strerror", None) or why), answered=False)
 
 
 FAKE_MODELS = [{"id": "claude-sonnet-5-6", "display_name": "Claude Sonnet 5.6"},
@@ -494,6 +500,11 @@ def _error_text(status, body):
 REFUSED = "the key was refused (%d): paste a new one on the Agent tab"
 
 
+def _answered(status):
+    """A status that is an answer to the request; 429, 529 and 5xx are none."""
+    return status != 429 and status < 500
+
+
 def _failed(status, body):
     """A status that is not an answer, in plain words with the one thing to do; one with no words of its own keeps the API's."""
     if status == 429:
@@ -563,7 +574,7 @@ def list_models(key=None, transport=None):
                 _stop("key")
             raise CallsStopped(REFUSED % status)
         if status != 200:
-            raise ModelError(_scrub("the key was not checked: " + _failed(status, data), k))
+            raise ModelError(_scrub("the key was not checked: " + _failed(status, data), k), _answered(status))
         try:
             o = json.loads(data)
         except ValueError:
@@ -641,7 +652,7 @@ def call(system, user, *, model=None, schema=None, max_tokens=4000, effort=None,
             _stop("key", now)
         raise CallsStopped(REFUSED % status)
     if status != 200:
-        raise ModelError(_scrub(_failed(status, raw), key))
+        raise ModelError(_scrub(_failed(status, raw), key), _answered(status))
     try:
         o = json.loads(raw)
     except ValueError:

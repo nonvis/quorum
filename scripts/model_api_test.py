@@ -293,6 +293,16 @@ class CallCase(Base):
                 model_api.call("s", "u", transport=Recorder((status, {}, b"{}")))
         self.assertEqual(model_api.spend_month()["calls"], 1)          # no row for what was never answered
 
+    def test_an_error_says_whether_the_request_was_answered(self):
+        """What was not passes by itself and is in no ledger: a caller that counts its tries counts the others."""
+        schema = {"type": "object", "additionalProperties": False, "required": ["a"], "properties": {"a": {"type": "string"}}}
+        for answer, answered in (((429, {}, b"{}"), False), ((529, {}, b"{}"), False), ((500, {}, b"{}"), False), ((503, {}, b"{}"), False), ((504, {}, b"{}"), False),
+                                 ((400, {}, b"{}"), True), ((404, {}, b"{}"), True), ((200, {}, b"SAMPLE: not JSON"), True), (reply('{"a": "x', stop="max_tokens"), True),
+                                 (reply("", stop="refusal"), True), (reply("{}", stop="schema_enforcement_failed"), True), (reply("[]"), True)):
+            with self.assertRaises(model_api.ModelError) as cm:
+                model_api.call("s", "u", schema=schema, transport=Recorder(answer))
+            self.assertIs(cm.exception.answered, answered, cm.exception)
+
     def test_the_key_never_appears_in_an_error(self):
         echo = (400, {}, json.dumps({"type": "error", "error": {"type": "invalid_request_error",
                                                                 "message": "bad header x-api-key: %s" % KEY}}).encode())
@@ -324,8 +334,9 @@ class ReachCase(Base):
     def test_a_connection_that_breaks_off_half_way(self):
         with self.assertRaisesRegex(model_api.ModelError, "^the connection to Anthropic broke off before the answer ended: try again$"):
             self.go(answers(200, b'{"half":', length=100))
-        with self.assertRaisesRegex(model_api.ModelError, "broke off"):                  # an error's own body can break off too
+        with self.assertRaisesRegex(model_api.ModelError, "broke off") as cm:            # an error's own body can break off too
             self.go(answers(500, b'{"half":', length=100))
+        self.assertIs(cm.exception.answered, False)
 
     def test_no_answer_in_time_is_not_no_network(self):
         gate = threading.Event()
@@ -339,14 +350,16 @@ class ReachCase(Base):
             h.end_headers()
             h.wfile.flush()
             gate.wait(5)
-        with self.assertRaisesRegex(model_api.ModelError, "did not answer in 1 s"):
+        with self.assertRaisesRegex(model_api.ModelError, "did not answer in 1 s") as cm:
             self.go(slow_body, timeout=1)
+        self.assertIs(cm.exception.answered, False)
 
     def test_nothing_there(self):
         api = LocalApi(answers(200, b"{}"))
         api.close()
-        with self.assertRaisesRegex(model_api.ModelError, r"^could not reach Anthropic \(Connection refused\): check this Mac's network, then try again$"):
+        with self.assertRaisesRegex(model_api.ModelError, r"^could not reach Anthropic \(Connection refused\): check this Mac's network, then try again$") as cm:
             model_api.http_transport("GET", api.url, {}, None, 5)
+        self.assertIs(cm.exception.answered, False)
 
 
 class LedgerCase(Base):

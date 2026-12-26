@@ -45,7 +45,7 @@ saw, after its latest kept file (yesterday alone when it has none), is told whol
 today's part (tell_missed), and so is one of a session that stopped on such a day (unseen); one of no project is not. What is known of the
 days that are over is in <stories>/.days.json (PastDays): what a transcript holds of each, so it is read once, and which are still
 owed: a day whose telling failed, and those after it, are asked for again at later checks, on later days too, until told, given up
-at the third press (TRIES) or past the days kept. A finished day's stories are never
+at the third press whose request was answered (TRIES) or past the days kept. A finished day's stories are never
 written again (#140; scripts/trend.py reads them). A file shorter
 than the offset, or another record at it, rebuilds from today's start. Stories are kept 14 days by the
 day in their path (radio_store.STORY_KEEP_DAYS); a flat <stories>/<id>.json kept before the per-day
@@ -99,7 +99,8 @@ AGENT_TOOLS = ("Agent", "Task")
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,80}$")
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKS_KEPT = 200
-TRIES = 3                    # a day that is over is given up when its telling failed at so many presses: a failed answer can be paid for too
+TRIES = 3                    # a day that is over is given up when its telling failed at so many presses: a failed answer can be paid for too (one with no
+#                              answer is no try: model_api.ModelError.answered)
 # The project's day in words: about 4,000 tokens of stories at most, 5,000 with the rules (three real tellings: ~3 characters a token): three
 # sessions with OPEN_KEPT items each still send their routes and his decisions.
 DAY_CHARS, OUT_CHARS, DAY_TOKENS = 12_000, 135, 4000       # OUT_CHARS of it for each session's line on how much came out
@@ -424,9 +425,9 @@ def _save_cache(p, o):
 class PastDays:
     """What is known of the KST days that are over, in <stories>/.days.json for the days kept. Of each transcript: what it holds of a day
     (on_day; such a day's records never change, so one look is enough, and a file that only grew since keeps its answer, a shorter one
-    is another file), whether that day is still owed (its telling failed, at `tries` presses, or waits for an earlier one that did), and
-    that it is not to be asked of again. Of each project: how many presses could not tell a day in words, for the words they were
-    (`words`)."""
+    is another file), whether that day is still owed (its telling failed, at `tries` presses that were answered, or waits for an earlier one
+    that did), and that it is not to be asked of again. Of each project: how many such presses could not tell a day in words, for the
+    words they were (`words`). The file is not trusted: an entry of another shape is read as none."""
 
     def __init__(self, sdir, now):
         self.path, kept = Path(sdir) / ".days.json", kept_window(now)[:-1]
@@ -435,10 +436,30 @@ class PastDays:
         except (OSError, ValueError):
             o = None
 
-        def part(name):
+        def part(name, ok):
             x = o.get(name) if isinstance(o, dict) else None
-            return {d: x[d] for d in kept if isinstance(x.get(d), dict)} if isinstance(x, dict) else {}
-        self.days, self.words, self.dirty = part("days"), part("words"), False
+            return {d: {k: e for k, e in x[d].items() if ok(e)} for d in kept if isinstance(x.get(d), dict)} if isinstance(x, dict) else {}
+        self.days, self.words, self.dirty = part("days", self._is_day), part("words", self._is_words), False
+
+    @staticmethod
+    def _is_day(e):
+        """What is known of one transcript's day, in the shape it is kept in."""
+        def count(x):
+            return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+        def when(x):
+            return isinstance(x, str) and re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", x) is not None
+
+        def holds(h):
+            return (isinstance(h, dict) and (h.get("cwd") is None or isinstance(h["cwd"], str)) and isinstance(h.get("writes"), list)
+                    and all(isinstance(w, str) for w in h["writes"]) and count(h.get("start")) and h["start"] <= e["size"]
+                    and when(h.get("started")) and when(h.get("last")))
+        return (isinstance(e, dict) and count(e.get("size")) and isinstance(e.get("owed", False), bool) and count(e.get("tries", 0)) and "holds" in e
+                and (not e.get("owed") if e["holds"] is None else holds(e["holds"])))
+
+    @staticmethod
+    def _is_words(e):
+        return isinstance(e, dict) and isinstance(e.get("of"), str) and isinstance(e.get("tries"), int)
 
     def of(self, f, days):
         """[(the day, what the transcript holds of it)] for those of `days` (oldest first) it has a record on and something may be told of:
@@ -447,11 +468,11 @@ class PastDays:
         for day in days:
             seen = self.days.setdefault(day, {})
             e = seen.get(str(f))
-            if not isinstance(e, dict) or e.get("size", 0) > size:
+            if not e or e["size"] > size:
                 holds, pos = on_day(f, day, pos)
                 e = seen[str(f)] = {"size": size, "holds": holds if holds["last"] else None}
                 self.dirty = True
-            if e.get("holds"):
+            if e["holds"]:
                 out.append((day, e["holds"]))
         return out
 
@@ -459,7 +480,7 @@ class PastDays:
         """That day is told, so it is owed no more; or it held `nothing` to tell (or was given up), so it is not asked of again."""
         e = self.days.get(day, {}).get(str(f))
         if e and (nothing or e.get("owed")):
-            e.update(owed=False, holds=None if nothing else e.get("holds"))
+            e.update(owed=False, holds=None if nothing else e["holds"])
             e.pop("tries", None)
             self.dirty = True
 
@@ -468,9 +489,11 @@ class PastDays:
         for day, _holds in self.of(f, days):
             self.days[day][str(f)]["owed"] = self.dirty = True
 
-    def failed(self, f, day):
-        """The telling of that day failed at this press: owed, or at the last of TRIES given up (True)."""
+    def failed(self, f, day, answered=True):
+        """The telling of that day failed at this press: owed, or at the last of TRIES given up (True). One not `answered` is no try."""
         self.owe(f, [day])
+        if not answered:
+            return False
         e = self.days[day][str(f)]
         e["tries"] = e.get("tries", 0) + 1
         if e["tries"] < TRIES:
@@ -483,13 +506,13 @@ class PastDays:
 
     def debts(self):
         """[(a transcript, its days owed)]."""
-        fs = sorted({f for x in self.days.values() for f, e in x.items() if isinstance(e, dict) and e.get("owed")})
+        fs = sorted({f for x in self.days.values() for f, e in x.items() if e.get("owed")})
         return [(Path(f), self.owed(f)) for f in fs]
 
     def untold(self, pid, day, sha, failed=False):
         """How many presses could not tell the project's day in words, these words (`sha`); with `failed`, this one too."""
         e = self.words.setdefault(day, {}).get(pid)
-        n = e["tries"] if isinstance(e, dict) and e.get("of") == sha and isinstance(e.get("tries"), int) else 0
+        n = e["tries"] if e and e["of"] == sha else 0
         if failed:
             self.words[day][pid], self.dirty = {"of": sha, "tries": n + 1}, True
         return n + failed
@@ -2033,8 +2056,9 @@ def pending_calls(sdir, sid, day):
 
 def not_told(sp, path, e, out, past, line):
     """A day of a session (its file `sp`, there or not) could not be told: an error (`line` and the reason), and it is owed; at the last of TRIES
-    presses it is given up, which the error says: no more calls for it, and what landed of it is kept. Returns whether it was."""
-    gave_up = past.failed(path, sp.parent.name)
+    presses that were answered it is given up, which the error says: no more calls for it, and what landed of it is kept. Returns
+    whether it was."""
+    gave_up = past.failed(path, sp.parent.name, e.answered)
     if gave_up:
         line = "%s not told after %d tries, so it is not asked for again: " % (sp.parent.name, TRIES)
         if sp.is_file():
@@ -2253,7 +2277,7 @@ def outdated_days(who, sdir, now, past):
     """{day: the sha of its words} of the kept days before today whose telling is not of its stories as they are (to_tell: one's words are not those it
     read, or it did not read one that has words), and of those with no telling a story of which was told late (`late`: at a later day's check,
     tell_missed). One told from what is there, one kept before a telling said what it read, and any other day no one told are
-    not among them. Less those that could not be told at TRIES presses, until their words change."""
+    not among them. Less those that could not be told at TRIES presses that were answered, until their words change."""
     out, kept = {}, tellings_kept(sdir, who["id"], day_of(now))
     for on in kept_window(now)[:-1]:
         then = [x for x in kept if x[0] <= on]
@@ -2325,7 +2349,7 @@ def refresh_project(pid, projects, vault, roots=None, now=None, store_root=None,
             except model_api.CallsStopped:
                 raise
             except model_api.ModelError as e:
-                gave_up = day in outdated and past.untold(pid, day, outdated[day], failed=True) >= TRIES and day not in also
+                gave_up = day in outdated and past.untold(pid, day, outdated[day], failed=e.answered) >= TRIES and day not in also
                 out["errors"].append("the day%s: %s%s" % ("" if day == today else " " + day, e, "; tried %d times, so not again until a story of it changes" % TRIES if gave_up else ""))
                 continue
             out["cost_usd"] += (r or {}).get("cost_usd", 0.0)

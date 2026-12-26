@@ -296,8 +296,9 @@ sessions, for an owner who wants the high-level view, not the code.
   where it stood before. It is looked for once a day (a mark in the day's state), and a story of today that has words
   already is left as it is. A day with nothing to tell gets no call and no file, nor does one that was of no project. One that
   fails is said, does not hold today back, and is asked for again at the next check, with the days after it, on later days too,
-  until it is told or past the days kept. At the third press that could not tell it, it is given up: that error says so, no other
-  call is made for it, what landed of it is kept, and the days after it go on (no key, a refused key or the cap is no try). A full
+  until it is told or past the days kept. At the third press whose answer could not be kept, it is given up: that error says so, no
+  other call is made for it, what landed of it is kept, and the days after it go on. A press that got no answer is no try: no
+  network, a time-out, a broken connection, 429, 529 or 5xx, and no key, a refused key or the cap. A full
   Refresh finds the sessions that stopped on such a day too, for the earlier days it finishes sessions of, and asks for the days
   still owed of any: from the transcripts written since, $0, and each read once for a day. What is known of the days that are over
   is in `.quorum/radio/stories/.days.json`: what a transcript holds of each, which are owed and how often they were tried. Such
@@ -336,7 +337,7 @@ sessions, for an owner who wants the high-level view, not the code.
   stories and no telling after the one that stands in for today. Oldest first, one call each, then today, which goes on from
   them. That last one is a day only a session's own Refresh or another project's finished; one a press at most, never once today is
   told, and other days no one told stay as they are. A day that cannot be told is said and does not hold today's back; it is asked
-  for again at later presses, while it stands in for today and else three times, then only when a story of it changes. With no session today the page's Refresh is on
+  for again at later presses, while it stands in for today and else until three were answered, then only when a story of it changes. With no session today the page's Refresh is on
   when a story of the day it stands on changed since, a session of it was left with something no check has read, or a day was told by
   no one, and the page says which; one press finishes and tells that day, and the next is $0. To know that costs no call and little reading: the offset and
   the file's size for most sessions, and two records of a transcript that grew since with no later kept story. The page does not
