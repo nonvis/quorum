@@ -287,6 +287,15 @@ sessions, for an owner who wants the high-level view, not the code.
   (cut short, not JSON) is said on the page and never written over: the next check that tells the
   session moves it to `<id>.json.unreadable` beside the new one; a finished day's stays where it is.
   `--refresh` checks first; without it `quorum story <project>` is a $0 read.
+- **A day no check saw.** A session that worked on a day when nobody pressed Refresh is told that day at its next check,
+  before today's part: each kept day after its latest kept story on which it has a record, or yesterday alone when it has
+  none, oldest first, from that day's records only and into that day's file, with the projects it worked on that day and
+  where it stood before. It is looked for once a day (a mark in the day's state), and a story of today that has words
+  already is left as it is. A day with nothing to tell gets no call and no file. One that fails is said, does not hold today
+  back, and is asked for again at the next check, with the days after it. A full Refresh finds the sessions that stopped on such
+  a day too, for the earlier days it finishes sessions of: from the transcripts written since, $0, and each read once,
+  for what one holds of a day that is over is cached in `.quorum/radio/stories/.days.json`. Such a day is then told in words
+  again (*The morning after*, below).
 - **The numbers.** `quorum story` with no project prints first, when something stops every call, one
   line that says what and what to do (no key, a refused key and since when, the cap, a spend ledger
   that cannot be read); then, for each active project, the days with
@@ -313,15 +322,16 @@ sessions, for an owner who wants the high-level view, not the code.
   earlier one's place and keeps its first day.
 - **The morning after.** Work done after a day's last telling is told at the day it belongs to, never as today's. A full Refresh
   first finishes the sessions that stopped before midnight, checks today's, then tells again (or for the first time) each earlier
-  day those checks finished a session of, the day whose telling stands in for today, and the latest day after it that has stories
-  and no telling, when a session's words are not the ones last told: oldest first, one call each, then today, which goes on from
+  day those checks finished a session of, or told one of that no check had seen, the day whose telling stands in for today, and
+  the latest day after it that has stories and no telling, when a session's words are not the ones last told: oldest first, one call each, then today, which goes on from
   them. That last one is a day only a session's own Refresh or another project's finished; one a press at most, never once today is
   told, and days between stay as they are. A day that cannot be told is said and does not hold today's back; it is asked for again
   only while today is not told. With no session today the page's Refresh is on
   when a story of the day it stands on changed since, a session of it was left with something no check has read, or a day was told by
   no one, and the page says which; one press finishes and tells that day, and the next is $0. To know that costs no call and little reading: the offset and
-  the file's size for most sessions, and two records of a transcript that grew since with no later kept story. A session no check
-  saw that day has no story, so nothing here finds it.
+  the file's size for most sessions, and two records of a transcript that grew since with no later kept story. The page does not
+  look for a session no check saw that day: with no session today and nothing else to tell its Refresh stays off, and
+  `quorum story <project> --refresh` is what finds it.
 - **One project at a time.** A session can work on several projects, for they share the vault, and its one story is in each
   one's day and week. So what is sent, for the day and for Trend's week, says which project it is (name, vault folders, repos) and
   names the other projects a session worked on, on that day or on its kept days before; what came out is counted for this
@@ -527,8 +537,8 @@ model. It is never a login item and never restarts itself.
   check for each state: no key, a refused key, the cap, a spend ledger cut short, a busy API, no answer in
   time, an answer that is not JSON, cut off or of another shape, no network, the server stopped during a
   check, a terms list, kept stories, the day's telling and the told week cut short, the day's telling alone meeting a refused key,
-  the cap and a busy API, the morning after a day two sessions went on past its telling (one press finishes both and tells that day
-  again, a second asks for nothing), and a healthy control. Each holds what every
+  the cap and a busy API, the morning after a day two sessions went on past its telling and one was never checked (one press finishes
+  both, tells the third and tells that day again, a second asks for nothing), and a healthy control. Each holds what every
   tab says and that it says what to do, no endless spinner, no error of the page's own (Chrome's own lines
   for requests the check made fail are printed with their count), and that nothing told, a day and a week told before
   included, is lost or paid for twice. The

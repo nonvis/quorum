@@ -217,6 +217,8 @@ export interface SessionChecked {
   changed: boolean;
   cost_usd: number;
   added: { decisions: number; outputs: number };
+  /** Earlier days of the session the same check told or finished: their cost is in `cost_usd`. */
+  earlier?: string[];
 }
 
 export type StoryEvent =

@@ -1290,7 +1290,7 @@ class SubagentCase(Base):
 
     def test_a_parent_quiet_since_yesterday_is_todays_when_its_subagent_wrote_today(self):
         """The session is today's, told from what the subagent wrote (never the parent's yesterday, never the
-        subagent's words), and a second check with nothing new makes no call."""
+        subagent's words), after that yesterday, which no check saw; a second check with nothing new makes no call."""
         fx = self.fx
         t, sub = self.quiet_parent()
         self.assertEqual([x["id"][:8] for x in fx.sessions("sampleapp")], ["7b7b7b7b"])
@@ -1301,8 +1301,9 @@ class SubagentCase(Base):
         self.assertEqual(v["pending"], sub.path.stat().st_size)             # the parent has no unread bytes today
         rec = Recording({"big_picture": "bp"})
         r = fx.refresh("sampleapp", rec)
-        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 1))
-        [prompt] = rec.prompts
+        self.assertEqual((r["errors"], r["sessions"][0]["calls"]), ([], 2))
+        [before, prompt] = rec.prompts
+        self.assertEqual([x in before for x in ("SAMPLE-YESTERDAY", "YESTERDAY-LINE", "PLAN-LINE", "SUB-BRIEF-LINE") + self.SECRETS], [True, True] + [False] * (2 + len(self.SECRETS)))
         self.assertIn("PLAN-LINE", prompt)
         self.assertIn("SUB-BRIEF-LINE", prompt)
         self.assertIn("<<<note ref 01_Projects/SampleApp/66 - SAMPLE Plan.md", prompt)
@@ -1657,12 +1658,12 @@ class NoteFactsCase(Base):
 
     def test_a_session_that_began_before_today_is_told_so_once(self):
         t = self.fx.session(self.fx.repo)
-        t.prompt("SAMPLE-NIGHT question one", "2026-10-16T14:10:00.000Z")  # 23:10 KST, the day before
-        t.say("SAMPLE answer one.", "2026-10-16T14:11:00.000Z")
+        t.prompt("SAMPLE-NIGHT question one", "2026-10-15T14:10:00.000Z")  # 23:10 KST, two days before: with no kept story, too far back to be told
+        t.say("SAMPLE answer one.", "2026-10-15T14:11:00.000Z")
         t.prompt("SAMPLE question two", ts(1))
         rec = Recording({"big_picture": "bp"})
         self.fx.refresh("sampleapp", rec)
-        self.assertIn("nothing yet (this is the session's first part today). The session began before today, on 2026-10-16 at "
+        self.assertIn("nothing yet (this is the session's first part today). The session began before today, on 2026-10-15 at "
                       "23:10 KST; that part is not shown and is not today's work.", rec.prompts[0])
         self.assertNotIn("SAMPLE-NIGHT", rec.prompts[0])
         t.say("SAMPLE answer two.", ts(1, 1))
@@ -3186,6 +3187,8 @@ class CarriedItemsCase(Base):
             g.unlink(missing_ok=True)
             at = f if day == self.ONE else g
             at.unlink() if text is None else at.write_text(text)
+            for x in self.fx.projects_dir.glob("*/%s.jsonl" % self.A) if text is None else ():      # and its transcript, or that day is told anew
+                x.unlink()
             rec, r = self.again(self.CARRY)
             self.assertEqual((r["errors"], len(rec.days)), ([], 1))
             t = self.telling(now=NOW2)
@@ -3665,6 +3668,273 @@ class MorningAfterCase(Base):
         self.assertFalse([e for e in ev if e["event"] == "log" and "nothing to check" in e["text"]])
         self.assertIn("; an earlier day told: 2026-10-17; $", [e["text"] for e in ev if e["event"] == "log"][-1])
         self.assertIn("The day (of 2026-10-17: today is not told yet, told 2026-10-18 01:00 KST", self.cli("sampleapp", now=NOW2))
+
+
+class UnseenDayCase(Base):
+    """A day of a session no check saw is told at its next one, into that day's own file: each day after its latest kept story, yesterday alone when it
+    has none; oldest first, once a day, before today's part. A full Refresh finds the sessions that stopped on such a day too."""
+    A, B, C, TABLES, STORY, TELLING, INDEX, NOTES = DayCase.A, DayCase.B, DayCase.IDLE, DayCase.TABLES, DayCase.STORY, DayCase.TELLING, DayCase.INDEX, DayCase.NOTES
+    path, story_file, a_session, tell, goes_on, telling, cli, reads_a_file = (DayCase.path, DayCase.story_file, DayCase.a_session, DayCase.tell, DayCase.goes_on, DayCase.telling,
+                                                                              DayCase.cli, DayCase.reads_a_file)
+    told, evening, ONE, TWO, LATER = staticmethod(MorningAfterCase.told), MorningAfterCase.evening, "2026-10-17", "2026-10-18", CarriedCase.LATER
+
+    def kept(self, t, day):
+        f = self.story_file(t, day)
+        return json.loads(f.read_text()) if f.is_file() else None
+
+    def days_kept(self, t):
+        return sorted(p.parent.name for p in (self.fx.store_root / "stories").glob("2026-*/%s.json" % t.sid))
+
+    def unseen(self):
+        """He works from 18:00 on 10-17 with no check, and goes on after midnight."""
+        t = self.a_session(at=ts(9), text="SAMPLE-EVENING: plan the export")
+        t.say("SAMPLE: planned, in three options.", ts(9, 30))
+        self.goes_on(t, "SAMPLE-MORNING: take option two", ts2(15, 10), NOW2)
+        return t
+
+    @contextlib.contextmanager
+    def nothing_read(self, *names):
+        """None of what reads a transcript through is called."""
+        def read(*a, **kw):
+            raise AssertionError("a transcript was read")
+        keep = {k: getattr(story, k) for k in names or ("first_at", "_scan_file", "read_span")}
+        try:
+            for k in keep:
+                setattr(story, k, read)
+            yield
+        finally:
+            for k, v in keep.items():
+                setattr(story, k, v)
+
+    def test_a_day_no_check_saw_is_told_into_its_own_file_before_today_s(self):
+        t = self.unseen()
+        rec, r = self.tell(self.STORY, self.INDEX, now=NOW2)
+        self.assertEqual((r["errors"], [("SAMPLE-EVENING" in x, "SAMPLE-MORNING" in x) for x in rec.prompts]), ([], [(True, False), (False, True)]))
+        self.assertNotIn("began before today", rec.prompts[0])
+        self.assertIn("began before today, on 2026-10-17 at 18:00 KST", rec.prompts[1])
+        self.assertIn("Where it stood at the end of 2026-10-17, by its last kept story:\nHeadline then: %s\n" % self.STORY["headline"], rec.prompts[1])
+        one, two = self.kept(t, self.ONE), self.kept(t, self.TWO)
+        self.assertEqual((one["day"], one["projects"], one["started"], one["last"], one["story"]["headline"]), (self.ONE, ["sampleapp"], ts(9), ts(9, 30), self.STORY["headline"]))
+        self.assertEqual((two["story"]["headline"], two["started"], two["checks"][0]["from"]), (self.INDEX["headline"], ts2(15, 10), one["offset"]))
+        [s] = r["sessions"]
+        self.assertEqual((s["calls"], s["closed"], [(x["id"], x["day"], x["calls"]) for x in s["missed"]], r["missed"]), (2, None, [(t.sid, self.ONE, 1)], s["missed"]))
+        self.assertEqual((self.told(rec), [x["day"] for x in r["days"]]), ([self.ONE, self.TWO], [self.ONE]))              # and that day is told in words, then today
+        self.assertAlmostEqual(r["cost_usd"], s["cost_usd"] + r["days"][0]["cost_usd"] + r["day"]["cost_usd"], places=6)
+        self.assertGreater(s["cost_usd"], s["missed"][0]["cost_usd"])
+        self.assertEqual(len([x for x in r["logs"] if x.startswith("story 5e551000: 2026-10-17 told, a day no check saw: 1 call(s), $")]), 1)
+        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["cost_usd"], 0.0)
+
+    def test_each_day_after_its_latest_kept_story_is_told_oldest_first(self):
+        t = self.a_session(at="2026-10-14T01:00:00.000Z", text="SAMPLE-14 the notes")
+        self.tell(self.NOTES, now=NOW - timedelta(days=3))
+        for day, text in (("14T10", "SAMPLE-14 that evening"), ("15T01", "SAMPLE-15 the tables"), ("15T02", "SAMPLE-15 and the rows"), ("16T01", "SAMPLE-16 the export")):
+            t.prompt(text, "2026-10-%s:00:00.000Z" % day)
+        tid = t.tool("Bash", {"command": 'git commit -q -m "SAMPLE late"'}, "2026-10-16T14:59:58.000Z")
+        t.result(tid, "[main 5a3e1f9] SAMPLE late", ts2(15).replace("17T", "16T"))                 # made before midnight, its result just after
+        t.prompt("SAMPLE-17 go on", ts(1))
+        rec, r = self.tell(*[dict(self.STORY, headline="SAMPLE told %d" % n) for n in (14, 15, 16, 17)])
+        self.assertEqual((r["errors"], [sorted(set(re.findall(r"SAMPLE-(\d\d)", x))) for x in rec.prompts]), ([], [["14"], ["15"], ["16"], ["17"]]))
+        for n, x in ((14, rec.prompts[1]), (15, rec.prompts[2]), (16, rec.prompts[3])):               # each knows where the day before left it
+            self.assertIn("Where it stood at the end of 2026-10-%d, by its last kept story:\nHeadline then: SAMPLE told %d\n" % (n, n), x)
+        self.assertEqual({d: self.kept(t, d)["story"]["headline"] for d in self.days_kept(t)}, {"2026-10-%d" % n: "SAMPLE told %d" % n for n in (14, 15, 16, 17)})
+        self.assertEqual([(x["started"][8:16], x["last"][8:16]) for x in (self.kept(t, "2026-10-15"), self.kept(t, "2026-10-16"))], [("15T01:00", "15T02:00"), ("16T01:00", "16T14:59")])
+        self.assertEqual([[o["key"] for o in self.kept(t, d)["story"]["outputs"]] for d in ("2026-10-16", self.ONE)], [["commit:5a3e1f9"], []])
+        [s] = r["sessions"]
+        self.assertEqual((s["calls"], s["closed"]["day"], [x["day"] for x in s["missed"]]), (4, "2026-10-14", ["2026-10-15", "2026-10-16"]))
+        self.assertEqual(self.told(rec), ["2026-10-14", "2026-10-15", "2026-10-16", self.ONE])
+
+    def begun_before(self):
+        """Today's story as the code before this left it: with words, no mark, and no file of the day before."""
+        t = self.unseen()
+        self.tell(self.STORY, self.INDEX, now=NOW2)
+        self.story_file(t, self.ONE).unlink(missing_ok=True)
+        self.path(self.ONE).unlink(missing_ok=True)
+        f = self.story_file(t, self.TWO)
+        st = json.loads(f.read_text())
+        st.pop("looked", None)
+        f.write_text(json.dumps(st))
+        return t, st
+
+    def test_today_s_story_that_has_words_is_left_as_it_is_and_the_look_is_made_once(self):
+        t, was = self.begun_before()
+        rec, r = self.tell(self.STORY, now=NOW2)
+        self.assertEqual((r["errors"], [("SAMPLE-EVENING" in x, "SAMPLE-MORNING" in x) for x in rec.prompts]), ([], [(True, False)]))
+        now = self.kept(t, self.TWO)
+        self.assertEqual({k: now[k] for k in ("story", "offset", "checks", "tools", "started")}, {k: was[k] for k in ("story", "offset", "checks", "tools", "started")})
+        self.assertEqual((now["looked"], self.kept(t, self.ONE)["story"]["headline"], self.told(rec)), (True, self.STORY["headline"], [self.ONE]))
+        with self.nothing_read("first_at", "tell_missed"):                                           # not looked for again today, nor when it goes on
+            self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["cost_usd"], 0.0)
+            self.goes_on(t, "SAMPLE-MORE", ts2(15, 30), NOW2)
+            rec, r = self.tell(dict(self.INDEX, now="SAMPLE: more."), now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), "SAMPLE-EVENING" in rec.prompts[0], r["missed"]), ([], 1, False, []))
+
+    def test_a_session_that_stopped_on_a_day_no_check_saw_is_found_by_a_full_refresh(self):
+        self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.INDEX)
+        t = self.a_session(at=ts(9), text="SAMPLE-EVENING: plan the export")
+        self.evening(t, "SAMPLE: and price it", ts(9, 30), 5)
+        other, reads = self.fx.session(self.fx.vault, self.C), self.fx.session(self.fx.repo, self.TABLES)
+        other.tool("Write", {"file_path": str(self.fx.vault / "01_Projects/SampleTool/60 - SAMPLE There.md")}, ts(9))
+        self.evening(other, "SAMPLE: the tool's note", ts(9, 1), 5)
+        self.reads_a_file(reads, ts(9), NOW + timedelta(hours=4))                                    # nothing to tell of it
+        self.assertEqual(self.fx.view("sampleapp", now=NOW2)["sessions"], [])
+        rec, r = self.tell(self.STORY, now=NOW2)
+        self.assertEqual((r["errors"], r["sessions"], len(rec.prompts)), ([], [], 1))
+        self.assertEqual([(x["id"], x["day"], x["calls"]) for x in r["missed"]], [(t.sid, self.ONE, 1)])
+        self.assertEqual((self.told(rec), "SAMPLE-EVENING" in rec.prompts[0]), ([self.ONE], True))     # that day's telling, told before without it, is told again
+        self.assertIn(self.STORY["headline"], rec.days[0])
+        self.assertAlmostEqual(r["cost_usd"], r["missed"][0]["cost_usd"] + r["days"][0]["cost_usd"], places=6)
+        st = self.kept(t, self.ONE)
+        self.assertEqual((st["projects"], st["started"], st["last"], st["offset"]), (["sampleapp"], ts(9), ts(9, 30), t.path.stat().st_size))
+        self.assertEqual((self.days_kept(other), self.days_kept(reads)), ([], []))
+        with self.nothing_read():
+            r = self.fx.refresh("sampleapp", never, now=NOW2)
+            self.assertEqual((r["errors"], r["cost_usd"], r["missed"], r["days"]), ([], 0.0, [], []))
+        self.goes_on(other, "SAMPLE: the tool again", ts2(15, 20), NOW2)                              # one that only grew keeps its answer for that day
+        keep, looked = story.first_at, []
+        story.first_at = lambda path, *a: (looked.append(Path(path).stem), keep(path, *a))[1]
+        try:
+            self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["errors"], [])
+        finally:
+            story.first_at = keep
+        self.assertEqual(looked, [])
+
+    def test_one_that_stopped_is_told_from_its_latest_kept_story_on_in_order(self):
+        """Told on 10-15 at 10:00; that evening, 10-16 and 10-17 go by with no check, and it stops."""
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        self.tell(self.NOTES, now=NOW - timedelta(days=2), session=t.sid)
+        for day in ("15T10", "16T01", "17T01"):
+            t.prompt("SAMPLE-%s go on" % day[:2], "2026-10-%s:00:00.000Z" % day)
+        self.evening(t, "SAMPLE-17 and stop", ts(9), 5)
+        self.a_session(self.B, ts(2), "SAMPLE: the index")
+        self.tell(self.INDEX, session=self.B)                                                       # 10-17 has a story and no telling: nothing but its own look goes back to 10-15
+        rec, r = self.tell(*[dict(self.STORY, headline="SAMPLE told %d" % n) for n in (15, 16, 17)], now=NOW2)
+        self.assertEqual((r["errors"], [sorted(set(re.findall(r"SAMPLE-(\d\d)", x))) for x in rec.prompts]), ([], [["15"], ["16"], ["17"]]))
+        self.assertEqual(self.days_kept(t), ["2026-10-15", "2026-10-16", self.ONE])
+        self.assertEqual(([x["day"] for x in r["missed"]], r["closed"]), (["2026-10-15", "2026-10-16", self.ONE], []))
+        self.assertEqual(self.told(rec), ["2026-10-15", "2026-10-16", self.ONE])
+
+    def test_a_missed_day_that_fails_is_said_holds_nothing_back_and_is_asked_again(self):
+        t = self.unseen()
+
+        def fails(method, url, headers, body, timeout):
+            return (400, {}, b"{}") if b"SAMPLE-EVENING" in body else Recording(self.INDEX, day={"standing": "SAMPLE: today."})(method, url, headers, body, timeout)
+        for _press in (1, 2):
+            r = self.fx.refresh("sampleapp", fails, now=NOW2)
+            self.assertEqual((r["errors"], self.days_kept(t)), (["session 5e551000: 2026-10-17 not told: HTTP 400: error"], [self.TWO]))
+            self.assertEqual(r["missed"], [])
+            self.assertEqual((self.kept(t, self.TWO)["story"]["headline"], len(r["sessions"])), (self.INDEX["headline"], 1))
+        rec, r = self.tell(self.STORY, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), "SAMPLE-EVENING" in rec.prompts[0], self.told(rec)), ([], 1, True, [self.ONE]))
+        self.assertEqual(self.fx.refresh("sampleapp", never, now=NOW2)["cost_usd"], 0.0)
+
+    def test_one_that_stopped_and_fails_is_asked_once_a_press(self):
+        """10-15 is told and stands in, so both it and yesterday are looked at: a session of both, with no check, fails on the first."""
+        self.a_session(self.B, "2026-10-15T01:00:00.000Z", "SAMPLE: the index")
+        self.tell(self.INDEX, now=NOW - timedelta(days=2))
+        t = self.a_session(at="2026-10-15T09:00:00.000Z", text="SAMPLE-15 plan the export")
+        self.evening(t, "SAMPLE-17 and price it", ts(9), 5)
+        asked = []
+
+        def fails(method, url, headers, body, timeout):
+            asked.append(re.findall(rb"SAMPLE-(\d\d)", body))
+            return (400, {}, b"{}") if b"SAMPLE-15" in body else Recording(self.STORY, day=self.TELLING)(method, url, headers, body, timeout)
+        r = self.fx.refresh("sampleapp", fails, now=NOW2)
+        self.assertEqual((r["errors"], asked, self.days_kept(t)), (["session 5e551000: 2026-10-15 not told: HTTP 400: error"], [[b"15"]], []))
+        rec, r = self.tell(self.STORY, dict(self.STORY, headline="SAMPLE export priced"), now=NOW2)
+        self.assertEqual((r["errors"], [x["day"] for x in r["missed"]], self.told(rec)), ([], ["2026-10-15", self.ONE], ["2026-10-15", self.ONE]))
+
+    def test_a_missed_day_that_fails_in_its_middle_goes_on_from_there(self):
+        """And the day after it waits for it: they are told in order."""
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        self.tell(self.NOTES, now=NOW - timedelta(days=2))
+        for k in range(12):
+            t.prompt("PART-%02d " % k + "w" * 900, "2026-10-16T01:%02d:00.000Z" % k)
+        t.prompt("SAMPLE-17 no one checks", ts(1))
+        self.goes_on(t, "SAMPLE-18 go on", ts2(15, 10), NOW2)
+        old, story.CHUNK_CHARS = story.CHUNK_CHARS, 5000
+        try:
+            asked = []
+
+            def fails(method, url, headers, body, timeout):
+                asked.append(re.findall(rb"PART-\d\d|SAMPLE-1[78]", body))
+                return (400, {}, b"{}") if b"PART-11" in body else Recording(self.INDEX)(method, url, headers, body, timeout)
+            r = self.fx.refresh("sampleapp", fails, now=NOW2, session=t.sid)
+            self.assertEqual((r["errors"], self.days_kept(t)), (["session 5e551000: 2026-10-16 not told: HTTP 400: error"], ["2026-10-15", "2026-10-16", self.TWO]))
+            self.assertEqual((len(asked), asked[-1]), (4, [b"SAMPLE-18"]))                           # two parts landed, the third failed, then today's
+            rec, r = self.tell(self.STORY, now=NOW2, session=t.sid)
+        finally:
+            story.CHUNK_CHARS = old
+        self.assertEqual((r["errors"], [sorted(set(re.findall(r"PART-\d\d|SAMPLE-1[78]", x)))[-1] for x in rec.prompts]), ([], ["PART-11", "SAMPLE-17"]))
+        self.assertNotIn("PART-00", rec.prompts[0])
+        self.assertEqual((self.days_kept(t), [x["day"] for x in r["missed"]]), (["2026-10-15", "2026-10-16", self.ONE, self.TWO], ["2026-10-16", self.ONE]))
+
+    def test_what_stops_every_call_stops_at_a_missed_day_too(self):
+        t, asked = self.unseen(), []
+        r = self.fx.refresh("sampleapp", lambda *a: (asked.append(a[1]), (401, {}, b"{}"))[1], now=NOW2)
+        self.assertEqual((len(asked), r["errors"], r["sessions"], self.days_kept(t)), (1, ["the key was refused (401): paste a new one on the Agent tab"], [], []))
+
+    def test_what_a_missed_day_cost_is_counted_when_today_s_check_then_fails(self):
+        t = self.unseen()
+
+        def fails(method, url, headers, body, timeout):
+            return (400, {}, b"{}") if b"SAMPLE-MORNING" in body else Recording(self.STORY, day={"standing": "SAMPLE: that day."})(method, url, headers, body, timeout)
+        r = self.fx.refresh("sampleapp", fails, now=NOW2)
+        self.assertEqual((r["errors"], r["sessions"], [x["day"] for x in r["days"]]), (["session 5e551000: HTTP 400: error"], [], [self.ONE]))
+        self.assertEqual([x["day"] for x in r["missed"]], [self.ONE])
+        self.assertAlmostEqual(r["cost_usd"], r["missed"][0]["cost_usd"] + r["days"][0]["cost_usd"], places=6)
+        self.assertGreater(r["missed"][0]["cost_usd"], 0)
+        rec, r = self.tell(self.INDEX, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), self.days_kept(t)), ([], 1, [self.ONE, self.TWO]))
+
+    def test_a_day_with_no_record_and_one_past_the_days_kept_get_no_file_and_no_call(self):
+        t = self.a_session(at="2026-10-14T01:00:00.000Z", text="SAMPLE-14 the notes")
+        self.tell(self.NOTES, now=NOW - timedelta(days=3))
+        t.prompt("SAMPLE-17 go on", ts(1))
+        u = self.a_session(self.B, "2026-10-03T01:00:00.000Z", "SAMPLE-03 past the days kept")        # and with no kept story, yesterday alone is looked at
+        for day in ("2026-10-15", self.ONE):
+            u.prompt("SAMPLE-%s go on" % day[-2:], day + "T02:00:00.000Z")
+        rec, r = self.tell()
+        self.assertEqual((r["errors"], [re.findall(r"SAMPLE-(\d\d)", x) for x in rec.prompts]), ([], [["17"], ["17"]]))
+        self.assertEqual((self.days_kept(t), self.days_kept(u), r["missed"]), (["2026-10-14", self.ONE], [self.ONE], []))
+
+    def test_a_day_only_its_subagent_worked_on_is_told_too(self):
+        t = self.a_session(at="2026-10-16T01:00:00.000Z", text="SAMPLE: write the note")
+        self.tell(self.NOTES, now=NOW - timedelta(days=1))
+        sub = self.fx.projects_dir / t.path.parent.name / t.sid / "subagents" / "agent-1.jsonl"
+        sub.parent.mkdir(parents=True)
+        DaysCase.sub_write(self, sub, "01_Projects/SampleTool/40 - SAMPLE Sub.md", ts(3))
+        self.goes_on(t, "SAMPLE-18 go on", ts2(15, 10), NOW2)
+        rec, r = self.tell(self.STORY, self.INDEX, now=NOW2)
+        self.assertEqual((r["errors"], len(rec.prompts), "40 - SAMPLE Sub" in rec.prompts[0], "SAMPLE-18" in rec.prompts[0]), ([], 2, True, False))
+        st = self.kept(t, self.ONE)
+        self.assertEqual((st["projects"], st["started"], st["last"], [o["key"] for o in st["story"]["outputs"]]),
+                         (["sampleapp", "sampletool"], ts(3), ts(3), ["01_Projects/SampleTool/40 - SAMPLE Sub.md"]))
+
+    def test_a_missed_day_is_of_the_projects_it_worked_on_that_day(self):
+        s = self.fx.session(self.fx.vault, self.A)
+        for day, at, rel in ((self.ONE, ts(9), "SampleTool/60 - SAMPLE There.md"), (self.TWO, ts2(15, 10), "SampleApp/60 - SAMPLE Here.md")):
+            p = self.fx.note("01_Projects/" + rel, "---\nsummary: \"SAMPLE\"\n---\n# S\n")
+            s.prompt("SAMPLE: a note on %s" % day, at)
+            s.result(s.tool("Write", {"file_path": str(p), "content": "SAMPLE"}, at), "File created.", at)
+        os.utime(s.path, ((NOW2 - timedelta(minutes=2)).timestamp(),) * 2)
+        rec, r = self.tell(self.STORY, self.INDEX, now=NOW2)
+        self.assertEqual((r["errors"], self.kept(s, self.ONE)["projects"], self.kept(s, self.TWO)["projects"]), ([], ["sampletool"], ["sampleapp"]))
+        self.assertEqual((len(rec.prompts), self.told(rec), r["days"]), (2, [self.TWO], []))              # that day is the other project's to tell
+
+    def test_the_cli_says_the_day_it_told(self):
+        self.evening(self.a_session(at=ts(9), text="SAMPLE-EVENING: plan the export"), "SAMPLE: and price it", ts(9, 30), 5)
+        ev = [json.loads(x) for x in self.cli("refresh", "sampleapp", "--events", "--fake", now=NOW2).splitlines()]
+        logs = [e["text"] for e in ev if e["event"] == "log"]
+        self.assertEqual([(e["day"], e["told"]) for e in ev if e["event"] == "day"], [(self.ONE, True)])
+        self.assertEqual(([x for x in logs if "nothing to check" in x], logs[-1]), ([], "checked 0 session(s); an earlier day told: 2026-10-17; $0.0000"))
+        self.assertTrue([x for x in logs if x.startswith("story 5e551000: 2026-10-17 told, a day no check saw: 1 call(s)")])
+        self.assertIn("The day (of 2026-10-17: today is not told yet, told 2026-10-18 01:00 KST", self.cli("sampleapp", now=NOW2))
+        t = self.fx.session(self.fx.repo, self.B)
+        t.prompt("SAMPLE-EVENING: the index", ts(10))
+        self.goes_on(t, "SAMPLE-MORNING: go on", ts2(15, 10), NOW2)
+        ev = [json.loads(x) for x in self.cli("refresh", "sampleapp", "--events", "--fake", now=NOW2).splitlines()]
+        self.assertEqual([(e["id"], e["changed"], e["earlier"]) for e in ev if e["event"] == "session"], [(self.B, True, [self.ONE])])
 
 
 class OneProjectCase(Base):

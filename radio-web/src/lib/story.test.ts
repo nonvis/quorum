@@ -61,6 +61,11 @@ describe('sessions', () => {
       .toBe('$0.02 — 2 new decisions, 1 new output');
     expect(checkText(s, { id: 'x', changed: true, cost_usd: 0.004, added: { decisions: 0, outputs: 0 } }))
       .toBe('<$0.01 — the story moved on');
+    // what it cost went to an earlier day of the session, told in the same check
+    expect(checkText(s, { id: 'x', changed: false, cost_usd: 0.05, added: { decisions: 0, outputs: 0 }, earlier: ['2026-10-16', '2026-10-17'] }))
+      .toBe('$0.05 — Fri 16 Oct, Sat 17 Oct told, nothing new since');
+    expect(checkText(s, { id: 'x', changed: true, cost_usd: 0.07, added: { decisions: 2, outputs: 0 }, earlier: ['2026-10-17'] }))
+      .toBe('$0.07 — Sat 17 Oct told, 2 new decisions');
   });
 });
 
@@ -186,6 +191,12 @@ describe('a refresh, from its events', () => {
   it('takes a session event without `added` as nothing added', () => {
     const r = play([{ event: 'session', id: 's1', changed: false, cost_usd: 0 } as unknown as StoryEvent]);
     expect(r.results.s1.added).toEqual({ decisions: 0, outputs: 0 });
+    expect(r.results.s1.earlier).toBeUndefined();
+  });
+
+  it('keeps the earlier days a check told', () => {
+    const r = play([{ event: 'session', id: 's1', changed: false, cost_usd: 0.05, added: { decisions: 0, outputs: 0 }, earlier: ['2026-10-17'] }]);
+    expect(r.results.s1.earlier).toEqual(['2026-10-17']);
   });
 });
 

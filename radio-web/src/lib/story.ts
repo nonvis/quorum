@@ -66,8 +66,10 @@ const plural = (n: number, one: string) => `${n} new ${one}${n === 1 ? '' : 's'}
  */
 export function checkText(s: Pick<StorySession, 'checked_at' | 'last_check_usd'>, result?: SessionChecked | null): string | null {
   if (result) {
-    if (!result.changed) return `${usd(result.cost_usd)} — nothing new`;
+    const days = result.earlier?.length ? `${result.earlier.map((d) => dayLabel(d, '')).join(', ')} told` : '';
+    if (!result.changed) return `${usd(result.cost_usd)} — ${days ? `${days}, nothing new since` : 'nothing new'}`;
     const parts = [
+      days,
       result.added.decisions ? plural(result.added.decisions, 'decision') : '',
       result.added.outputs ? plural(result.added.outputs, 'output') : '',
     ].filter(Boolean);
@@ -171,8 +173,8 @@ export function reduceRun(r: StoryRun, ev: StoryEvent): StoryRun {
     case 'log':
       return { ...r, logs: [...r.logs, ev.text].slice(-200) };
     case 'session': {
-      const { id, changed, cost_usd, added } = ev;
-      return { ...r, results: { ...r.results, [id]: { id, changed, cost_usd, added: added ?? { decisions: 0, outputs: 0 } } } };
+      const { id, changed, cost_usd, added, earlier } = ev;
+      return { ...r, results: { ...r.results, [id]: { id, changed, cost_usd, added: added ?? { decisions: 0, outputs: 0 }, earlier } } };
     }
     case 'day':
       return { ...r, told: r.told || ev.told };
