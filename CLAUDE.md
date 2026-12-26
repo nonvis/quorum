@@ -21,7 +21,7 @@ What each command does is in `README.md`; the source is the truth.
   `radio-web/` (Radio Studio's React app; every dependency pinned exactly, built
   by `quorum web start`, served by the stdlib `scripts/radio_web.py`).
 - **Zero model calls, except `quorum story --refresh` (the sessions' checks, then one telling of the project's day, and before it
-  of an earlier day those checks finished or no one told, each cached by the sha256 of the words it was given of each session), `quorum trend --tell` (Trend's Tell
+  of an earlier day whose stories are not as it was told from, or no one told, each cached by the sha256 of the words it was given of each session), `quorum trend --tell` (Trend's Tell
   the week: one call, cached by its input's sha256), `quorum overnight` and a term's
   Simple / More detail in Radio Studio** (one short call, cached by its passage; a term's lookup is $0).
   Every other command is deterministic and costs $0. Radio Studio's modules call the Anthropic Messages
@@ -50,7 +50,9 @@ What each command does is in `README.md`; the source is the truth.
   day), the Terms list
   `.quorum/radio/terms/<project>.json` (no sweep: a term stays until removed); `quorum trend --tell` writes
   the project's last told trend `.quorum/radio/trends/<project>.json` (a file of these four that cannot be read is moved
-  beside itself, `<name>.unreadable`, never written over); `scripts/model_api.py` writes only
+  beside itself, `<name>.unreadable`, never written over), and beside the stories' days `stories/.scan.json` and `stories/.days.json`
+  (what the transcripts hold of today and of the days that are over, and which of those are still owed: written anew when they
+  cannot be read); `scripts/model_api.py` writes only
   `~/.config/quorum/` (the key, `agent.json`, the spend ledger); `quorum overnight` writes only its per-host
   record `.quorum/overnight/` and the night's scratch inside it, removed after a done night
   (the vault session it starts writes `00_Inbox/` and

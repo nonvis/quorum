@@ -294,11 +294,14 @@ sessions, for an owner who wants the high-level view, not the code.
   before today's part: each kept day after its latest kept story on which it has a record, or yesterday alone when it has
   none, oldest first, from that day's records only and into that day's file, with the projects it worked on that day and
   where it stood before. It is looked for once a day (a mark in the day's state), and a story of today that has words
-  already is left as it is. A day with nothing to tell gets no call and no file. One that fails is said, does not hold today
-  back, and is asked for again at the next check, with the days after it. A full Refresh finds the sessions that stopped on such
-  a day too, for the earlier days it finishes sessions of: from the transcripts written since, $0, and each read once,
-  for what one holds of a day that is over is cached in `.quorum/radio/stories/.days.json`. Such a day is then told in words
-  again (*The morning after*, below).
+  already is left as it is. A day with nothing to tell gets no call and no file, nor does one that was of no project. One that
+  fails is said, does not hold today back, and is asked for again at the next check, with the days after it, on later days too,
+  until it is told or past the days kept. At the third press that could not tell it, it is given up: that error says so, no other
+  call is made for it, what landed of it is kept, and the days after it go on (no key, a refused key or the cap is no try). A full
+  Refresh finds the sessions that stopped on such a day too, for the earlier days it finishes sessions of, and asks for the days
+  still owed of any: from the transcripts written since, $0, and each read once for a day. What is known of the days that are over
+  is in `.quorum/radio/stories/.days.json`: what a transcript holds of each, which are owed and how often they were tried. Such
+  a day is then told in words again (*The morning after*, below).
 - **The numbers.** `quorum story` with no project prints first, when something stops every call, one
   line that says what and what to do (no key, a refused key and since when, the cap, a spend ledger
   that cannot be read); then, for each active project, the days with
@@ -327,11 +330,13 @@ sessions, for an owner who wants the high-level view, not the code.
   left out, here and in Trend's week: the telling is that.
 - **The morning after.** Work done after a day's last telling is told at the day it belongs to, never as today's. A full Refresh
   first finishes the sessions that stopped before midnight, checks today's, then tells again (or for the first time) each earlier
-  day those checks finished a session of, or told one of that no check had seen, the day whose telling stands in for today, and
-  the latest day after it that has stories and no telling, when a session's words are not the ones last told: oldest first, one call each, then today, which goes on from
+  day of the days kept whose words are not the ones last told: one with a telling that read other words, or did not read a session
+  that has some, whichever press changed them (a session's own Refresh, or one the cap stopped, tells no day); one with no telling
+  that had a story told late (*A day no check saw*); one those checks finished a session of; and the latest day with
+  stories and no telling after the one that stands in for today. Oldest first, one call each, then today, which goes on from
   them. That last one is a day only a session's own Refresh or another project's finished; one a press at most, never once today is
-  told, and days between stay as they are. A day that cannot be told is said and does not hold today's back; it is asked for again
-  only while today is not told. With no session today the page's Refresh is on
+  told, and other days no one told stay as they are. A day that cannot be told is said and does not hold today's back; it is asked
+  for again at later presses, while it stands in for today and else three times, then only when a story of it changes. With no session today the page's Refresh is on
   when a story of the day it stands on changed since, a session of it was left with something no check has read, or a day was told by
   no one, and the page says which; one press finishes and tells that day, and the next is $0. To know that costs no call and little reading: the offset and
   the file's size for most sessions, and two records of a transcript that grew since with no later kept story. The page does not

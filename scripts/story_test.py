@@ -2222,7 +2222,7 @@ class NamedMinuteCase(Base):
     def test_a_bare_yes_said_twice_is_the_one_at_or_before_the_minute_named(self):
         yes = {"by": "you", "quote": "yes"}
         self.assertEqual(self.told(dict(yes, at="10:05"), dict(yes, at="10:02"), dict(yes, at="10:40"), dict(yes, at="13:59"), dict(yes, at="10:01")),
-                         [("you", at, "yes") for at in ("01:02:00", "01:02:00", "01:40:00", "01:40:00", "01:40:00")])      # none before the last one's: as with no minute named
+                         [("you", at, "yes") for at in ("01:02:00", "01:02:00", "01:40:00", "01:40:00", "01:02:00")])      # none before the last one's (Claude's question): the first after it
 
     def test_his_words_in_one_prompt_keep_its_time_and_words_in_none_take_the_minute_named(self):
         self.assertEqual(self.told({"by": "you", "quote": "build the gate", "at": "10:30"}, {"by": "you", "quote": "paint it green", "at": "10:05"}, {"by": "you", "quote": "", "at": "10:40"}),
@@ -2925,7 +2925,8 @@ class DayCase(Base):
             st["story"][part] = other
             f.write_text(json.dumps(st))
             self.assertEqual(self.telling(now=NOW2)["stale"], part == "open", part)
-        self.assertTrue(self.tell(now=NOW2)[1]["day"]["told"])
+        r = self.tell(now=NOW2)[1]                                                                 # it is that day's story, so that day is told again, and today has read it then
+        self.assertEqual(([x["day"] for x in r["days"]], r["day"]["told"], self.telling(now=NOW2)["stale"]), (["2026-10-17"], False, False))
 
     def test_what_today_decided_is_today_s_though_the_session_is_told_as_it_stood(self):
         """A story of today with a decision and neither a headline nor a big picture: its line is from the day before, the decision is not."""
@@ -4032,6 +4033,283 @@ class UnseenDayCase(Base):
         self.goes_on(t, "SAMPLE-MORNING: go on", ts2(15, 10), NOW2)
         ev = [json.loads(x) for x in self.cli("refresh", "sampleapp", "--events", "--fake", now=NOW2).splitlines()]
         self.assertEqual([(e["id"], e["changed"], e["earlier"]) for e in ev if e["event"] == "session"], [(self.B, True, [self.ONE])])
+
+
+class OwedDayCase(Base):
+    """What a press could not do is not lost: a day's words follow its stories at any later full Refresh, and a missed day that failed is asked for again, on
+    later days too, until it is told, given up at the third press, or past the days kept."""
+    A, B, C, STORY, TELLING, INDEX, NOTES = DayCase.A, DayCase.B, DayCase.IDLE, DayCase.STORY, DayCase.TELLING, DayCase.INDEX, DayCase.NOTES
+    path, story_file, a_session, tell, goes_on, told, marks = DayCase.path, DayCase.story_file, DayCase.a_session, DayCase.tell, DayCase.goes_on, staticmethod(MorningAfterCase.told), MorningAfterCase.marks
+    kept, days_kept, unseen, telling, evening = UnseenDayCase.kept, UnseenDayCase.days_kept, UnseenDayCase.unseen, DayCase.telling, MorningAfterCase.evening
+    ONE, TWO, THREE, LATER = "2026-10-17", "2026-10-18", "2026-10-19", CarriedCase.LATER
+    SAID = "session 5e551000: %s not told: HTTP 400: error"
+    LAST = "session 5e551000: %s not told after 3 tries, so it is not asked for again: HTTP 400: error"
+
+    def press(self, *fails, now=NOW2, status=400, **kw):
+        """One Refresh, each story in words of its own: (its result, what each story call was asked of, the days told in words). A call whose input has one
+        of `fails` is answered with an error."""
+        asked, rec = [], Recording(day={"standing": "SAMPLE: the day."})
+
+        def answers(method, url, headers, body, timeout):
+            text = json.loads(body)["messages"][0]["content"]
+            said = sorted(set(re.findall(r"SAMPLE-[0-9A-Z]+", text.split("<<<")[1]))) if "<<<" in text else []
+            if said:
+                asked.append(" ".join(said))
+            if any(x in text for x in fails):
+                return status, {}, b"{}"
+            self.n = getattr(self, "n", 0) + 1
+            rec.replies = [dict(self.STORY, headline="SAMPLE telling %d" % self.n)]
+            return rec(method, url, headers, body, timeout)
+        r = self.fx.refresh("sampleapp", answers, now=now, **kw)
+        return r, asked, self.told(rec)
+
+    def three_days(self):
+        """Told on 10-15; it works on 10-16 and 10-17 with no check, and goes on after midnight."""
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        self.press(now=NOW - timedelta(days=2))
+        t.prompt("SAMPLE-16 the tables", "2026-10-16T01:00:00.000Z")
+        t.prompt("SAMPLE-17 the export", ts(1))
+        self.goes_on(t, "SAMPLE-18 go on", ts2(15, 10), NOW2)
+        return t
+
+    def quiet(self, now=NOW2):
+        r = self.fx.refresh("sampleapp", never, now=now)
+        self.assertEqual((r["errors"], r["cost_usd"]), ([], 0.0))
+
+    # ── a day's words follow its stories ──
+
+    def test_a_day_told_before_one_of_its_stories_was_is_told_again_by_the_next_full_refresh(self):
+        """10-17 is told at 14:00; its evening is told by the session's own Refresh the next day, after that day was told in words."""
+        self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+        self.press(now=NOW)
+        t = self.unseen()
+        r, asked, told = self.press("SAMPLE-EVENING")                                                # the full one cannot, and tells today
+        self.assertEqual((asked, told), (["SAMPLE-EVENING", "SAMPLE-MORNING"], [self.TWO]))
+        r, asked, told = self.press(session=t.sid)
+        self.assertEqual((r["errors"], asked, told, self.days_kept(t)), ([], ["SAMPLE-EVENING"], [], [self.ONE, self.TWO]))
+        r, asked, told = self.press()
+        self.assertEqual((r["errors"], asked, told, [x["day"] for x in r["days"]], r["day"]["told"]), ([], [], [self.ONE], [self.ONE], False))
+        self.assertIn(t.sid, json.loads(self.path(self.ONE).read_text())["read"])
+        self.quiet()
+
+    def test_a_day_whose_story_changed_since_its_telling_is_told_again_however_far_back(self):
+        """Its evening was finished by the session's own Refresh two days later, with a day told in words in between."""
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        self.press(now=NOW - timedelta(days=2))
+        self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+        self.press(now=NOW)
+        t.prompt("SAMPLE-15 that evening", "2026-10-15T10:00:00.000Z")
+        self.goes_on(t, "SAMPLE-18 go on", ts2(15, 10), NOW2)
+        self.press(session=t.sid)
+        r, asked, told = self.press()
+        self.assertEqual((r["errors"], asked, told), ([], [], ["2026-10-15", self.TWO]))
+        self.quiet()
+
+    def test_a_press_stopped_after_it_paid_for_a_story_leaves_no_day_without_its_words(self):
+        self.three_days()
+        r, asked, told = self.press("SAMPLE-18", status=401)
+        self.assertEqual((asked, told, len(r["errors"])), (["SAMPLE-16", "SAMPLE-17", "SAMPLE-18"], [], 1))
+        model_api.save_key(KEY)
+        r, asked, told = self.press()
+        self.assertEqual((r["errors"], asked, told), ([], ["SAMPLE-18"], ["2026-10-16", self.ONE, self.TWO]))      # 10-16 is neither the one that stands in nor the latest untold
+        self.quiet()
+
+    def test_an_old_day_no_one_told_for_another_reason_stays_as_it_is(self):
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        self.press(now=NOW - timedelta(days=2), session=t.sid)                                       # that day, by its own Refresh
+        self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+        self.assertEqual(self.press(now=NOW)[2], ["2026-10-15", self.ONE])                           # the latest untold one is told
+        for f in (self.path("2026-10-15"), self.path(self.ONE)):
+            f.unlink()
+        self.a_session(self.C, ts2(15, 10), "SAMPLE-18 the notes")
+        self.assertEqual(self.press()[2], [self.ONE])                                                # and once it is, the one before it is not
+        self.quiet()
+
+    def test_a_day_that_cannot_be_told_again_is_tried_three_times_and_then_when_a_story_of_it_changes(self):
+        self.a_session(self.B, ts(2), "SAMPLE-INDEX")
+        self.press(now=NOW)
+        t = self.unseen()
+        self.press("SAMPLE-EVENING")
+        self.press(session=t.sid)
+        day = "The project's day: SampleApp, 2026-10-17"
+        said = "the day 2026-10-17: HTTP 400: error"
+        self.assertEqual([self.press(day)[0]["errors"] for _press in range(4)], [[said], [said], [said + "; tried 3 times, so not again until a story of it changes"], []])
+        self.quiet()
+        f = self.story_file(t, self.ONE)
+        st = json.loads(f.read_text())
+        st["story"]["now"] = "SAMPLE: another word."
+        f.write_text(json.dumps(st))
+        self.assertEqual(self.press()[2], [self.ONE])
+        self.quiet()
+
+    # ── a missed day that failed ──
+
+    def test_a_missed_day_that_failed_and_the_ones_behind_it_are_asked_for_on_later_days(self):
+        t = self.three_days()
+        r, asked, _told = self.press("SAMPLE-16")
+        self.assertEqual((r["errors"], asked, self.days_kept(t)), ([self.SAID % "2026-10-16"], ["SAMPLE-16", "SAMPLE-18"], ["2026-10-15", self.TWO]))
+        self.goes_on(t, "SAMPLE-19 the day after", "2026-10-18T15:10:00.000Z", self.LATER)
+        r, asked, told = self.press(now=self.LATER)
+        self.assertEqual((r["errors"], asked, [x["day"] for x in r["missed"]]), ([], ["SAMPLE-16", "SAMPLE-17", "SAMPLE-19"], ["2026-10-16", self.ONE]))
+        self.assertEqual((self.days_kept(t), told), (["2026-10-15", "2026-10-16", self.ONE, self.TWO, self.THREE], ["2026-10-16", self.ONE, self.THREE]))
+        self.assertEqual(self.kept(t, self.THREE)["started"], "2026-10-18T15:10:00.000Z")
+        self.quiet(self.LATER)
+
+    def test_they_are_when_the_session_has_stopped_too(self):
+        """It goes on after midnight and stops: two days later no session works, and a full Refresh still owes both days."""
+        t = self.three_days()
+        self.press("SAMPLE-16")
+        r, asked, told = self.press(now=self.LATER + timedelta(days=1))
+        self.assertEqual((r["errors"], r["sessions"], asked, told), ([], [], ["SAMPLE-16", "SAMPLE-17"], ["2026-10-16", self.ONE]))
+        self.assertEqual(self.days_kept(t), ["2026-10-15", "2026-10-16", self.ONE, self.TWO])
+        self.quiet(self.LATER + timedelta(days=1))
+
+    def test_a_stopped_session_s_days_that_failed_or_waited_are_owed_too(self):
+        """It worked on 10-15 and 10-17 with no check and stopped. 10-15 stands in, so both are looked at; 10-15 fails, and 10-17 waits."""
+        self.a_session(self.B, "2026-10-15T02:00:00.000Z", "SAMPLE-INDEX")
+        self.press(now=NOW - timedelta(days=2))
+        t = self.a_session(at="2026-10-15T09:00:00.000Z", text="SAMPLE-15 plan the export")
+        self.evening(t, "SAMPLE-17 and price it", ts(9), 5)
+        c = self.a_session(self.C, ts2(15, 10), "SAMPLE-NOTES")
+        self.goes_on(c, "SAMPLE-NOTES again", ts2(15, 20), NOW2)
+        r, asked, told = self.press("SAMPLE-15")
+        self.assertEqual((r["errors"], asked, told), ([self.SAID % "2026-10-15"], ["SAMPLE-15", "SAMPLE-NOTES"], [self.TWO]))
+        r, asked, told = self.press(now=self.LATER)                                                  # today was told, so neither day is one a Refresh looks at by itself
+        self.assertEqual((r["errors"], asked, told), ([], ["SAMPLE-15", "SAMPLE-17"], ["2026-10-15", self.ONE]))
+        self.assertEqual(self.days_kept(t), ["2026-10-15", self.ONE])
+        self.quiet(self.LATER)
+
+    def in_parts(self):
+        """10-16 is long enough for three parts; its session goes on on 10-18."""
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        self.press(now=NOW - timedelta(days=2))
+        for k in range(12):
+            t.prompt("PART-%02d " % k + "w" * 900, "2026-10-16T01:%02d:00.000Z" % k)
+        self.goes_on(t, "SAMPLE-18 go on", ts2(15, 10), NOW2)
+        old, story.CHUNK_CHARS = story.CHUNK_CHARS, 5000
+        self.addCleanup(setattr, story, "CHUNK_CHARS", old)
+        return t
+
+    def test_one_that_failed_in_its_middle_is_finished_on_a_later_day(self):
+        for goes_on in (False, True):                                                                # its session has stopped by then, or works that day too
+            with self.subTest(goes_on=goes_on):
+                t = self.in_parts()
+                self.press("PART-11")
+                landed = self.kept(t, "2026-10-16")["offset"]
+                if goes_on:
+                    self.goes_on(t, "SAMPLE-19 the day after", "2026-10-18T15:10:00.000Z", self.LATER)
+                r, asked, told = self.press(now=self.LATER)
+                self.assertEqual((r["errors"], asked, [(x["day"], x["calls"]) for x in r["missed"]]), ([], ["SAMPLE-19"] if goes_on else [], [("2026-10-16", 1)]))
+                self.assertEqual((told, self.kept(t, "2026-10-16")["offset"] > landed), (["2026-10-16"] + [self.THREE] * goes_on, True))
+                self.quiet(self.LATER)
+            self.tearDown()
+            self.setUp()
+
+    def test_one_that_failed_in_its_middle_does_not_hold_today_back_when_today_failed_too(self):
+        """Nothing of today was kept then, so it is the session's latest kept day at the next press, which finishes that one first."""
+        t = self.in_parts()
+        r, asked, _told = self.press("PART-11", "SAMPLE-18")
+        self.assertEqual((r["errors"], self.days_kept(t)), ([self.SAID % "2026-10-16", "session 5e551000: HTTP 400: error"], ["2026-10-15", "2026-10-16"]))
+        r, asked, _told = self.press("PART-11")
+        self.assertEqual((r["errors"], asked, self.days_kept(t)), ([self.SAID % "2026-10-16"], ["SAMPLE-18"], ["2026-10-15", "2026-10-16", self.TWO]))
+
+    def test_the_end_of_a_stopped_session_s_day_is_owed_when_the_key_is_refused_at_it(self):
+        """10-17 is told by its own Refresh and by no telling; two days later neither is it yesterday, nor the latest day no one told."""
+        t = self.a_session(at=ts(1), text="SAMPLE-NOON")
+        self.press(now=NOW, session=t.sid)
+        self.evening(t, "SAMPLE-EVENING", ts(9), 5)
+        b = self.a_session(self.B, ts2(15, 10), "SAMPLE-INDEX")
+        self.goes_on(b, "SAMPLE-INDEX again", ts2(15, 20), NOW2)
+        self.assertEqual(self.press("SAMPLE-EVENING", status=401)[1], ["SAMPLE-EVENING"])
+        model_api.save_key(KEY)
+        self.press(session=b.sid)
+        r, asked, _told = self.press(now=self.LATER)
+        self.assertEqual((r["errors"], asked, [x["day"] for x in r["missed"]]), ([], ["SAMPLE-EVENING"], [self.ONE]))
+        self.quiet(self.LATER)
+
+    def test_a_report_that_lands_on_a_later_day_is_read_as_one(self):
+        """The subagent is started on 10-15 and reports on 10-18, past the two days no check saw."""
+        t = self.a_session(at="2026-10-15T01:00:00.000Z", text="SAMPLE-15 the notes")
+        tid = t.tool("Agent", {"description": "SAMPLE read", "subagent_type": "reader", "prompt": "SAMPLE"}, "2026-10-15T01:01:00.000Z")
+        self.press(now=NOW - timedelta(days=2))
+        t.prompt("SAMPLE-16 the tables", "2026-10-16T01:00:00.000Z")
+        t.result(tid, "SAMPLE the report " + "r" * 300, ts2(15, 5))
+        self.goes_on(t, "SAMPLE-18 go on", ts2(15, 10), NOW2)
+        rec, r = self.tell(self.STORY, self.INDEX, now=NOW2)
+        self.assertEqual((r["errors"], ["AGENT REPORT: SAMPLE the report" in x for x in rec.prompts]), ([], [False, True]))
+
+    def test_a_missed_day_is_given_up_at_the_third_press_and_the_ones_behind_it_go_on(self):
+        t = self.three_days()
+        got = [self.press("SAMPLE-16")[:2] for _press in (1, 2, 3)]
+        self.assertEqual([(r["errors"], asked) for r, asked in got], [([self.SAID % "2026-10-16"], ["SAMPLE-16", "SAMPLE-18"]), ([self.SAID % "2026-10-16"], ["SAMPLE-16"]),
+                                                                      ([self.LAST % "2026-10-16"], ["SAMPLE-16", "SAMPLE-17"])])
+        self.assertEqual((self.days_kept(t), self.kept(t, self.TWO)["looked"]), (["2026-10-15", self.ONE, self.TWO], True))
+        self.quiet()
+        self.goes_on(t, "SAMPLE-19 the day after", "2026-10-18T15:10:00.000Z", self.LATER)
+        self.assertEqual(self.press(now=self.LATER)[1], ["SAMPLE-19"])                               # nor on a later day
+        self.quiet(self.LATER)
+
+    def test_tries_are_counted_across_midnight(self):
+        t = self.three_days()
+        self.press("SAMPLE-16")
+        self.press("SAMPLE-16")
+        r, asked, _told = self.press("SAMPLE-16", now=self.LATER)
+        self.assertEqual((r["errors"], asked, self.days_kept(t)), ([self.LAST % "2026-10-16"], ["SAMPLE-16", "SAMPLE-17"], ["2026-10-15", self.ONE, self.TWO]))
+        self.quiet(self.LATER)
+
+    def test_one_given_up_in_its_middle_keeps_what_landed_and_is_neither_asked_for_nor_offered(self):
+        t = self.a_session(at="2026-10-16T09:00:00.000Z", text="SAMPLE-16 the notes")                # it stopped on 10-17, which no check saw
+        for k in range(12):
+            t.prompt("PART-%02d " % k + "w" * 900, "2026-10-17T01:%02d:00.000Z" % k)
+        old, story.CHUNK_CHARS = story.CHUNK_CHARS, 5000
+        self.addCleanup(setattr, story, "CHUNK_CHARS", old)
+        errors = [self.press("PART-11")[0]["errors"] for _press in (1, 2, 3)]
+        self.assertEqual((errors[0], errors[2], len(errors[1])), ([self.SAID % self.ONE], [self.LAST % self.ONE], 1))
+        st = self.kept(t, self.ONE)
+        self.assertTrue(st["story"]["headline"])                                                     # the two parts that landed
+        self.quiet()
+        self.assertEqual(self.marks(), (self.ONE, False, 0, False))                                  # the page does not offer to finish it
+        self.goes_on(t, "SAMPLE-19 it comes back", "2026-10-18T15:10:00.000Z", self.LATER)
+        r, asked, _told = self.press("PART-11", now=self.LATER)                                      # and it does not hold a later day back
+        self.assertEqual((r["errors"], asked), ([], ["SAMPLE-19"]))
+
+    def test_a_stopped_session_s_day_is_given_up_too(self):
+        t = self.a_session(at=ts(9), text="SAMPLE-EVENING plan the export")
+        self.evening(t, "SAMPLE-EVENING and price it", ts(9, 30), 5)
+        self.assertEqual([self.press("SAMPLE-EVENING")[0]["errors"] for _press in (1, 2, 3)], [[self.SAID % self.ONE]] * 2 + [[self.LAST % self.ONE]])
+        self.quiet()
+
+    def test_what_stops_every_call_is_no_try_and_leaves_the_day_owed(self):
+        """Today's story was there before the look (as an update finds it), so tomorrow it would hide the day the key was refused at."""
+        t, _st = UnseenDayCase.begun_before(self)
+        for _press in range(4):
+            r, asked, _told = self.press("SAMPLE-EVENING", status=401)
+            self.assertEqual((asked, len(r["errors"])), (["SAMPLE-EVENING"], 1))
+            model_api.save_key(KEY)
+        self.goes_on(t, "SAMPLE-19 the day after", "2026-10-18T15:10:00.000Z", self.LATER)
+        r, asked, _told = self.press(now=self.LATER)
+        self.assertEqual((r["errors"], asked, self.days_kept(t)), ([], ["SAMPLE-EVENING", "SAMPLE-19"], [self.ONE, self.TWO, self.THREE]))
+
+    def test_a_day_that_is_not_to_be_asked_of_is_never_owed(self):
+        t, sdir = self.unseen(), self.fx.store_root / "stories"
+        past = story.PastDays(sdir, NOW2)
+        past.owe(t.path, [self.ONE])
+        self.assertEqual((past.owed(t.path), past.debts()), ([self.ONE], [(t.path, [self.ONE])]))
+        past.settled(t.path, self.ONE, nothing=True)
+        past.owe(t.path, [self.ONE])
+        past.save()
+        self.assertEqual((past.owed(t.path), story.PastDays(sdir, NOW2).debts(), story.PastDays(sdir, NOW2).of(t.path, [self.ONE])), ([], [], []))
+
+    def test_a_missed_day_of_no_project_gets_no_call_and_no_file(self):
+        s = self.fx.session(self.fx.vault, self.A)
+        s.prompt("SAMPLE-EVENING tidy the inbox", ts(9))
+        p = self.fx.note("01_Projects/SampleApp/61 - SAMPLE Today.md", "---\nsummary: \"SAMPLE\"\n---\n# S\n")
+        s.result(s.tool("Write", {"file_path": str(p), "content": "SAMPLE"}, ts2(15, 10)), "File created.", ts2(15, 10))
+        self.goes_on(s, "SAMPLE-MORNING a note for the app", ts2(15, 11), NOW2)
+        r, asked, told = self.press()
+        self.assertEqual((r["errors"], asked, r["missed"], self.days_kept(s), told), ([], ["SAMPLE-MORNING"], [], [self.TWO], [self.TWO]))
+        self.assertTrue(self.kept(s, self.TWO)["looked"])
+        self.quiet()
 
 
 class OneProjectCase(Base):
