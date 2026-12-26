@@ -405,6 +405,9 @@ class OneProjectCase(Base):
                      "When you cannot tell whose a line is, leave it out of threads, built_on, finished and still_open", "misleads more than a missing one"):
             self.assertIn(rule, trend.SYSTEM)
 
+    def test_the_week_never_asks_for_its_own_telling(self):
+        self.assertIn("Leave out an item that only asks for this project's own day or week to be told or refreshed: this telling is that.", trend.SYSTEM)
+
 
 class SentLineCase(Base):
     """The Agent tab tells the owner what Tell the week sends (Trend's clause of radio_web.SENT_LINE): every line is of a kind that clause names,

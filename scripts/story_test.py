@@ -3203,6 +3203,7 @@ class CarriedItemsCase(Base):
              "next": [{"text": "SAMPLE: and of the other", "refs": ["Y.next.1"]}]}
     WAITS = {"text": "SAMPLE: say whether the export's run starts", "refs": ["S1.open.1", "S1.route.2"], "sessions": [A], "days": [ONE], "since": ONE}
     COMES = {"text": "SAMPLE: rule the export's file format", "refs": ["S1.open.2"], "sessions": [A], "days": [ONE], "since": ONE}
+    COMES_KEPT = dict(COMES, lines=[{"session": A, "day": ONE, "text": STORY["open"][1]}])
 
     def day_two(self):
         """10-17: two sessions, and the export's (A) waits on him. 10-18: only the index's (B) goes on."""
@@ -3379,9 +3380,31 @@ class CarriedItemsCase(Base):
         self.tell(day={"standing": "SAMPLE", "waiting": [{"text": "SAMPLE: say it today", "refs": ["S1.open.1", "Y.waiting.1"]},
                                                          {"text": "SAMPLE: on both", "refs": ["Y.waiting.1", "Y.next.1"]},
                                                          {"text": "SAMPLE: on none", "refs": ["Y.waiting.2"]}]}, now=NOW2)
-        self.assertEqual(self.telling(now=NOW2)["waiting"], [
-            {"text": "SAMPLE: say it today", "refs": ["S1.open.1"], "sessions": [self.B], "days": [self.TWO], "since": self.ONE}, self.WAITS])
-        self.assertEqual(self.telling(now=NOW2)["next"], [self.COMES])                          # one that leans on two is the two, each as it was, in its list
+        self.assertEqual(self.telling(now=NOW2)["waiting"], [{"text": "SAMPLE: say it today", "refs": ["S1.open.1"], "sessions": [self.B], "days": [self.TWO], "since": self.ONE}])
+        self.assertEqual(self.telling(now=NOW2)["next"], [self.COMES])                          # one that leans on two is each of them no item of today names, as it was, in its list
+
+    def test_a_matter_a_line_of_today_says_in_other_words_is_one_item(self):
+        """It rests on today's line and names the earlier item: one item, since the first day, whatever else the reply gives the earlier one as."""
+        self.day_two()
+        mine = {"text": "SAMPLE: look whether the run may start", "refs": ["S1.open.1", "Y.waiting.1"]}
+        for beside in ({}, {"next": [{"text": "x", "refs": ["Y.waiting.1"]}]}, {"waiting": [{"text": "x", "refs": ["Y.waiting.1"]}, mine]}):
+            self.again(dict({"standing": "SAMPLE", "waiting": [mine]}, **beside))
+            t = self.telling(now=NOW2)
+            self.assertEqual((t["waiting"], t["next"]), ([{"text": mine["text"], "refs": ["S1.open.1"], "sessions": [self.B], "days": [self.TWO], "since": self.ONE}], []), beside)
+        self.assertEqual(json.loads(self.path(self.TWO).read_text())["let_go"], [self.COMES_KEPT])        # it was named, so it was not let go: only the other was
+
+    def test_one_an_item_that_did_not_fit_names_is_still_carried(self):
+        self.day_two()
+        own = [{"text": "SAMPLE own %d" % n, "refs": ["S1.open.1"]} for n in range(4)]
+        self.again({"standing": "SAMPLE", "waiting": [{"text": "x", "refs": ["Y.waiting.1"]}], "next": own + [{"text": "SAMPLE: a fifth", "refs": ["S1.open.2", "Y.waiting.1"]}]})
+        t = self.telling(now=NOW2)
+        self.assertEqual((t["waiting"], len(t["next"])), ([self.WAITS], 4))
+
+    def test_the_rules_say_a_matter_once_and_never_ask_for_their_own_telling(self):
+        for rule in ("When a line of today says the same matter as one with a ref, in whatever words, it is ONE item, never both",
+                     "today's words, with today's ref and the earlier item's ref too, so it keeps the day it was first told",
+                     "Leave out an item that only asks for this project's own day or week to be told or refreshed: this telling is that."):
+            self.assertIn(rule, story.DAY_SYSTEM)
 
     def test_an_item_kept_before_the_lines_were_has_nothing_to_stand_by(self):
         self.day_two()

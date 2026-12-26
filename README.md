@@ -322,7 +322,9 @@ sessions, for an owner who wants the high-level view, not the code.
   told today, and whose lines (their words, wherever in the list they now are) are still in the latest kept story of that session,
   whichever project it went on for, is offered: what a session told today still has open is today's item, and what it closed since is
   gone. One that a telling of the same day has let go is not offered again that day. Today's item on the same open line takes the
-  earlier one's place and keeps its first day.
+  earlier one's place and keeps its first day, and so does one that says the same matter in other words and names the earlier one
+  beside its line of today: a matter is one item, said once. An item that only asks for this project's day or week to be told is
+  left out, here and in Trend's week: the telling is that.
 - **The morning after.** Work done after a day's last telling is told at the day it belongs to, never as today's. A full Refresh
   first finishes the sessions that stopped before midnight, checks today's, then tells again (or for the first time) each earlier
   day those checks finished a session of, or told one of that no check had seen, the day whose telling stands in for today, and
